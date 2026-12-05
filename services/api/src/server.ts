@@ -1,11 +1,11 @@
-import Fastify from 'fastify';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { loadConfig } from './config.js';
 import { openDb } from './store/db.js';
 import { seed } from './store/seed.js';
-import { registerRoutes, DEFAULT_PERIOD } from './http/routes.js';
+import { DEFAULT_PERIOD } from './http/routes.js';
+import { buildApp } from './app.js';
 import { makeGeminiClient } from './ai/geminiClient.js';
 import { makeEntityMutex } from '@subledger/anchor-svc';
 import { makeGrpcAdapter } from './grpcClient.js';
@@ -31,18 +31,7 @@ const memory = createMemoryClient(cfg, db);
 const triageRunner = makeTriageRunner({ db, cfg, client: ai, memory });
 startTriageScheduler(triageRunner, cfg.triageIntervalMs, cfg.entityId, DEFAULT_PERIOD);
 
-const app = Fastify({ logger: true });
-const LOCALHOST_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-app.addHook('onRequest', async (req, reply) => {
-  const origin = req.headers.origin;
-  if (origin && LOCALHOST_ORIGIN.test(origin)) {
-    reply.header('access-control-allow-origin', origin);
-    reply.header('access-control-allow-headers', 'content-type');
-    reply.header('access-control-allow-methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-  }
-});
-app.options('/*', async (_req, reply) => reply.code(204).send());
-registerRoutes(app, { db, cfg, classifyClient: ai, copilotClient: ai, anchorAdapter: adapter, grpc, mutex, triageRunner, memory });
+const app = buildApp({ db, cfg, classifyClient: ai, copilotClient: ai, anchorAdapter: adapter, grpc, mutex, triageRunner, memory, webOrigins: ['http://localhost:5173'] });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => { void memory.close().finally(() => process.exit(0)); });

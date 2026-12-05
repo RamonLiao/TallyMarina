@@ -2,10 +2,10 @@
  * Shared Fastify test-app factory for route tests.
  * Mirrors the setup in routes.test.ts exactly; seeds entity "e1" using the real fixture.
  */
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { createRequire } from 'node:module';
 import { openDb, type Db } from '../../src/store/db.js';
-import { registerRoutes } from '../../src/http/routes.js';
+import { buildApp } from '../../src/app.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { loadConfig } from '../../src/config.js';
 import { seed } from '../../src/store/seed.js';
@@ -80,16 +80,16 @@ export async function buildTestApp(
       priceMinor: '100', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
     });
   }
-  const app = Fastify() as unknown as FastifyInstance & { _db: Db };
-  app._db = db;
-  registerRoutes(app, {
+  const app = buildApp({
     db, cfg,
     classifyClient: client,
     copilotClient: client,
     anchorAdapter: null as never,
     mutex,
     memory,
-  });
+    webOrigins: ['http://localhost:5173'],
+  }) as unknown as FastifyInstance & { _db: Db };
+  app._db = db;
   await app.ready();
   return app;
 }

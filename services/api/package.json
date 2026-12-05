@@ -14,6 +14,7 @@
     "e2e:scenario": "tsx scripts/scenarios/index.ts"
   },
   "dependencies": {
+    "@fastify/cookie": "^9.4.0",
     "@google/genai": "^0.3.0",
     "@mysten-incubation/memwal": "^0.0.7",
     "@mysten/seal": "1.2.1",
