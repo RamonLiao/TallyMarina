@@ -22,7 +22,11 @@ export function findOrCreateAccount(db: Db, claims: IdentityClaims, now: number)
   ).get(claims.provider, claims.subject) as { id: string; email: string } | undefined;
   if (bySubject) return bySubject;
   let acc = db.prepare('SELECT id, email FROM account WHERE email = ?').get(email) as { id: string; email: string } | undefined;
-  if (!acc) {
+  if (acc) {
+    // A different subject of the same provider must never be linked into an existing account by email alone.
+    const has = db.prepare('SELECT 1 FROM login_identity WHERE account_id = ? AND provider = ?').get(acc.id, claims.provider);
+    if (has) throw new ApiError(409, 'IDENTITY_CONFLICT', 'this email already belongs to a different identity');
+  } else {
     acc = { id: `acc_${randomBytes(8).toString('hex')}`, email };
     db.prepare('INSERT INTO account (id, email, created_at) VALUES (?, ?, ?)').run(acc.id, acc.email, iso(now));
   }

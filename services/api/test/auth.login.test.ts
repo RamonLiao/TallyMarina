@@ -110,16 +110,40 @@ describe('POST /auth/login', () => {
     expect(accountCount()).toBe(0);
   });
 
-  it('finds the same account on second login and by email when the subject is new', async () => {
+  it('finds the same account on second login (same subject), email trimmed and lower-cased', async () => {
     const a = await loginAs(app, { email: 'A@X.test ', sub: 's1' });
     const b = await loginAs(app, { email: 'a@x.test', sub: 's1' });
-    const c = await loginAs(app, { email: 'a@x.test', sub: 's-new' });
     expect(b.accountId).toBe(a.accountId);
-    expect(c.accountId).toBe(a.accountId);
     expect(accountCount()).toBe(1);
     expect(a.accountId).toMatch(/^acc_[0-9a-f]{16}$/);
-    const email = (app._db.prepare('SELECT email FROM account').get() as { email: string }).email;
-    expect(email).toBe('a@x.test');
+    expect((app._db.prepare('SELECT email FROM account').get() as { email: string }).email).toBe('a@x.test');
+  });
+
+  it('links a first Google login to an existing account that has no google identity yet', async () => {
+    app._db.prepare("INSERT INTO account (id, email, created_at) VALUES ('acc_0000000000000001', 'a@x.test', 'x')").run();
+    const a = await loginAs(app, { email: 'a@x.test', sub: 's1' });
+    expect(a.accountId).toBe('acc_0000000000000001');
+    expect(accountCount()).toBe(1);
+    expect((app._db.prepare('SELECT COUNT(*) AS n FROM login_identity').get() as { n: number }).n).toBe(1);
+  });
+
+  it('refuses a second google subject with the same verified email (IDENTITY_CONFLICT), rolling the nonce back', async () => {
+    const victim = await loginAs(app, { email: 'a@x.test', sub: 's-victim' });
+    const count = (t: string) => (app._db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+    const [ids, creds, sessions] = [count('login_identity'), count('credential'), count('session')];
+    const signer = makeTestSigner();
+    const jwt = app._auth.issueJwt({ sub: 's-attacker', email: 'a@x.test', address: signer.address });
+    const ch = await challenge();
+    const res = await login({ jwt, nonce: ch.nonce, signature: await signer.sign(ch.statement) });
+    expect(res.statusCode).toBe(409);
+    expect((res.json() as { error: { code: string } }).error.code).toBe('IDENTITY_CONFLICT');
+    expect(res.headers['set-cookie']).toBeUndefined();
+    expect(count('login_identity')).toBe(ids);
+    expect(count('credential')).toBe(creds);
+    expect(count('session')).toBe(sessions);
+    expect(accountCount()).toBe(1);
+    expect((app._db.prepare('SELECT consumed_at FROM auth_challenge WHERE nonce = ?').get(ch.nonce) as { consumed_at: number | null }).consumed_at).toBeNull();
+    void victim;
   });
 
   it('rotates: a second login issues a different token and the first still works until logout', async () => {

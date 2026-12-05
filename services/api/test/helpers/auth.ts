@@ -17,15 +17,22 @@ export type FakeAuth = AuthDeps & {
   failSignatureVerification(on?: boolean): void;
 };
 
-function parseFake(jwt: string): FakeJwt {
+/** Structural decode only (malformed -> 401). emailVerified is NOT checked here: that is idToken.verify's job alone. */
+function decodeFake(jwt: string): FakeJwt {
   const bad = () => new ApiError(401, 'INVALID_ID_TOKEN', 'invalid id token');
   const parts = jwt.split('.');
   if (parts.length !== 2 || parts[0] !== 'fake' || !parts[1]) throw bad();
   let p: unknown;
   try { p = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch { throw bad(); }
   const o = p as Partial<FakeJwt> | null;
-  if (!o || typeof o.sub !== 'string' || typeof o.email !== 'string' || typeof o.address !== 'string' || o.emailVerified !== true) throw bad();
+  if (!o || typeof o.sub !== 'string' || typeof o.email !== 'string' || typeof o.address !== 'string') throw bad();
   return o as FakeJwt;
+}
+
+function parseFake(jwt: string): FakeJwt {
+  const c = decodeFake(jwt);
+  if (c.emailVerified !== true) throw new ApiError(401, 'INVALID_ID_TOKEN', 'invalid id token');
+  return c;
 }
 
 export function makeFakeAuth(): FakeAuth {
@@ -38,7 +45,7 @@ export function makeFakeAuth(): FakeAuth {
         return { provider: 'google', subject: c.sub, email: c.email };
       },
     },
-    zkAddress: { async resolve(jwt) { return parseFake(jwt).address; } },
+    zkAddress: { async resolve(jwt) { return decodeFake(jwt).address; } },
     signatures: {
       async isValid(message, signature, address) {
         if (failSig) throw new Error('verifier unavailable');
