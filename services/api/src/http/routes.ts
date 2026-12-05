@@ -8,6 +8,7 @@ import { ApiError, toEnvelope, entityNotFound, eventNotFound, exceptionNotFound,
 import { accountAccess, entityAccess, fromParam, fromQuery, fromBody, fromEventParam, fromExceptionParam, fromProposalParam } from './access.js';
 import type { AuthDeps } from '../auth/ports.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 import { registerTenancyRoutes } from './tenancyRoutes.js';
 import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
@@ -662,8 +663,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     });
 
   // 1. GET /entities
+  // Pending invitations for this account's email are accepted first, so a company the caller was just invited to is in this response.
   app.get('/entities', { config: { access: accountAccess } }, async (req) => ({
-    entities: listEntitiesForAccount(db, req.auth!.accountId).map(entityDTO),
+    entities: db.transaction(() => {
+      acceptInvitationsForEmail(db, req.auth!.accountId, req.auth!.email, deps.auth.now());
+      return listEntitiesForAccount(db, req.auth!.accountId);
+    })().map(entityDTO),
   }));
 
   // Classify one event and persist the suggestion. AI failure never throws

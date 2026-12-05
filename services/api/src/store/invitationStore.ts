@@ -16,29 +16,27 @@ export function listOpenInvitations(db: Db, entityId: string): InvitationRow[] {
 
 const hasOpenInvitation = (db: Db, entityId: string, email: string): boolean =>
   db.prepare('SELECT 1 FROM invitation WHERE entity_id = ? AND email = ? AND accepted_at IS NULL AND revoked_at IS NULL').get(entityId, email) !== undefined;
+const hasAnyInvitation = (db: Db, entityId: string, email: string): boolean =>
+  db.prepare('SELECT 1 FROM invitation WHERE entity_id = ? AND email = ?').get(entityId, email) !== undefined;
 const isMemberEmail = (db: Db, entityId: string, email: string): boolean =>
   db.prepare('SELECT 1 FROM membership m JOIN account a ON a.id = m.account_id WHERE m.entity_id = ? AND a.email = ?').get(entityId, email) !== undefined;
 
 /**
- * Invites `rawEmail` to the company. An email that already has an account becomes a member in the same transaction
- * (logged invite + accept); otherwise an open invitation row is stored. Callers learn nothing else about whether an account exists.
+ * Invites `rawEmail` to the company: always an open invitation, never a direct membership, and nothing here looks at
+ * whether the email has an account — the response is identical either way. The invitation takes effect when that
+ * email's account next logs in or lists its companies (acceptInvitationsForEmail).
  */
-export function createInvitation(db: Db, entityId: string, rawEmail: string, actorEmail: string, now: number): 'member' | 'invited' {
+export function createInvitation(db: Db, entityId: string, rawEmail: string, actorEmail: string, now: number): 'invited' {
   const email = parseEmail(rawEmail);
-  return db.transaction((): 'member' | 'invited' => {
+  db.transaction(() => {
     if (email === normalizeEmail(actorEmail) || isMemberEmail(db, entityId, email) || hasOpenInvitation(db, entityId, email)) {
       throw new ApiError(409, 'ALREADY_INVITED', 'that email is already a member or has an open invitation');
     }
-    const id = `inv_${randomBytes(8).toString('hex')}`;
-    const account = db.prepare('SELECT id FROM account WHERE email = ?').get(email) as { id: string } | undefined;
-    db.prepare('INSERT INTO invitation (id, entity_id, email, invited_by, created_at, accepted_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, entityId, email, actorEmail, iso(now), account ? iso(now) : null);
+    db.prepare('INSERT INTO invitation (id, entity_id, email, invited_by, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(`inv_${randomBytes(8).toString('hex')}`, entityId, email, actorEmail, iso(now));
     logMembership(db, entityId, 'invite', actorEmail, email, now);
-    if (!account) return 'invited';
-    addMember(db, entityId, account.id, now);
-    logMembership(db, entityId, 'accept', actorEmail, email, now);
-    return 'member';
   })();
+  return 'invited';
 }
 
 /** Revokes an OPEN invitation of the company named in the path; any other id (other company, accepted, revoked) is 404. */
@@ -67,14 +65,18 @@ export function acceptInvitationsForEmail(db: Db, accountId: string, rawEmail: s
   return open.length;
 }
 
-/** Demo company: one open invitation per email that is neither a member nor already invited. Safe to run on every boot. */
+/**
+ * Demo company: each configured email is invited at most ONCE per company — skipped when it is a member or when ANY
+ * invitation row exists for it (open, accepted or revoked), so a later removal or revocation survives a restart.
+ */
 export function seedDemoMembers(db: Db, entityId: string, emails: string[], now: number): void {
   db.transaction(() => {
     for (const raw of emails) {
       const email = normalizeEmail(raw);
-      if (email === '' || isMemberEmail(db, entityId, email) || hasOpenInvitation(db, entityId, email)) continue;
+      if (email === '' || isMemberEmail(db, entityId, email) || hasAnyInvitation(db, entityId, email)) continue;
       db.prepare('INSERT INTO invitation (id, entity_id, email, invited_by, created_at) VALUES (?, ?, ?, ?, ?)')
         .run(`inv_${randomBytes(8).toString('hex')}`, entityId, email, 'seed', iso(now));
+      logMembership(db, entityId, 'invite', 'seed', email, now);
     }
   })();
 }

@@ -24,6 +24,7 @@ async function createCompany(cookie: string, displayName: string): Promise<strin
 const invite = (cookie: string, entityId: string, email: unknown) => call(cookie, 'POST', `/entities/${entityId}/invitations`, { email: email as string });
 const logRows = (entityId: string) => app._db.prepare('SELECT action, actor, subject_email AS subject FROM membership_log WHERE entity_id = ? ORDER BY id').all(entityId);
 const memberCount = (entityId: string) => (app._db.prepare('SELECT COUNT(*) AS n FROM membership WHERE entity_id = ?').get(entityId) as { n: number }).n;
+const listEntities = (cookie: string) => call(cookie, 'GET', '/entities');
 const canRead = async (cookie: string, entityId: string) => (await call(cookie, 'GET', `/entities/${entityId}/journal`)).statusCode;
 
 describe('invitations', () => {
@@ -50,18 +51,55 @@ describe('invitations', () => {
     expect(acceptInvitationsForEmail(app._db, alice.accountId, 'alice@corp.com', now())).toBe(0);
   });
 
-  it('inviting an email that already has an account makes it a member immediately', async () => {
+  it('inviting never adds a member directly: an email with an account and one without get byte-identical 201 { status: invited } and an open invitation only', async () => {
     const bob = await loginAs(app, { email: 'bob@corp.com' });
+    const withAccount = await invite(app.session.cookie, eid, 'BOB@corp.com');
+    const without = await invite(app.session.cookie, eid, 'nobody@corp.com');
+    expect([withAccount.statusCode, without.statusCode]).toEqual([201, 201]);
+    expect(withAccount.json()).toEqual({ status: 'invited' });
+    expect(withAccount.body).toBe(without.body);
+    for (const email of ['bob@corp.com', 'nobody@corp.com']) {
+      const row = app._db.prepare('SELECT accepted_at AS a, revoked_at AS r FROM invitation WHERE entity_id = ? AND email = ?').get(eid, email);
+      expect(row).toEqual({ a: null, r: null });
+    }
+    expect(memberCount(eid)).toBe(1);
     expect(await canRead(bob.cookie, eid)).toBe(404);
-    const res = await invite(app.session.cookie, eid, 'BOB@corp.com');
-    expect([res.statusCode, res.json()]).toEqual([201, { status: 'member' }]);
+    expect(logRows(eid).filter((r) => (r as { action: string }).action === 'invite')).toHaveLength(2);
+    expect(logRows(eid).filter((r) => (r as { action: string }).action === 'accept')).toHaveLength(0);
+  });
+
+  it('an account with a pending invitation joins at its next GET /entities with its existing session, once', async () => {
+    const bob = await loginAs(app, { email: 'bob@corp.com' });
+    await invite(app.session.cookie, eid, 'bob@corp.com');
+    const first = (await listEntities(bob.cookie)).json() as { entities: { id: string }[] };
+    expect(first.entities.map((e) => e.id)).toContain(eid);
+    expect(memberCount(eid)).toBe(2);
+    expect((app._db.prepare('SELECT accepted_at AS a FROM invitation WHERE entity_id = ?').get(eid) as { a: string | null }).a).not.toBeNull();
+    const accepts = () => logRows(eid).filter((r) => (r as { action: string }).action === 'accept');
+    expect(accepts()).toEqual([{ action: 'accept', actor: 'bob@corp.com', subject: 'bob@corp.com' }]);
+    const logsBefore = logRows(eid).length;
+    await listEntities(bob.cookie);
+    expect(accepts()).toHaveLength(1);
+    expect(logRows(eid)).toHaveLength(logsBefore);
     expect(await canRead(bob.cookie, eid)).toBe(200);
-    expect(logRows(eid).slice(1)).toEqual([
-      { action: 'invite', actor: TEST_ACCOUNT_EMAIL, subject: 'bob@corp.com' },
-      { action: 'accept', actor: TEST_ACCOUNT_EMAIL, subject: 'bob@corp.com' },
-    ]);
-    // no open invitation is left behind
-    expect(((await call(app.session.cookie, 'GET', `/entities/${eid}/members`)).json() as { invitations: unknown[] }).invitations).toEqual([]);
+  });
+
+  it('a revoked invitation is not accepted by GET /entities', async () => {
+    const bob = await loginAs(app, { email: 'bob@corp.com' });
+    await invite(app.session.cookie, eid, 'bob@corp.com');
+    const inv = (app._db.prepare('SELECT id FROM invitation WHERE entity_id = ?').get(eid) as { id: string }).id;
+    await call(app.session.cookie, 'DELETE', `/entities/${eid}/invitations/${inv}`);
+    const list = (await listEntities(bob.cookie)).json() as { entities: { id: string }[] };
+    expect(list.entities.map((e) => e.id)).not.toContain(eid);
+    expect(memberCount(eid)).toBe(1);
+  });
+
+  it('GET /entities by an account with no pending invitations writes nothing', async () => {
+    const counts = () => ['invitation', 'membership', 'membership_log'].map((t) => (app._db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n);
+    const before = counts();
+    await listEntities(app.session.cookie);
+    await listEntities(app.session.cookie);
+    expect(counts()).toEqual(before);
   });
 
   it('409 ALREADY_INVITED for a member, for oneself, or for an open invitation (any casing)', async () => {
@@ -108,6 +146,7 @@ describe('members', () => {
   it('any member can remove another; the removed member gets 404 on the next request', async () => {
     const bob = await loginAs(app, { email: 'bob@corp.com' });
     await invite(app.session.cookie, eid, 'bob@corp.com');
+    await listEntities(bob.cookie);
     expect(await canRead(bob.cookie, eid)).toBe(200);
     // bob removes the creator
     expect((await call(bob.cookie, 'DELETE', `/entities/${eid}/members/${TEST_ACCOUNT_ID}`)).statusCode).toBe(204);
@@ -121,6 +160,7 @@ describe('members', () => {
   it('a member may leave (logged as leave) unless they are the last one', async () => {
     const bob = await loginAs(app, { email: 'bob@corp.com' });
     await invite(app.session.cookie, eid, 'bob@corp.com');
+    await listEntities(bob.cookie);
     expect((await call(bob.cookie, 'DELETE', `/entities/${eid}/members/${bob.accountId}`)).statusCode).toBe(204);
     expect(logRows(eid).at(-1)).toEqual({ action: 'leave', actor: 'bob@corp.com', subject: 'bob@corp.com' });
     expect(await canRead(bob.cookie, eid)).toBe(404);
@@ -136,6 +176,7 @@ describe('members', () => {
   it('removing both of two members in sequence: the second is refused and one member remains', async () => {
     const bob = await loginAs(app, { email: 'bob@corp.com' });
     await invite(app.session.cookie, eid, 'bob@corp.com');
+    await listEntities(bob.cookie);
     expect((await call(app.session.cookie, 'DELETE', `/entities/${eid}/members/${bob.accountId}`)).statusCode).toBe(204);
     const second = await call(app.session.cookie, 'DELETE', `/entities/${eid}/members/${TEST_ACCOUNT_ID}`);
     expect([second.statusCode, code(second)]).toEqual([409, 'LAST_MEMBER']);
@@ -216,7 +257,8 @@ describe('membership_log', () => {
     await call(app.session.cookie, 'DELETE', `/entities/${eid}/invitations/${inv}`); // revoke_invite
     await call(app.session.cookie, 'DELETE', `/entities/${eid}/members/${a.accountId}`); // remove
     const c = await loginAs(app, { email: 'c@corp.com' });
-    await invite(app.session.cookie, eid, 'c@corp.com');           // invite + accept (existing account)
+    await invite(app.session.cookie, eid, 'c@corp.com');           // invite
+    await listEntities(c.cookie);                                  // accept (actor c, at the next listing)
     await call(c.cookie, 'DELETE', `/entities/${eid}/members/${c.accountId}`);           // leave
     expect(logRows(eid)).toEqual([
       { action: 'create', actor: TEST_ACCOUNT_EMAIL, subject: TEST_ACCOUNT_EMAIL },
@@ -226,7 +268,7 @@ describe('membership_log', () => {
       { action: 'revoke_invite', actor: TEST_ACCOUNT_EMAIL, subject: 'b@corp.com' },
       { action: 'remove', actor: TEST_ACCOUNT_EMAIL, subject: 'a@corp.com' },
       { action: 'invite', actor: TEST_ACCOUNT_EMAIL, subject: 'c@corp.com' },
-      { action: 'accept', actor: TEST_ACCOUNT_EMAIL, subject: 'c@corp.com' },
+      { action: 'accept', actor: 'c@corp.com', subject: 'c@corp.com' },
       { action: 'leave', actor: 'c@corp.com', subject: 'c@corp.com' },
     ]);
   });
@@ -244,5 +286,38 @@ describe('seedDemoMembers', () => {
     ]);
     const demo = await loginAs(app, { email: 'DEMO1@corp.com' });
     expect(await canRead(demo.cookie, eid)).toBe(200);
+  });
+
+  it('logs one invite row with actor seed per seeded invitation, and a second seed adds none', () => {
+    const seedLogs = () => app._db.prepare("SELECT action, actor, subject_email AS subject FROM membership_log WHERE entity_id = ? AND actor = 'seed' ORDER BY id").all(eid);
+    seedDemoMembers(app._db, eid, ['d1@corp.com', 'd2@corp.com'], now());
+    expect(seedLogs()).toEqual([
+      { action: 'invite', actor: 'seed', subject: 'd1@corp.com' }, { action: 'invite', actor: 'seed', subject: 'd2@corp.com' },
+    ]);
+    seedDemoMembers(app._db, eid, ['d1@corp.com', 'd2@corp.com'], now());
+    expect(seedLogs()).toHaveLength(2);
+  });
+
+  const invCount = () => (app._db.prepare("SELECT COUNT(*) AS n FROM invitation WHERE email = 'bob@corp.com'").get() as { n: number }).n;
+
+  it('does not re-invite a demo member who was later removed: the removal survives a restart', async () => {
+    seedDemoMembers(app._db, eid, ['bob@corp.com'], now());
+    const bob = await loginAs(app, { email: 'bob@corp.com' });
+    expect(await canRead(bob.cookie, eid)).toBe(200);
+    expect((await call(app.session.cookie, 'DELETE', `/entities/${eid}/members/${bob.accountId}`)).statusCode).toBe(204);
+    seedDemoMembers(app._db, eid, ['bob@corp.com'], now());
+    await loginAs(app, { email: 'bob@corp.com' });
+    expect(await canRead(bob.cookie, eid)).toBe(404);
+    expect(invCount()).toBe(1);
+  });
+
+  it('does not re-invite a demo member whose seed invitation was revoked', async () => {
+    seedDemoMembers(app._db, eid, ['bob@corp.com'], now());
+    const inv = (app._db.prepare("SELECT id FROM invitation WHERE email = 'bob@corp.com'").get() as { id: string }).id;
+    await call(app.session.cookie, 'DELETE', `/entities/${eid}/invitations/${inv}`);
+    seedDemoMembers(app._db, eid, ['bob@corp.com'], now());
+    expect(invCount()).toBe(1);
+    const bob = await loginAs(app, { email: 'bob@corp.com' });
+    expect(await canRead(bob.cookie, eid)).toBe(404);
   });
 });
