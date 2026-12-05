@@ -7,7 +7,7 @@ vi.mock('@mysten/dapp-kit-react', () => ({
   useCurrentAccount: () => null,
   useCurrentWallet: () => null,
 }));
-vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectButton: () => <button type="button">Connect Wallet</button> }));
+vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectModal: () => null }));
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: () => false }));
 vi.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({ account: { id: 'a-me', email: 'me@x.co' } }),

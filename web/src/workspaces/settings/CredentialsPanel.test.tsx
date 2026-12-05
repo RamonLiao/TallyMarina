@@ -9,15 +9,37 @@ const EXT = `0x${'a'.repeat(64)}`;
 const EXT_UPPER = `0x${'A'.repeat(64)}`;
 
 let currentAccount: { address: string } | null = null;
-let currentWallet: { isEnoki: boolean } | null = null;
+type W = { name: string; isEnoki: boolean };
+const GOOGLE: W = { name: 'Google', isEnoki: true };
+const SLUSH: W = { name: 'Slush', isEnoki: false };
+let currentWallet: W | null = null;
+let registered: W[] = [];
 const signPersonalMessage = vi.fn();
+const connectWallet = vi.fn();
+const showModal = vi.fn();
 vi.mock('@mysten/dapp-kit-react', () => ({
-  useDAppKit: () => ({ signPersonalMessage }),
+  useDAppKit: () => ({ signPersonalMessage, connectWallet, stores: { $wallets: { get: () => registered } } }),
   useCurrentAccount: () => currentAccount,
   useCurrentWallet: () => currentWallet,
 }));
-vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectButton: () => <button type="button">Connect Wallet</button> }));
-vi.mock('@mysten/enoki', () => ({ isEnokiWallet: (w: { isEnoki: boolean }) => w.isEnoki }));
+// Behaves like dApp Kit's <mysten-dapp-kit-connect-modal>: show() opens it, it lists the registered wallets that
+// pass `filterFn`, and choosing one calls instance.connectWallet({ wallet }). The filter is the panel's own logic.
+vi.mock('@mysten/dapp-kit-react/ui', async () => {
+  const React = await import('react');
+  const ConnectModal = React.forwardRef<{ show(): void }, { filterFn?: (w: W) => boolean }>(function ConnectModal({ filterFn }, ref) {
+    const [open, setOpen] = React.useState(false);
+    React.useImperativeHandle(ref, () => ({ show: () => { showModal(); setOpen(true); } }));
+    if (!open) return null;
+    const shown = registered.filter((w) => (filterFn ? filterFn(w) : true));
+    return (
+      <div role="dialog" aria-label="Connect a wallet">
+        {shown.map((w) => <button key={w.name} type="button" onClick={() => connectWallet({ wallet: w })}>{`Pick ${w.name}`}</button>)}
+      </div>
+    );
+  });
+  return { ConnectModal };
+});
+vi.mock('@mysten/enoki', () => ({ isEnokiWallet: (w: W) => w.isEnoki }));
 
 import { renderSettings } from './testUtils';
 import { CredentialsPanel } from './CredentialsPanel';
@@ -32,7 +54,10 @@ const me = {
 
 beforeEach(() => {
   currentAccount = { address: ENOKI };
-  currentWallet = { isEnoki: true };
+  currentWallet = GOOGLE;
+  registered = [GOOGLE, SLUSH];
+  connectWallet.mockReset();
+  showModal.mockReset();
   signPersonalMessage.mockReset();
   signPersonalMessage.mockImplementation(async (args: { account?: { address: string } }) => ({ bytes: 'b', signature: `sig-by-${args.account?.address}` }));
 });
@@ -64,13 +89,13 @@ it('does not offer to link while the connected account is the Google (Enoki) one
   renderSettings(<CredentialsPanel />);
   await screen.findByText('Google sign-in');
   expect(screen.queryByRole('button', { name: 'Link this wallet' })).not.toBeInTheDocument();
-  expect(screen.getByText('Connect Wallet')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add external wallet' })).toBeInTheDocument();
 });
 
 it('does not offer to link a connected wallet that is already listed, whatever the hex case', async () => {
   vi.spyOn(endpoints, 'getMe').mockResolvedValue({ ...me, credentials: [...me.credentials, { address: EXT, kind: 'wallet', addedAt: 'x' }] });
   currentAccount = { address: EXT_UPPER };
-  currentWallet = { isEnoki: false };
+  currentWallet = SLUSH;
   renderSettings(<CredentialsPanel />);
   await screen.findByText('Google sign-in');
   expect(screen.queryByRole('button', { name: 'Link this wallet' })).not.toBeInTheDocument();
@@ -84,7 +109,7 @@ it('links the newly connected wallet: challenge for ITS address, signed by ITS a
   const { rerender } = renderSettings(<CredentialsPanel />);
   await screen.findByText('Google sign-in');
   currentAccount = { address: EXT };
-  currentWallet = { isEnoki: false };
+  currentWallet = SLUSH;
   rerender();
   await userEvent.click(await screen.findByRole('button', { name: 'Link this wallet' }));
   await waitFor(() => expect(bind).toHaveBeenCalled());
@@ -101,7 +126,7 @@ it('maps CREDENTIAL_IN_USE and INVALID_SIGNATURE', async () => {
   vi.spyOn(endpoints, 'postCredentialChallenge').mockResolvedValue({ nonce: 'N1', statement: 'S', expiresAt: 1 });
   const bind = vi.spyOn(endpoints, 'bindCredential').mockRejectedValue(new ApiClientError('CREDENTIAL_IN_USE', 'raw', 409));
   currentAccount = { address: EXT };
-  currentWallet = { isEnoki: false };
+  currentWallet = SLUSH;
   renderSettings(<CredentialsPanel />);
   await userEvent.click(await screen.findByRole('button', { name: 'Link this wallet' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('That wallet is already linked to another account.');
@@ -116,9 +141,44 @@ it('a refused wallet signature posts nothing and shows an error', async () => {
   const bind = vi.spyOn(endpoints, 'bindCredential');
   signPersonalMessage.mockRejectedValue(new Error('User rejected the request'));
   currentAccount = { address: EXT };
-  currentWallet = { isEnoki: false };
+  currentWallet = SLUSH;
   renderSettings(<CredentialsPanel />);
   await userEvent.click(await screen.findByRole('button', { name: 'Link this wallet' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('User rejected the request');
   expect(bind).not.toHaveBeenCalled();
+});
+
+it('"Add external wallet" works while Google is connected: it offers only non-Enoki wallets and connects the one picked', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  renderSettings(<CredentialsPanel />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
+  expect(showModal).toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Pick Google' })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Pick Slush' }));
+  expect(connectWallet).toHaveBeenCalledTimes(1);
+  expect(connectWallet).toHaveBeenCalledWith({ wallet: SLUSH });
+});
+
+it('with no extension installed the modal offers no wallet to connect (the Google wallet is never offered)', async () => {
+  registered = [GOOGLE];
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  renderSettings(<CredentialsPanel />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
+  expect(showModal).toHaveBeenCalled();
+  expect(screen.getByRole('dialog')).toBeEmptyDOMElement();
+  expect(connectWallet).not.toHaveBeenCalled();
+});
+
+it('names the currently connected signer: Google, another wallet with a short address, or none', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  const { rerender } = renderSettings(<CredentialsPanel />);
+  expect(await screen.findByText('Currently connected: Google sign-in')).toBeInTheDocument();
+  currentAccount = { address: EXT };
+  currentWallet = SLUSH;
+  rerender();
+  expect(await screen.findByText(`Currently connected: Slush (${EXT.slice(0, 6)}…${EXT.slice(-4)})`)).toBeInTheDocument();
+  currentAccount = null;
+  currentWallet = null;
+  rerender();
+  expect(await screen.findByText('No wallet connected — sign in again with Google to approve actions.')).toBeInTheDocument();
 });

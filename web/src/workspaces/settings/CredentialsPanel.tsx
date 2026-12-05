@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useCurrentAccount, useCurrentWallet, useDAppKit } from '@mysten/dapp-kit-react';
-import { ConnectButton } from '@mysten/dapp-kit-react/ui';
+import { ConnectModal } from '@mysten/dapp-kit-react/ui';
+import type { UiWallet } from '@mysten/dapp-kit-core';
+import type { DAppKitConnectModal } from '@mysten/dapp-kit-core/web';
 import { isEnokiWallet } from '@mysten/enoki';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
 import { useLinkWallet, useMe, useRevokeCredential } from '../../api/hooks';
@@ -9,6 +11,10 @@ import { Button, Card, Table } from '../../components/ui';
 import { ConfirmAction } from './ConfirmAction';
 import { describeSettingsError } from './settingsErrors';
 import './settings.css';
+
+const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+// dApp Kit's own modal, restricted to wallets that are not the Google (Enoki) one.
+const isExternalWallet = (w: UiWallet) => !isEnokiWallet(w);
 
 const KIND_LABEL: Record<CredentialDTO['kind'], string> = { zklogin: 'Google sign-in', wallet: 'External wallet' };
 
@@ -20,6 +26,7 @@ export function CredentialsPanel() {
   const link = useLinkWallet();
   const revoke = useRevokeCredential();
   const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<DAppKitConnectModal>(null);
 
   const credentials = data?.credentials ?? [];
   // Only a non-Enoki wallet can be linked; the Google (Enoki) address is already listed as the sign-in credential.
@@ -39,6 +46,12 @@ export function CredentialsPanel() {
       sign: async (statement) => (await dAppKit.signPersonalMessage({ message: new TextEncoder().encode(statement), account })).signature,
     }));
   }
+
+  const signer = account === null || wallet === null
+    ? 'No wallet connected — sign in again with Google to approve actions.'
+    : isEnokiWallet(wallet)
+      ? 'Currently connected: Google sign-in'
+      : `Currently connected: ${wallet.name} (${shortAddress(account.address)})`;
 
   const shownError = error ?? (loadError ? describeSettingsError(loadError) : null);
 
@@ -65,9 +78,11 @@ export function CredentialsPanel() {
       />
 
       <div className="st-form">
-        <ConnectButton />
+        <Button variant="ghost" onClick={() => { void modalRef.current?.show(); }}>Add external wallet</Button>
+        <ConnectModal ref={modalRef} filterFn={isExternalWallet} />
         {linkable && <Button disabled={link.isPending} onClick={onLink}>Link this wallet</Button>}
       </div>
+      <p className="st-note">{signer}</p>
       {shownError && <p className="st-error" role="alert">{shownError}</p>}
     </Card>
   );
