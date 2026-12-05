@@ -55,7 +55,7 @@ describe('reconciliation routes', () => {
     const breakId = encodeURIComponent('0xacmeTreasury|0x2::sui::SUI');
     const res = await app.inject({ method: 'POST', url: `/entities/acme:pilot-001/recon-breaks/${breakId}/disposition`, payload: { state: 'resolved', reasonCode: 'error', reasonNote: 'x', decidedBy: 'attacker' } });
     expect(res.statusCode).toBe(200);
-    expect(res.json().disposition.decidedBy).toBe('demo-controller'); // client value ignored
+    expect(res.json().disposition.decidedBy).toBe('test@example.com'); // client value ignored
   });
 
   it('POST disposition on forged breakId 404', async () => {

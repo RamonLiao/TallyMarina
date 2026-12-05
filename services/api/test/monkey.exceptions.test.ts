@@ -187,7 +187,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     expect((r.json() as { error: { code: string } }).error.code).toBe('ANCHORED_READ_ONLY');
   });
 
-  it('decidedBy in request body is ignored — server always uses demo-controller to prevent impersonation', async () => {
+  it('decidedBy in request body is ignored — server always uses the session email to prevent impersonation', async () => {
     const exId = seedClassifyReview(app._db, 'ev-mono-decidedby');
     const r = await app.inject({
       method: 'POST',
@@ -198,6 +198,6 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     // This prevents actor impersonation in the append-only audit trail.
     expect(r.statusCode).toBe(200);
     const body = r.json() as { disposition: { decidedBy: string } };
-    expect(body.disposition.decidedBy).toBe('demo-controller');
+    expect(body.disposition.decidedBy).toBe('test@example.com');
   });
 });

@@ -6,11 +6,12 @@ import {
   getOpenChallenge, consumeChallenge, insertAttestation, type AttestationRow,
 } from '../store/onboardingStore.js';
 import { encodeOwnershipMessage, buildOwnershipMessage } from './message.js';
-import { OWNERSHIP_VERIFIER, OWNERSHIP_INITIATED_BY, OWNERSHIP_TEMPLATE_VERSION } from './constants.js';
+import { OWNERSHIP_VERIFIER, OWNERSHIP_TEMPLATE_VERSION } from './constants.js';
 import { ApiError } from '../http/errors.js';
 
 export interface VerifyInput {
   entityId: string; wallet: string; nonce: string; signature: string; connectedAccount: string;
+  initiatedBy: string; // the session account that asked for the attestation
 }
 
 export async function verifyOwnership(db: Db, input: VerifyInput, now: number): Promise<AttestationRow> {
@@ -42,7 +43,7 @@ export async function verifyOwnership(db: Db, input: VerifyInput, now: number): 
   const att: AttestationRow = {
     id: `att-${input.entityId}-${wallet}-${ch.nonce}`,
     entityId: input.entityId, wallet, nonce: ch.nonce,
-    verifier: OWNERSHIP_VERIFIER, initiatedBy: OWNERSHIP_INITIATED_BY,
+    verifier: OWNERSHIP_VERIFIER, initiatedBy: input.initiatedBy,
     messageSnapshot, templateVersion: OWNERSHIP_TEMPLATE_VERSION,
     connectedAccount: input.connectedAccount, verifiedAt: now,
   };

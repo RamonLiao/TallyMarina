@@ -74,7 +74,6 @@ import {
 import { previewRun, executeRun, basisOf } from '../revaluation/orchestrate.js';
 import { RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis } from '../store/revaluationStore.js';
 
-const ASSET_ACTOR = 'demo-controller';      // server-side constant, never a client value (D13)
 const COIN_INFO_TIMEOUT_MS = 5000;
 
 export interface RouteDeps {
@@ -316,7 +315,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // §3.4/D19 append-only change_log). Currency fields are USD-locked in MVP (CURRENCY_LOCKED);
   // the 6 version dims are not in the changes schema, so .strict() rejects them outright.
   const PatchPolicyBody = z.object({
-    entity: z.string().min(1), actor: z.string().min(1),
+    entity: z.string().min(1), actor: z.unknown().optional(), // ignored: the actor is the session account
     reason: z.string().trim().min(1),
     changes: z.object({
       accountingStandard: z.enum(['IFRS', 'US_GAAP']).optional(),
@@ -336,7 +335,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.patch('/policy/policy-set', { config: { access: entityAccess(fromBody('entity')) } }, async (req) => {
     const p = PatchPolicyBody.safeParse(req.body);
     if (!p.success) throw new ApiError(400, 'VALIDATION', p.error.message);
-    const { entity, actor, reason, changes } = p.data;
+    const { entity, reason, changes } = p.data;
+    const actor = req.auth!.email;
     requireEntity(db, entity);
     if (changes.functionalCurrency !== undefined || changes.reportingCurrency !== undefined) {
       throw new ApiError(400, 'CURRENCY_LOCKED', 'functional/reporting currency is USD-locked in MVP (spec §1.3)');
@@ -405,14 +405,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // re-evaluated event under the new mapping gets a DIFFERENT key instead of colliding with
   // (and corruption-guard-tripping against) the JE it posted under the old mapping.
   const PutCoaBody = z.object({
-    entity: z.string().min(1), actor: z.string().min(1), reason: z.string().trim().min(1),
+    entity: z.string().min(1), actor: z.unknown().optional(), // ignored: the actor is the session account
+    reason: z.string().trim().min(1),
     rules: z.array(z.object({ eventType: z.string().min(1), leg: z.string().min(1), account: z.string().min(1) }).strict()).min(1),
   }).strict();
 
   app.put('/policy/coa-mapping', { config: { access: entityAccess(fromBody('entity')) } }, async (req) => {
     const p = PutCoaBody.safeParse(req.body);
     if (!p.success) throw new ApiError(400, 'VALIDATION', p.error.message);
-    const { entity, actor, reason, rules } = p.data;
+    const { entity, reason, rules } = p.data;
+    const actor = req.auth!.email;
     requireEntity(db, entity);
     const seen = new Set<string>();
     for (const r of rules) {
@@ -514,7 +516,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       }
       const att = await verifyOwnership(
         db,
-        { entityId: req.params.id, wallet: normalizedWallet, nonce, signature, connectedAccount: normalizedWallet },
+        { entityId: req.params.id, wallet: normalizedWallet, nonce, signature, connectedAccount: normalizedWallet, initiatedBy: req.auth!.email },
         Date.now(),
       );
       return { verdict: 'VERIFIED', attestation: { wallet: att.wallet, verifiedAt: att.verifiedAt, verifier: att.verifier, templateVersion: att.templateVersion } };
@@ -539,7 +541,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const { status, row } = await registerAsset(db, coinInfoFetcher, {
           entityId: req.params.id, coinType: b.coinType,
           decimals: b.decimals, symbol: b.symbol, reason: b.reason,
-          actor: ASSET_ACTOR, now: new Date().toISOString(),
+          actor: req.auth!.email, now: new Date().toISOString(),
         });
         reply.code(status);
         return row;
@@ -552,7 +554,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.delete<{ Params: { id: string; coinType: string } }>('/entities/:id/assets/:coinType', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     try {
-      correctAsset(db, req.params.id, decodeURIComponent(req.params.coinType), ASSET_ACTOR, new Date().toISOString());
+      correctAsset(db, req.params.id, decodeURIComponent(req.params.coinType), req.auth!.email, new Date().toISOString());
       return { corrected: true };
     } catch (e) {
       if (e instanceof RegisterError) throw new ApiError(e.status, e.code, e.message);
@@ -1138,8 +1140,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // Period Close Cockpit (Phase 2 B1)
-  const LOCKED_BY = 'demo-controller'; // server-const until auth (spec §9 SoD blocking-for-production)
-
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-cockpit', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId;
@@ -1160,9 +1160,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     try {
       const row = lockPeriod(db, {
         entityId: req.params.id, periodId,
-        lightsSnapshot: JSON.stringify(view.lights), lockedBy: LOCKED_BY, now: Date.now(),
+        lightsSnapshot: JSON.stringify(view.lights), lockedBy: req.auth!.email, now: Date.now(),
       });
-      markEntityProposalsStale(db, req.params.id, periodId, LOCKED_BY, Date.now());
+      markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, Date.now());
       return { lock: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
@@ -1185,7 +1185,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         entityId: req.params.id, periodId, restatementReason: reason,
         reasonCode: b.reasonCode as ReopenReasonCode,
         affectedAmountEstimate: b.affectedAmountEstimate ?? null,
-        requestedBy: LOCKED_BY, approvedBy: LOCKED_BY, now: Date.now(),
+        requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
       });
       return { lock: row };
     } catch (err) {
@@ -1221,7 +1221,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const row = applyDisposition(db, {
         entityId: ev.entityId, category, eventId,
         to: b.state as DispositionState, reasonCode: b.reasonCode as never,
-        reasonNote: b.reasonNote ?? null, decidedBy: 'demo-controller', now: Date.now(),
+        reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
         source: 'HUMAN',
       });
       return { disposition: row };
@@ -1260,7 +1260,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get<{ Params: { id: string }; Querystring: { status?: string } }>('/entities/:id/triage/proposals', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     // Lazy stale sweep (I2): anchored entity can never accept — expire open proposals.
-    if (hasAnchoredSnapshot(db, req.params.id)) markEntityProposalsStale(db, req.params.id, null, LOCKED_BY, Date.now());
+    if (hasAnchoredSnapshot(db, req.params.id)) markEntityProposalsStale(db, req.params.id, null, req.auth!.email, Date.now());
     const q = req.query.status ?? 'proposed';
     if (q !== 'all' && !['proposed', 'accepted', 'rejected', 'stale'].includes(q)) {
       throw new ApiError(400, 'VALIDATION', `unknown status ${q}`);
@@ -1279,7 +1279,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // B1: same guard as the manual disposition path — anchored = read-only. NOT period-lock:
     // locked-but-not-anchored proposals were already swept stale at lock time.
     if (hasAnchoredSnapshot(db, p.entityId)) {
-      markEntityProposalsStale(db, p.entityId, null, LOCKED_BY, Date.now());
+      markEntityProposalsStale(db, p.entityId, null, req.auth!.email, Date.now());
       throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, exceptions are informational');
     }
     // F1b defense-in-depth: a lock landing between triage/run's round-start check and this
@@ -1289,14 +1289,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // can still dispose manually up to anchor. See runTriageOnce's per-insert re-check for
     // the write-side half of this fix.
     if (getPeriodLock(db, p.entityId, p.periodId).status === 'LOCKED') {
-      decideProposal(db, p.id, 'stale', LOCKED_BY, 'period locked', Date.now());
+      decideProposal(db, p.id, 'stale', req.auth!.email, 'period locked', Date.now());
       throw new ApiError(409, 'PERIOD_LOCKED', `period ${p.periodId} is locked`);
     }
     // I3: re-validate against the live projection, same as the manual route.
     const live = collectExceptions(db, p.entityId, p.periodId, cfg.exceptionLowConfidence)
       .find((e) => e.exceptionId === p.exceptionId);
     if (!live) {
-      decideProposal(db, p.id, 'stale', LOCKED_BY, 'exception no longer current', Date.now());
+      decideProposal(db, p.id, 'stale', req.auth!.email, 'exception no longer current', Date.now());
       throw new ApiError(409, 'PROPOSAL_STALE', 'exception no longer current — proposal expired');
     }
     // CPA F7: live RULES_FAILED means evaluate() still fails (collectExceptions runs it);
@@ -1304,14 +1304,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (p.action === 'resolved' && live.category === 'RULES_FAILED') {
       throw new ApiError(409, 'STILL_FAILING', 'rule still fails for this event — fix the mapping, the exception will clear itself');
     }
-    if (!decideProposal(db, p.id, 'accepted', LOCKED_BY, null, Date.now())) {
+    if (!decideProposal(db, p.id, 'accepted', req.auth!.email, null, Date.now())) {
       throw new ApiError(409, 'PROPOSAL_NOT_OPEN', 'proposal was decided concurrently');
     }
     try {
       const row = applyDisposition(db, {
         entityId: p.entityId, category: live.category, eventId: p.eventId,
         to: p.action, reasonCode: p.reasonCode, reasonNote: p.reasonNote,
-        decidedBy: LOCKED_BY, now: Date.now(),
+        decidedBy: req.auth!.email, now: Date.now(),
         source: 'AGENT_PROPOSAL', proposalId: p.id,
       });
       const accepted = getProposal(db, p.id)!;
@@ -1340,7 +1340,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // bind and throw a raw 500. Reject the type at the boundary instead.
     if (note !== null && typeof note !== 'string') throw new ApiError(400, 'VALIDATION', 'note must be a string');
     if (note !== null && note.length > 500) throw new ApiError(400, 'VALIDATION', 'note exceeds 500 chars');
-    if (!decideProposal(db, p.id, 'rejected', LOCKED_BY, note, Date.now())) {
+    if (!decideProposal(db, p.id, 'rejected', req.auth!.email, note, Date.now())) {
       throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${getProposal(db, p.id)!.status}`);
     }
     // write-back: reconstruct the live exception for features; fail-open if it's already gone.
@@ -1523,7 +1523,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const row = applyReconDisposition(db, {
         entityId, periodId, wallet, coinType,
         to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,
-        reasonNote: b.reasonNote ?? null, decidedBy: 'demo-controller', now: Date.now(),
+        reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
       });
       return { disposition: row };
     } catch (err) {
