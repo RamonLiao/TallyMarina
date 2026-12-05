@@ -22,9 +22,18 @@ function isEnvelope(x: unknown): x is ApiError {
   );
 }
 
+let onUnauthenticated: (() => void) | null = null;
+
+/** Registered by AuthProvider: called when any response says the session is gone. */
+export function setUnauthenticatedHandler(fn: (() => void) | null): void {
+  onUnauthenticated = fn;
+}
+
 export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
+    // After the spread so a caller cannot drop the session cookie.
+    credentials: 'include',
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   });
 
@@ -35,6 +44,9 @@ export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T>
   }
 
   if (!res.ok) {
+    if (res.status === 401 && isEnvelope(body) && body.error.code === 'UNAUTHENTICATED') {
+      onUnauthenticated?.();
+    }
     if (isEnvelope(body)) throw new ApiClientError(body.error.code, body.error.message, res.status);
     throw new ApiClientError('HTTP_ERROR', `HTTP ${res.status}`, res.status);
   }

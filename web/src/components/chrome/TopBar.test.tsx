@@ -7,6 +7,12 @@ import { WorkspaceProvider } from '../../app/WorkspaceContext';
 vi.mock('@mysten/dapp-kit-react/ui', () => ({
   ConnectButton: () => <button type="button">Connect Wallet</button>,
 }));
+vi.mock('../../auth/AuthContext', () => ({
+  useAuth: () => ({
+    status: 'authenticated', account: { id: 'acc-1', email: 'ada@example.com' },
+    login: vi.fn(), logout: vi.fn(),
+  }),
+}));
 vi.mock('../../api/hooks', () => ({
   useEntities: () => ({
     data: [
@@ -28,10 +34,12 @@ function renderTopBar() {
   );
 }
 
-it('renders the brand name and the connect button', () => {
+it('renders the brand name and the account menu, not the wallet connect button', () => {
   renderTopBar();
   expect(screen.getByText('TallyMarina')).toBeInTheDocument();
-  expect(screen.getByText('Connect Wallet')).toBeInTheDocument();
+  expect(screen.getByText('ada@example.com')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+  expect(screen.queryByText('Connect Wallet')).toBeNull();
 });
 
 it('renders an entity selector populated from useEntities', () => {

@@ -19,6 +19,10 @@ vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet',
 // Stub dapp-kit to inert nodes — jsdom has no real wallet extension
 vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectButton: () => <button>Connect</button> }));
 // AppProviders wraps with DAppKitProvider — stub it to a pass-through so no real gRPC client
+// The shell's account menu reads the session; this smoke test is not about login.
+vi.mock('../auth/AuthContext', () => ({
+  useAuth: () => ({ status: 'authenticated', account: { id: 'acc-1', email: 'a@b.co' }, login: vi.fn(), logout: vi.fn() }),
+}));
 vi.mock('@mysten/dapp-kit-react', () => ({ DAppKitProvider: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 
 const entity = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };

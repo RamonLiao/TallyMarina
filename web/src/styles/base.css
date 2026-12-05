@@ -326,6 +326,30 @@ p {
 }
 .topbar-wallet { display: flex; align-items: center; }
 
+/* Account menu (signed-in email + Sign out); sits on the navy bar and in the mobile drawer. */
+.account-menu { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.account-menu-email {
+  color: var(--paper);
+  font-size: var(--text-sm);
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-drawer .account-menu-email { color: var(--austere-ink); }
+
+/* Login and OAuth-callback pages. */
+.auth-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  text-align: center;
+}
+
 /* Chrome controls on the navy bar. Borders/fills derive from the --austere-*
    tokens and --paper rather than hand-rolled rgba(255,255,255,…). */
 .entity-switcher {

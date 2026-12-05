@@ -487,3 +487,9 @@ export interface RollForwardResponseDTO {
   // (tracked): tighten to required + update that fixture once it is in scope — TB's drift is required.
   drift?: LockedDriftDTO | null;
 }
+
+// ── Auth (identity & tenancy) ────────────────────────────────────────────────
+export interface AccountDTO { id: string; email: string }
+export interface CredentialDTO { address: string; kind: 'zklogin' | 'wallet'; addedAt: string }
+export interface MeDTO { account: AccountDTO; credentials: CredentialDTO[] }
+export interface LoginChallengeDTO { nonce: string; statement: string; expiresAt: number }

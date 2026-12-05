@@ -7,6 +7,7 @@ import type {
   PricePointDTO, RevaluationPreviewDTO, RevaluationRunResultDTO,
   EntityAssetDTO,
   TrialBalanceResponseDTO, RollForwardResponseDTO,
+  AccountDTO, MeDTO, LoginChallengeDTO,
 } from './types';
 
 const enc = encodeURIComponent;
@@ -192,4 +193,23 @@ export function getRollForward(entityId: string, periodId: string): Promise<Roll
   return fetchJson<RollForwardResponseDTO>(
     `/entities/${enc(entityId)}/roll-forward?periodId=${enc(periodId)}`,
   );
+}
+
+// ── Auth: session cookie is set/cleared by the API; the web app never stores it ──
+export function postLoginChallenge(): Promise<LoginChallengeDTO> {
+  return fetchJson<LoginChallengeDTO>('/auth/login-challenge', { method: 'POST', body: '{}' });
+}
+
+export async function postLogin(body: { jwt: string; nonce: string; signature: string }): Promise<AccountDTO> {
+  return (await fetchJson<{ account: AccountDTO }>('/auth/login', {
+    method: 'POST', body: JSON.stringify(body),
+  })).account;
+}
+
+export function getMe(): Promise<MeDTO> {
+  return fetchJson<MeDTO>('/auth/me');
+}
+
+export async function postLogout(): Promise<void> {
+  await fetchJson<null>('/auth/logout', { method: 'POST', body: '{}' });
 }

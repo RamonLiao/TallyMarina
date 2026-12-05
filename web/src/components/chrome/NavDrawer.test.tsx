@@ -8,8 +8,8 @@ import { WorkspaceProvider } from '../../app/WorkspaceContext';
 // rendered yet when the drawer's open-effect calls focus() on it.
 let walletRefusesFocus = false;
 
-vi.mock('@mysten/dapp-kit-react/ui', () => ({
-  ConnectButton: () => (
+vi.mock('./AccountMenu', () => ({
+  AccountMenu: () => (
     <button
       type="button"
       ref={(el) => {
@@ -19,7 +19,7 @@ vi.mock('@mysten/dapp-kit-react/ui', () => ({
         }
       }}
     >
-      Connect Wallet
+      Account menu
     </button>
   ),
 }));
@@ -37,7 +37,7 @@ it('is closed initially and advertises that via aria-expanded', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it('opens as a modal dialog holding the wallet above the workspace list', async () => {
+it('opens as a modal dialog holding the account menu above the workspace list', async () => {
   const toggle = setup();
   await userEvent.click(toggle);
   const dialog = screen.getByRole('dialog');
@@ -45,7 +45,7 @@ it('opens as a modal dialog holding the wallet above the workspace list', async 
   expect(dialog).toHaveAttribute('aria-modal', 'true');
   // WHY order matters: the wallet is the primary action once you open the
   // menu on a phone; burying it under 7 nav rows defeats the move.
-  const wallet = screen.getByRole('button', { name: 'Connect Wallet' });
+  const wallet = screen.getByRole('button', { name: 'Account menu' });
   const close = screen.getByRole('button', { name: /Close/ });
   expect(wallet.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
