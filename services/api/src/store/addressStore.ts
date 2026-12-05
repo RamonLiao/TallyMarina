@@ -62,20 +62,30 @@ export function listAddresses(db: Db, entityId: string): AddressRow[] {
 
 /**
  * Demo company, ONE-SHOT: when the company has any entity_address row (active or removed) nothing happens, so a removed
- * address is never re-added by a restart. Otherwise binds the demo wallet and every distinct wallet found in its events.
+ * address is never re-added by a restart. Otherwise binds the demo wallet and EVERY distinct wallet found in its events:
+ * canonical when it is a valid Sui address, verbatim (trimmed) when it is not (legacy fixture data such as "0xacmeTreasury").
+ * The verbatim path exists only here; the request path (parseSuiAddress) is never relaxed. Blank wallets are skipped.
+ * `nonCanonical` is the subset bound verbatim, so the caller can warn that they can never be ownership-verified.
  */
-export function seedDemoAddresses(db: Db, entityId: string, now: number): void {
-  db.transaction(() => {
-    if (db.prepare('SELECT 1 FROM entity_address WHERE entity_id = ? LIMIT 1').get(entityId) !== undefined) return;
-    const wallets = new Set<string>();
-    const demo = parseSuiAddress(DEMO_OWNED_WALLET);
-    if (demo !== null) wallets.add(demo);
+export function seedDemoAddresses(
+  db: Db, entityId: string, now: number, demoWallet: string = DEMO_OWNED_WALLET,
+): { bound: string[]; nonCanonical: string[] } {
+  return db.transaction(() => {
+    const none = { bound: [] as string[], nonCanonical: [] as string[] };
+    if (db.prepare('SELECT 1 FROM entity_address WHERE entity_id = ? LIMIT 1').get(entityId) !== undefined) return none;
+    const demo = parseSuiAddress(demoWallet);
+    if (demo === null) throw new Error('invalid ONBOARDING_DEMO_WALLET: not a valid Sui address');
+    const wallets = new Set<string>([demo]);
+    const nonCanonical = new Set<string>();
     for (const ev of listEvents(db, entityId)) {
       const w = eventWallet(ev.rawJson);
-      const parsed = w === null ? null : parseSuiAddress(w);
+      if (w === null) continue;
+      const parsed = parseSuiAddress(w);
       if (parsed !== null) wallets.add(parsed);
+      else { wallets.add(w); nonCanonical.add(w); }
     }
     for (const w of wallets) bindAddress(db, entityId, w, null, 'seed', now);
+    return { bound: [...wallets], nonCanonical: [...nonCanonical] };
   })();
 }
 
@@ -83,7 +93,8 @@ export function seedDemoAddresses(db: Db, entityId: string, now: number): void {
 export function eventWallet(rawJson: string): string | null {
   try {
     const w = (JSON.parse(rawJson) as { wallet?: unknown } | null)?.wallet;
-    return typeof w === 'string' && w !== '' ? w : null;
+    const t = typeof w === 'string' ? w.trim() : '';
+    return t === '' ? null : t;
   } catch {
     return null;
   }

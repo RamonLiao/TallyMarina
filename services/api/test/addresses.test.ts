@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
-import { buildTestApp, TEST_ACCOUNT_EMAIL } from './helpers/app.js';
+import { buildTestApp, TEST_ACCOUNT_EMAIL, TEST_ENTITY_ID } from './helpers/app.js';
 import { loginAs } from './helpers/auth.js';
 import { insertEvent } from '../src/store/eventStore.js';
 import { parseSuiAddress, seedDemoAddresses } from '../src/store/addressStore.js';
@@ -230,9 +230,10 @@ describe('seedDemoAddresses', () => {
     addEvent(EA, 'ev1', '0xDEF'); addEvent(EA, 'ev2', '0xdef'); addEvent(EA, 'ev3', B);
     addEvent(EA, 'ev4', 'not-a-wallet');
     insertEvent(app._db, { id: 'ev5', entityId: EA, rawJson: '{"eventTime":"2026-05-01T00:00:00Z"}' });
-    seedDemoAddresses(app._db, EA, now());
-    seedDemoAddresses(app._db, EA, now());
-    const want = [...new Set([DEMO_OWNED_WALLET, normalizeSuiAddress('0xdef'), B])].sort();
+    const first = seedDemoAddresses(app._db, EA, now());
+    expect(seedDemoAddresses(app._db, EA, now())).toEqual({ bound: [], nonCanonical: [] });
+    expect(first.nonCanonical).toEqual(['not-a-wallet']);
+    const want = [...new Set([DEMO_OWNED_WALLET, normalizeSuiAddress('0xdef'), B, 'not-a-wallet'])].sort();
     expect(rows(EA)).toEqual(want.map((address) => ({ address, addedBy: 'seed', removedAt: null })).sort((a, b) => a.address.localeCompare(b.address)));
   });
 
@@ -255,5 +256,56 @@ describe('seedDemoAddresses', () => {
     await add(app.session.cookie, EA, { address: A });
     seedDemoAddresses(app._db, EA, now());
     expect((await list(app.session.cookie, EA)).addresses.map((a) => a.address)).toEqual([A]);
+  });
+
+  it('returns nonCanonical = [] when every event wallet is a valid address', async () => {
+    addEvent(EA, 'ev1', B);
+    const r = seedDemoAddresses(app._db, EA, now());
+    expect(r.nonCanonical).toEqual([]);
+    expect(r.bound.sort()).toEqual([...new Set([DEMO_OWNED_WALLET, B])].sort());
+  });
+
+  it('a blank event wallet is skipped and counted nowhere', async () => {
+    addEvent(EA, 'ev1', '   ');
+    expect(seedDemoAddresses(app._db, EA, now()).nonCanonical).toEqual([]);
+    expect(rows(EA).map((r) => (r as { address: string }).address)).toEqual([DEMO_OWNED_WALLET]);
+  });
+
+  it('throws at boot when the demo wallet is not a valid Sui address, binding nothing', async () => {
+    expect(() => seedDemoAddresses(app._db, EA, now(), 'not-hex')).toThrow('invalid ONBOARDING_DEMO_WALLET');
+    expect(rows(EA)).toEqual([]);
+  });
+});
+
+describe('the real demo fixture company', () => {
+  const FIX = '0xacmeTreasury';
+  beforeEach(async () => { await app.close(); app = await buildTestApp(); });
+
+  it('lists the canonical demo wallet and the verbatim fixture wallet, unverified; onboarding shows it with 3 events and not demo-owned', async () => {
+    const l = await list(app.session.cookie, TEST_ENTITY_ID);
+    expect(l.addresses.map((a) => a.address).sort()).toEqual([DEMO_OWNED_WALLET, FIX].sort());
+    expect(l.addresses.every((a) => a.addedBy === 'seed' && !a.ownership.verified)).toBe(true);
+    const body = (await call(app.session.cookie, 'GET', `/onboarding/${TEST_ENTITY_ID}`)).json() as { sources: { wallet: string; eventCount: number; isDemoOwned: boolean }[] };
+    expect(body.sources.find((s) => s.wallet === FIX)).toMatchObject({ wallet: FIX, eventCount: 3, isDemoOwned: false });
+    expect(body.sources.find((s) => s.wallet === DEMO_OWNED_WALLET)).toMatchObject({ eventCount: 0, isDemoOwned: true });
+  });
+
+  it('seedDemoAddresses reports the fixture wallet as nonCanonical on a fresh copy of the company', async () => {
+    app._db.prepare('DELETE FROM entity_address WHERE entity_id = ?').run(TEST_ENTITY_ID);
+    const r = seedDemoAddresses(app._db, TEST_ENTITY_ID, now());
+    expect(r.nonCanonical).toEqual([FIX]);
+    expect(r.bound).toContain(FIX);
+  });
+
+  it('the request path still rejects the same string', async () => {
+    const res = await add(app.session.cookie, TEST_ENTITY_ID, { address: FIX });
+    expect([res.statusCode, code(res)]).toEqual([400, 'INVALID_ADDRESS']);
+  });
+
+  it('the verbatim row can be removed by id and a second seed does not re-add it', async () => {
+    const row = (await list(app.session.cookie, TEST_ENTITY_ID)).addresses.find((a) => a.address === FIX)!;
+    expect((await call(app.session.cookie, 'DELETE', `/entities/${TEST_ENTITY_ID}/addresses/${row.id}`)).statusCode).toBe(204);
+    expect(seedDemoAddresses(app._db, TEST_ENTITY_ID, now())).toEqual({ bound: [], nonCanonical: [] });
+    expect((await list(app.session.cookie, TEST_ENTITY_ID)).addresses.map((a) => a.address)).toEqual([DEMO_OWNED_WALLET]);
   });
 });

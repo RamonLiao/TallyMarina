@@ -491,11 +491,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get<{ Params: { id: string } }>('/onboarding/:id', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     const entity = requireEntity(db, req.params.id);
     const sources = deriveSources(db, req.params.id);
-    const listed = new Set(sources.map((s) => normalizeSuiAddress(s.wallet)));
+    // entity_address rows are already canonical (or a verbatim seed string that must be shown as stored)
+    const listed = new Set(sources.map((s) => s.wallet));
     const sourcesOut = sources.map((s) => {
-      const att = latestAttestation(db, req.params.id, normalizeSuiAddress(s.wallet));
+      const att = latestAttestation(db, req.params.id, s.wallet);
       return {
-        wallet: normalizeSuiAddress(s.wallet), eventCount: s.eventCount, isDemoOwned: s.isDemoOwned,
+        wallet: s.wallet, eventCount: s.eventCount, isDemoOwned: s.isDemoOwned,
         ownership: att ? { verified: true, verifiedAt: att.verifiedAt } : { verified: false },
       };
     });

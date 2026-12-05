@@ -32,7 +32,10 @@ seed(db, {
   originalPackageId: cfg.anchorOriginalPackageId,
 }, fixture);
 seedDemoMembers(db, cfg.entityId, authCfg.demoMemberEmails, Date.now());
-seedDemoAddresses(db, cfg.entityId, Date.now());
+const seededAddresses = seedDemoAddresses(db, cfg.entityId, Date.now());
+if (seededAddresses.nonCanonical.length > 0) {
+  console.warn(`seed: ${seededAddresses.nonCanonical.length} seed address(es) are not valid Sui addresses and can never be ownership-verified`);
+}
 
 const { grpc, adapter } = makeGrpcAdapter(cfg);
 const auth: AuthDeps = {
