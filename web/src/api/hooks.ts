@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as api from './endpoints';
 import { fetchJson } from './client';
-import type { DispositionState, ExceptionsResponse, ProposalsResponse, ReasonCode } from './types';
+import type { DispositionState, EntityDTO, ExceptionsResponse, ProposalsResponse, ReasonCode } from './types';
 
 export const qk = {
   entities: () => ['entities'] as const,
@@ -9,6 +9,9 @@ export const qk = {
   reviewQueue: (entityId: string) => ['review-queue', entityId] as const,
   journal: (entityId: string) => ['journal', entityId] as const,
   anchors: (entityId: string, key?: string) => ['anchors', entityId, key ?? null] as const,
+  members: (entityId: string) => ['members', entityId] as const,
+  addresses: (entityId: string) => ['addresses', entityId] as const,
+  me: () => ['me'] as const,
 };
 
 // ---- Query hooks ----
@@ -211,5 +214,112 @@ export function useRejectProposal(entityId: string | undefined) {
       api.rejectProposal(v.proposalId, v.note),
     onSuccess: () => invalidateTriage(qc, entityId),
     onError: () => invalidateTriage(qc, entityId), // 409 stale → refresh so the card disappears
+  });
+}
+
+// ---- Tenancy: company, members, invitations ----
+
+export function useCreateEntity() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (displayName: string) => api.createEntity(displayName),
+    onSuccess: (entity) => {
+      // Add it to the cached list at once so the gate never sees "no companies" for a company that exists.
+      qc.setQueryData<EntityDTO[]>(qk.entities(), (old) => [...(old ?? []).filter((e) => e.id !== entity.id), entity]);
+      return qc.invalidateQueries({ queryKey: qk.entities() });
+    },
+  });
+}
+
+export function useMembers(entityId: string | undefined) {
+  return useQuery({
+    queryKey: qk.members(entityId ?? ''),
+    queryFn: () => api.listMembers(entityId!),
+    enabled: !!entityId,
+    retry: false,
+  });
+}
+
+export function useInviteMember(entityId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (email: string) => api.inviteMember(entityId, email),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.members(entityId) }),
+  });
+}
+
+export function useRevokeInvitation(entityId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (invitationId: string) => api.revokeInvitation(entityId, invitationId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.members(entityId) }),
+  });
+}
+
+/** Also used to leave (remove yourself): the company list is refreshed and awaited before the caller reacts. */
+export function useRemoveMember(entityId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (accountId: string) => api.removeMember(entityId, accountId),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: qk.members(entityId) }),
+        qc.invalidateQueries({ queryKey: qk.entities() }),
+      ]);
+    },
+  });
+}
+
+// ---- Bookkeeping addresses ----
+
+export function useAddresses(entityId: string | undefined) {
+  return useQuery({
+    queryKey: qk.addresses(entityId ?? ''),
+    queryFn: () => api.listAddresses(entityId!),
+    enabled: !!entityId,
+    retry: false,
+  });
+}
+
+export function useBindAddress(entityId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { address: string; label?: string }) => api.bindAddress(entityId, body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.addresses(entityId) }),
+  });
+}
+
+export function useUnbindAddress(entityId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (addressId: string) => api.unbindAddress(entityId, addressId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.addresses(entityId) }),
+  });
+}
+
+// ---- Signing credentials of the signed-in account ----
+
+export function useMe() {
+  return useQuery({ queryKey: qk.me(), queryFn: api.getMe, retry: false });
+}
+
+/** Bind challenge for `address` → `sign(statement)` by that address's wallet → post. Nothing is posted if signing fails. */
+export function useLinkWallet() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (args: { address: string; sign: (statement: string) => Promise<string> }) => {
+      const { nonce, statement } = await api.postCredentialChallenge(args.address);
+      const signature = await args.sign(statement);
+      return api.bindCredential({ address: args.address, nonce, signature });
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.me() }),
+  });
+}
+
+export function useRevokeCredential() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (address: string) => api.revokeCredential(address),
+    onSuccess: () => qc.invalidateQueries({ queryKey: qk.me() }),
   });
 }

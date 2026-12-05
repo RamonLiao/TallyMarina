@@ -57,6 +57,14 @@ const PATHS: Record<string, ReactElement> = {
       <path d="M12 5 l6 4 l-6 2 Z" />
     </>
   ),
+  settings: (
+    <>
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <circle cx="9" cy="7" r="2" />
+      <line x1="4" y1="17" x2="20" y2="17" />
+      <circle cx="15" cy="17" r="2" />
+    </>
+  ),
   reports: (
     <>
       <path d="M6 3 h9 l3 3 v15 h-12 Z" />

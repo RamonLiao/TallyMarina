@@ -1,6 +1,6 @@
 export type WorkspaceId =
   | 'close' | 'exceptions' | 'reconciliation'
-  | 'audit' | 'policy' | 'export' | 'onboarding' | 'reports';
+  | 'audit' | 'policy' | 'export' | 'onboarding' | 'reports' | 'settings';
 
 export const WORKSPACES: {
   id: WorkspaceId; label: string; status: 'ready' | 'soon';
@@ -13,6 +13,7 @@ export const WORKSPACES: {
   { id: 'policy',         label: 'Policy',         status: 'ready' },
   { id: 'export',         label: 'Export',         status: 'ready' },
   { id: 'onboarding',     label: 'Onboarding',     status: 'ready' },
+  { id: 'settings',       label: 'Settings',       status: 'ready' },
 ];
 
 const IDS = new Set(WORKSPACES.map((w) => w.id));

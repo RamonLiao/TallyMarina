@@ -1,0 +1,20 @@
+import { useEntityCtx } from '../../app/EntityContext';
+import { useAuth } from '../../auth/AuthContext';
+import { MembersPanel } from './MembersPanel';
+import { AddressesPanel } from './AddressesPanel';
+import { CredentialsPanel } from './CredentialsPanel';
+import './settings.css';
+
+export function SettingsWorkspace() {
+  const { entity } = useEntityCtx();
+  const { account } = useAuth();
+  if (!entity) return null;
+  return (
+    <div className="st-workspace">
+      <p className="st-note">Company: <strong>{entity.displayName}</strong></p>
+      <MembersPanel entityId={entity.id} selfAccountId={account?.id ?? null} />
+      <AddressesPanel entityId={entity.id} />
+      <CredentialsPanel />
+    </div>
+  );
+}

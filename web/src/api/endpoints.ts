@@ -8,6 +8,7 @@ import type {
   EntityAssetDTO,
   TrialBalanceResponseDTO, RollForwardResponseDTO,
   AccountDTO, MeDTO, LoginChallengeDTO,
+  MembersResponse, AddressRowDTO,
   ReconciliationResponse, CloseCockpitResponse,
 } from './types';
 
@@ -280,4 +281,58 @@ export function rejectProposal(proposalId: number, note?: string): Promise<unkno
   return signedFetchJson(`/triage/proposals/${proposalId}/reject`, {
     method: 'POST', body: JSON.stringify({ note }),
   });
+}
+
+// ---- Tenancy: company creation, members, invitations (none of these are signed approvals) ----
+
+export async function createEntity(displayName: string): Promise<EntityDTO> {
+  return (await fetchJson<{ entity: EntityDTO }>('/entities', {
+    method: 'POST', body: JSON.stringify({ displayName }),
+  })).entity;
+}
+
+export function listMembers(entityId: string): Promise<MembersResponse> {
+  return fetchJson<MembersResponse>(`/entities/${enc(entityId)}/members`);
+}
+
+export function inviteMember(entityId: string, email: string): Promise<{ status: 'invited' }> {
+  return fetchJson(`/entities/${enc(entityId)}/invitations`, { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+export async function revokeInvitation(entityId: string, invitationId: string): Promise<void> {
+  await fetchJson(`/entities/${enc(entityId)}/invitations/${enc(invitationId)}`, { method: 'DELETE' });
+}
+
+export async function removeMember(entityId: string, accountId: string): Promise<void> {
+  await fetchJson(`/entities/${enc(entityId)}/members/${enc(accountId)}`, { method: 'DELETE' });
+}
+
+// ---- Bookkeeping addresses ----
+
+export async function listAddresses(entityId: string): Promise<AddressRowDTO[]> {
+  return (await fetchJson<{ addresses: AddressRowDTO[] }>(`/entities/${enc(entityId)}/addresses`)).addresses;
+}
+
+export async function bindAddress(entityId: string, body: { address: string; label?: string }): Promise<AddressRowDTO> {
+  return (await fetchJson<{ address: AddressRowDTO }>(`/entities/${enc(entityId)}/addresses`, {
+    method: 'POST', body: JSON.stringify(body),
+  })).address;
+}
+
+export async function unbindAddress(entityId: string, addressId: string): Promise<void> {
+  await fetchJson(`/entities/${enc(entityId)}/addresses/${enc(addressId)}`, { method: 'DELETE' });
+}
+
+// ---- Signing credentials of the signed-in account ----
+
+export function postCredentialChallenge(address: string): Promise<LoginChallengeDTO> {
+  return fetchJson<LoginChallengeDTO>('/auth/credentials/challenge', { method: 'POST', body: JSON.stringify({ address }) });
+}
+
+export function bindCredential(body: { address: string; nonce: string; signature: string }): Promise<{ address: string; kind: 'wallet' }> {
+  return fetchJson('/auth/credentials', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function revokeCredential(address: string): Promise<void> {
+  await fetchJson(`/auth/credentials/${enc(address)}`, { method: 'DELETE' });
 }

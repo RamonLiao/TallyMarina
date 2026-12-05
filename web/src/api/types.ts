@@ -9,9 +9,10 @@ export interface ApiError {
 export interface EntityDTO {
   id: string;
   displayName: string;
-  chainObjectId: string;
-  capObjectId: string;
-  originalPackageId: string;
+  // null = a company created in the app has no on-chain anchor chain (yet).
+  chainObjectId: string | null;
+  capObjectId: string | null;
+  originalPackageId: string | null;
 }
 
 export interface EventAi {
@@ -493,3 +494,19 @@ export interface AccountDTO { id: string; email: string }
 export interface CredentialDTO { address: string; kind: 'zklogin' | 'wallet'; addedAt: string }
 export interface MeDTO { account: AccountDTO; credentials: CredentialDTO[] }
 export interface LoginChallengeDTO { nonce: string; statement: string; expiresAt: number }
+
+// ---- Tenancy: members, invitations, bookkeeping addresses ----
+
+export interface MemberDTO { accountId: string; email: string; joinedAt: string }
+export interface InvitationDTO { id: string; email: string; invitedBy: string; createdAt: string }
+export interface MembersResponse { members: MemberDTO[]; invitations: InvitationDTO[] }
+
+export interface AddressRowDTO {
+  id: string;
+  chain: 'sui';
+  address: string;
+  label: string | null;
+  addedBy: string;
+  addedAt: string;
+  ownership: { verified: boolean; verifiedAt: string | null };
+}

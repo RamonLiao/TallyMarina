@@ -1,0 +1,19 @@
+/* web/src/workspaces/settings/settings.css — tokens from tokens.css only */
+.st-workspace { display: flex; flex-direction: column; gap: var(--space-4); max-width: 1200px; margin: 0 auto; }
+.st-panel { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4); }
+.st-title { margin: 0; font-size: var(--text-lg); line-height: var(--leading-tight); }
+.st-subtitle { margin: var(--space-2) 0 0; font-size: var(--text-base); }
+.st-note { margin: 0; color: var(--ink-soft); font-size: var(--text-sm); }
+.st-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
+.st-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-xs); color: var(--ink-soft); }
+.st-field--grow { flex: 1; min-width: 260px; }
+.st-input {
+  padding: 8px 12px; border: 1px solid var(--paper-line); border-radius: var(--radius-sm);
+  background: var(--paper-card); color: var(--ink); font-family: var(--font-body); font-size: var(--text-base);
+}
+.st-input--mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+.st-error { margin: 0; color: var(--debit); font-size: var(--text-sm); }
+.st-ok { margin: 0; color: var(--credit); font-size: var(--text-sm); }
+.st-legacy { display: block; color: var(--ink-soft); font-size: var(--text-xs); }
+.st-confirm { display: inline-flex; gap: var(--space-1); }
+.st-create { max-width: 480px; margin: var(--space-8) auto; }

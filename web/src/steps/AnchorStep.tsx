@@ -32,8 +32,11 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
   const [confirmed, setConfirmed] = useState<AnchorDTO | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  // A company created in the app has no on-chain anchor chain yet; anchoring needs both objects.
+  const noChain = entity !== null && (entity.chainObjectId === null || entity.capObjectId === null);
+
   async function anchorNow() {
-    if (!entity || !snapshotId || !wallet.address) return;
+    if (!entity || noChain || !snapshotId || !wallet.address) return;
     setErr(null); setSigning(true);
     try {
       const prep = await prepare.mutateAsync({ snapshotId, walletAddress: wallet.address });
@@ -67,6 +70,9 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
     <div style={{ display: 'grid', gap: 'var(--s-6)' }}>
       <div className="card" style={{ padding: 'var(--s-6)' }}>
         <h2 style={{ marginTop: 0 }}>Snapshot & Anchor</h2>
+        {noChain && (
+          <p className="font-body" role="status" style={{ color: 'var(--warn)' }}>Anchoring is not available for this company yet.</p>
+        )}
 
         {!snapshotId && (
           <button
@@ -84,7 +90,7 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
               merkleRoot {snap.data.merkleRoot.slice(0, 14)}… · {snap.data.leafCount} leaves · FROZEN
             </p>
             {!wallet.address && <p className="font-body" style={{ color: 'var(--warn)' }}>Connect a wallet to anchor.</p>}
-            <button className="btn-primary" disabled={!wallet.address || signing} onClick={anchorNow}>
+            <button className="btn-primary" disabled={noChain || !wallet.address || signing} onClick={anchorNow}>
               {signing ? 'Awaiting signature…' : 'Anchor on-chain'}
             </button>
             {signing && (

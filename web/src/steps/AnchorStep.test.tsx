@@ -151,3 +151,18 @@ it('stale Freeze CTA reads "Freeze restatement (v{latestSnapshotSeq+1})", using 
   render(wrap(<AnchorStep anchorStaleness={{ stale: true, anchoredSeq: 2, anchoredRoot: '0xAR', currentRoot: '0xCR', latestSnapshotSeq: 5 }} />));
   expect(await screen.findByRole('button', { name: /freeze restatement \(v6\)/i })).toBeTruthy();
 });
+
+it('a company without an on-chain anchor chain says so and cannot anchor — never crashes or prints "null"', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'new-co', displayName: 'New Co', chainObjectId: null, capObjectId: null, originalPackageId: null }]);
+  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
+  vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
+  vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
+  const prepare = vi.spyOn(endpoints, 'prepareAnchor');
+
+  const { container } = render(wrap(<AnchorStep />));
+  expect(await screen.findByText('Anchoring is not available for this company yet.')).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole('button', { name: /freeze snapshot/i }));
+  expect(await screen.findByRole('button', { name: /anchor on-chain/i })).toBeDisabled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(container.textContent).not.toMatch(/null/);
+});
