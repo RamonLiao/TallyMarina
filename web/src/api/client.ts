@@ -58,6 +58,38 @@ export async function fetchJsonWithStatus<T>(path: string, init?: RequestInit): 
   return { status: res.status, body: body as T };
 }
 
+// @wallet-standard/errors WALLET_STANDARD_ERROR__USER__REQUEST_REJECTED
+const WALLET_STANDARD_USER_REJECTED = 4001000;
+
+/** dApp Kit does not export its error classes, so match the class name and, for minified bundles, its fixed messages. */
+function isNoWalletError(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  const ctor = e.constructor?.name;
+  if (ctor === 'WalletNotConnectedError' || ctor === 'WalletAccountNotFoundError') return true;
+  return /^No wallet is connected\.$/.test(e.message) ||
+    /^No account with address \S+ (?:is connected to|is authorized for) /.test(e.message);
+}
+
+function isUserRejection(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  const ctx = (e as { context?: { __code?: unknown } }).context;
+  if (e.name === 'WalletStandardError' && ctx?.__code === WALLET_STANDARD_USER_REJECTED) return true;
+  return /reject|denied|cancel/i.test(e.message);
+}
+
+/** Precedence: no wallet -> NO_SIGNER; user rejection -> SIGNING_CANCELLED; anything else -> SIGNING_FAILED (cause kept). */
+function classifySignerFailure(cause: unknown): ApiClientError {
+  if (isNoWalletError(cause)) {
+    return new ApiClientError('NO_SIGNER', 'Sign in again with Google to approve this action.', 0);
+  }
+  if (isUserRejection(cause)) {
+    return new ApiClientError('SIGNING_CANCELLED', 'Signing was cancelled.', 0);
+  }
+  const err = new ApiClientError('SIGNING_FAILED', 'Signing failed. Sign in again with Google and retry.', 0);
+  err.cause = cause;
+  return err;
+}
+
 export type ActionSigner = (statement: string) => Promise<{ signature: string; address: string }>;
 
 let actionSigner: ActionSigner | null = null;
@@ -88,8 +120,8 @@ export async function signedFetchJson<T>(path: string, init: RequestInit): Promi
   let signed: { signature: string; address: string };
   try {
     signed = await signer(prepared.statement);
-  } catch {
-    throw new ApiClientError('SIGNING_CANCELLED', 'Signing was cancelled.', 0);
+  } catch (cause) {
+    throw classifySignerFailure(cause);
   }
   return fetchJson<T>(path, {
     ...init,
@@ -110,6 +142,7 @@ const APPROVAL_MESSAGES: Record<string, string> = {
   INVALID_SIGNATURE: 'The signature could not be verified. Sign in again with Google and retry.',
   SIGNATURE_VERIFY_UNAVAILABLE: 'Signature verification is temporarily unavailable. Try again shortly.',
   SIGNING_CANCELLED: 'Signing was cancelled.',
+  SIGNING_FAILED: 'Signing failed. Sign in again with Google and retry.',
 };
 
 /** The one place approval failures are turned into UI copy. */

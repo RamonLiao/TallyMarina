@@ -170,6 +170,68 @@ describe('signedFetchJson', () => {
   });
 });
 
+describe('signedFetchJson signer failure classification', () => {
+  const prepared = new Response(JSON.stringify({ nonce: 'n1', statement: 'S', expiresAt: 1 }), { status: 200 });
+  afterEach(() => { setActionSigner(null); });
+
+  async function failWith(thrown: unknown) {
+    setActionSigner(async () => { throw thrown; });
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(prepared.clone());
+    const err = await signedFetchJson('/x', { method: 'POST', body: '{}' }).then(() => null, (e: unknown) => e as ApiClientError);
+    expect(spy).toHaveBeenCalledTimes(1); // prepare only: no final request in any failure class
+    expect(err).toBeInstanceOf(ApiClientError);
+    expect(err!.status).toBe(0);
+    return err!;
+  }
+  // Same shape @wallet-standard/errors throws for a rejected prompt (name + context.__code 4001000).
+  const walletStandardRejected = Object.assign(new Error('The user rejected the request'), {
+    name: 'WalletStandardError', context: { __code: 4001000 },
+  });
+  // dApp Kit does not export these classes; same shape as its `class X extends Error {}`.
+  class WalletNotConnectedError extends Error {}
+  class WalletAccountNotFoundError extends Error {}
+
+  it.each([
+    ['wallet-standard USER__REQUEST_REJECTED', walletStandardRejected],
+    ['plain "User rejected the request"', new Error('User rejected the request')],
+  ])('%s -> SIGNING_CANCELLED', async (_n, thrown) => {
+    const err = await failWith(thrown);
+    expect(err.code).toBe('SIGNING_CANCELLED');
+    expect(describeApprovalError(err)).toBe('Signing was cancelled.');
+  });
+
+  it('a session failure is SIGNING_FAILED, keeps the original error as cause, and hides its text', async () => {
+    // WHY: Enoki signs without a prompt, so these are failures, not cancellations; the user needs a re-login path.
+    const original = new Error('Failed to retrieve an active session.');
+    const err = await failWith(original);
+    expect(err.code).toBe('SIGNING_FAILED');
+    expect(err.cause).toBe(original);
+    expect(describeApprovalError(err)).toBe('Signing failed. Sign in again with Google and retry.');
+    expect(err.message).not.toContain('active session');
+  });
+
+  it.each(['Native signer not found in store.', 'Popup closed'])('%s -> SIGNING_FAILED, not cancelled', async (m) => {
+    const err = await failWith(new Error(m));
+    expect(err.code).toBe('SIGNING_FAILED');
+  });
+
+  it.each([
+    ['WalletNotConnectedError', new WalletNotConnectedError('No wallet is connected.')],
+    ['WalletAccountNotFoundError', new WalletAccountNotFoundError('No account with address 0x1 is connected to Google.')],
+    ['same errors after minification (class name lost, library message kept)', new Error('No wallet is connected.')],
+  ])('%s -> NO_SIGNER', async (_n, thrown) => {
+    const err = await failWith(thrown);
+    expect(err.code).toBe('NO_SIGNER');
+    expect(describeApprovalError(err)).toBe('Sign in again with Google to approve this action.');
+  });
+
+  it.each([['a string', 'boom'], ['undefined', undefined]])('non-Error throwable (%s) -> SIGNING_FAILED', async (_n, thrown) => {
+    const err = await failWith(thrown);
+    expect(err.code).toBe('SIGNING_FAILED');
+    expect(err.cause).toBe(thrown);
+  });
+});
+
 describe('describeApprovalError', () => {
   const e = (code: string, message = 'orig') => new ApiClientError(code, message, 400);
   it.each([
@@ -180,6 +242,7 @@ describe('describeApprovalError', () => {
     ['INVALID_SIGNATURE', 'The signature could not be verified. Sign in again with Google and retry.'],
     ['SIGNATURE_VERIFY_UNAVAILABLE', 'Signature verification is temporarily unavailable. Try again shortly.'],
     ['SIGNING_CANCELLED', 'Signing was cancelled.'],
+    ['SIGNING_FAILED', 'Signing failed. Sign in again with Google and retry.'],
   ])('maps %s', (code, text) => { expect(describeApprovalError(e(code))).toBe(text); });
   it('falls back to the error message for anything else', () => {
     expect(describeApprovalError(e('PERIOD_LOCKED', 'period is locked'))).toBe('period is locked');

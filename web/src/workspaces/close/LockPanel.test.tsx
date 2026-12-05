@@ -81,6 +81,18 @@ describe('LockPanel', () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
+  it('a signer failure (not a cancel) shows "Signing failed..." and the button is enabled again', async () => {
+    const { fetchMock } = stubSignedServer();
+    setActionSigner(async () => { throw new Error('Failed to retrieve an active session.'); });
+    const onChanged = vi.fn();
+    render(<LockPanel data={{ ...base, lights: [], closeable: true }} entityId="e1" periodId="2026-Q2" onChanged={onChanged} />);
+    await userEvent.click(screen.getByRole('button', { name: /lock/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Signing failed. Sign in again with Google and retry.');
+    expect(screen.getByRole('button', { name: /lock/i })).toBeEnabled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it('does not call fetch itself: all traffic goes through the client (spy on the endpoint function)', async () => {
     const endpoints = await import('../../api/endpoints');
     const spy = vi.spyOn(endpoints, 'lockPeriod').mockResolvedValue({});
