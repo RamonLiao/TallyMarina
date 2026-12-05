@@ -17,6 +17,7 @@ import { consumeAuthChallenge } from '../src/store/authStore.js';
 import { lockPeriod } from '../src/periodLock/store.js';
 import { DEMO_COA_RULES } from '../src/http/policyConstants.js';
 import { entityAccess, fromParam } from '../src/http/access.js';
+import { buildActionStatement, canonicalJson, sha256Hex } from '../src/auth/statements.js';
 import { commitActionSignature } from '../src/auth/actionSignature.js';
 import { ApiError } from '../src/http/errors.js';
 import type { FixtureBundle } from '../src/deps/ingestion.js';
@@ -251,7 +252,7 @@ describe.each(cases)('signed action %s', (_name, make) => {
     expect(sigRows(app._db)).toBe(1);
   });
 
-  it('400 ACTION_CHALLENGE_MISMATCH when the nonce was prepared for a different target', async () => {
+  it('a signature over the prepared statement is refused (400 ACTION_CHALLENGE_MISMATCH) when the target differs', async () => {
     // a target-only difference (same body) exists only for routes whose target comes from the URL;
     // period.lock / period.reopen carry the target in the body, policy.patch / coa.put have a constant target.
     const other = c.otherTarget;
@@ -264,7 +265,7 @@ describe.each(cases)('signed action %s', (_name, make) => {
     expect(sigRows(app._db)).toBe(0);
   });
 
-  it('400 ACTION_CHALLENGE_MISMATCH when the body changed after prepare', async () => {
+  it('a signature over the prepared statement is refused (400 ACTION_CHALLENGE_MISMATCH) when the body changed after prepare', async () => {
     const p = await prepare(app, c.req);
     const changed = { ...c.req, payload: { ...(c.req.payload as object | undefined ?? {}), zz: 1 } };
     const r = await submit(app, changed, p.nonce, await signer().sign(p.statement), signer().address);
@@ -272,6 +273,37 @@ describe.each(cases)('signed action %s', (_name, make) => {
     expect(code(r)).toBe('ACTION_CHALLENGE_MISMATCH');
     expect(c.applied(app._db)).toBe(false);
     expect(sigRows(app._db)).toBe(0);
+  });
+
+  // Isolated guard tests: the client signs ITS OWN statement for the request as submitted, so the signature is
+  // valid for what is sent and only the challenge-row comparison (body hash / target) can refuse it.
+  const selfStatement = (target: string, body: unknown, p: { nonce: string; expiresAt: number }) =>
+    buildActionStatement({ entityId: E, action: c.action, target, bodySha256: sha256Hex(canonicalJson(body ?? {})), nonce: p.nonce, expiresAt: p.expiresAt });
+
+  it('400 ACTION_CHALLENGE_MISMATCH when the nonce was prepared for another body, even with a valid signature over the submitted request', async () => {
+    const prepared = { ...c.req, payload: { ...(c.req.payload as object | undefined ?? {}), zz: 1 } };   // same target, other body
+    const p = await prepare(app, prepared);
+    const sig = await signer().sign(selfStatement(c.target, c.req.payload, p));
+    const r = await submit(app, c.req, p.nonce, sig, signer().address);
+    expect(r.statusCode, r.body).toBe(400);
+    expect(code(r)).toBe('ACTION_CHALLENGE_MISMATCH');
+    expect(c.applied(app._db)).toBe(false);
+    expect(sigRows(app._db)).toBe(0);
+    expect(app._db.prepare('SELECT consumed_at FROM auth_challenge WHERE nonce = ?').get(p.nonce)).toEqual({ consumed_at: null });
+  });
+
+  it('400 ACTION_CHALLENGE_MISMATCH when the nonce was prepared for another target, even with a valid signature over the submitted request', async () => {
+    // only for routes whose target comes from the URL (same body, other target); see the note on the test above
+    const other = c.otherTarget;
+    if (other === null || other.url === c.req.url) return;
+    const p = await prepare(app, other);
+    const sig = await signer().sign(selfStatement(c.target, c.req.payload, p));
+    const r = await submit(app, c.req, p.nonce, sig, signer().address);
+    expect(r.statusCode, r.body).toBe(400);
+    expect(code(r)).toBe('ACTION_CHALLENGE_MISMATCH');
+    expect(c.applied(app._db)).toBe(false);
+    expect(sigRows(app._db)).toBe(0);
+    expect(app._db.prepare('SELECT consumed_at FROM auth_challenge WHERE nonce = ?').get(p.nonce)).toEqual({ consumed_at: null });
   });
 
   it('400 ACTION_CHALLENGE_MISMATCH when the challenge is older than 5 minutes', async () => {
