@@ -1,5 +1,6 @@
 import type { Db } from '../store/db.js';
 import { listEvents } from '../store/eventStore.js';
+import { eventWallet, parseSuiAddress } from '../store/addressStore.js';
 import { DEMO_OWNED_WALLET } from './constants.js';
 
 export interface DerivedSource {
@@ -8,21 +9,16 @@ export interface DerivedSource {
   isDemoOwned: boolean;
 }
 
+/** The company's bookkeeping addresses: ONLY the active rows of entity_address; events are used for counts, never for membership of the list. */
 export function deriveSources(db: Db, entityId: string): DerivedSource[] {
   const counts = new Map<string, number>();
   for (const ev of listEvents(db, entityId)) {
-    let parsed: { wallet?: string };
-    try {
-      parsed = JSON.parse(ev.rawJson) as { wallet?: string };
-    } catch {
-      throw new Error(`onboarding: event ${ev.id} has malformed rawJson`);
-    }
-    const wallet = parsed.wallet;
-    if (!wallet) throw new Error(`onboarding: event ${ev.id} has no wallet`);
-    counts.set(wallet, (counts.get(wallet) ?? 0) + 1);
+    const w = eventWallet(ev.rawJson);
+    const key = w === null ? null : parseSuiAddress(w) ?? w;
+    if (key !== null) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  if (!counts.has(DEMO_OWNED_WALLET)) counts.set(DEMO_OWNED_WALLET, 0);
-  return [...counts.entries()]
-    .map(([wallet, eventCount]) => ({ wallet, eventCount, isDemoOwned: wallet === DEMO_OWNED_WALLET }))
+  const rows = db.prepare('SELECT address FROM entity_address WHERE entity_id = ? AND removed_at IS NULL').all(entityId) as { address: string }[];
+  return rows
+    .map(({ address }) => ({ wallet: address, eventCount: counts.get(address) ?? 0, isDemoOwned: address === DEMO_OWNED_WALLET }))
     .sort((a, b) => a.wallet.localeCompare(b.wallet));
 }

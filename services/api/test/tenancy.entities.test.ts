@@ -159,6 +159,7 @@ describe('empty-company reads (C14)', () => {
     '/entities/:id/reconciliation': '?periodId=2026-Q2',
     '/entities/:id/anchors': '',
     '/entities/:id/members': '',
+    '/entities/:id/addresses': '',
   };
 
   it('every registered GET route over a company is covered by the map and answers 2xx for a company with no events', async () => {

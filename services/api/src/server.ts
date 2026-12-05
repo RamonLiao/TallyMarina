@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { loadConfig } from './config.js';
+import { seedDemoAddresses } from './store/addressStore.js';
 import { seedDemoMembers } from './store/invitationStore.js';
 import { openDb } from './store/db.js';
 import { seed } from './store/seed.js';
@@ -31,6 +32,7 @@ seed(db, {
   originalPackageId: cfg.anchorOriginalPackageId,
 }, fixture);
 seedDemoMembers(db, cfg.entityId, authCfg.demoMemberEmails, Date.now());
+seedDemoAddresses(db, cfg.entityId, Date.now());
 
 const { grpc, adapter } = makeGrpcAdapter(cfg);
 const auth: AuthDeps = {

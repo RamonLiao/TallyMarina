@@ -13,6 +13,7 @@ import { createSession, SESSION_COOKIE } from '../../src/auth/session.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { loadConfig } from '../../src/config.js';
 import { seed } from '../../src/store/seed.js';
+import { seedDemoAddresses } from '../../src/store/addressStore.js';
 import type { FixtureBundle } from '../../src/deps/ingestion.js';
 import type { MemoryClient } from '../../src/triage/memory/types.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
@@ -172,6 +173,7 @@ export async function buildTestApp(
       entityCapId: '0xcap',
       originalPackageId: '0xpkg',
     }, fixture as FixtureBundle);
+    seedDemoAddresses(db, TEST_ENTITY_ID, Date.now());
     // D14: the fixture's RECEIPT (2026-06-01) and PAYMENT (2026-06-02) events require
     // valuation — seed prices for both exact dates so every caller of this shared factory
     // keeps posting, same as the old hardcoded-100 behavior (assertions unchanged).

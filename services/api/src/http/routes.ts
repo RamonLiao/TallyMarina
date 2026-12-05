@@ -10,6 +10,7 @@ import type { AuthDeps } from '../auth/ports.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 import { registerTenancyRoutes } from './tenancyRoutes.js';
+import { registerAddressRoutes } from './addressRoutes.js';
 import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
 import { AnchorError } from '../deps/anchorSvc.js';
@@ -306,6 +307,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
   registerTenancyRoutes(app, { db, auth: deps.auth });
+  registerAddressRoutes(app, { db, auth: deps.auth });
 
   // GET /policy/active — persisted policy (spec §5). ?entity is required (400 from the access
   // resolver), same as the write endpoints and /policy/history.

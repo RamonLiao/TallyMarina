@@ -375,3 +375,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS invitation_open ON invitation(entity_id, email
 CREATE TABLE IF NOT EXISTS membership_log (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT NOT NULL,
   action TEXT NOT NULL CHECK (action IN ('create','invite','accept','revoke_invite','remove','leave')),
   actor TEXT NOT NULL, subject_email TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS entity_address (id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id),
+  chain TEXT NOT NULL CHECK (chain IN ('sui')), address TEXT NOT NULL, label TEXT,
+  added_by TEXT NOT NULL, added_at TEXT NOT NULL, removed_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS entity_address_active ON entity_address(entity_id, chain, address) WHERE removed_at IS NULL;
