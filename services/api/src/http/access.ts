@@ -112,6 +112,10 @@ export function installAccessControl(app: FastifyInstance, deps: { db: Db; auth:
   });
 
   app.addHook('preHandler', async (req) => {
+    // Fastify runs root preHandlers for its not-found handler too. is404 is true exactly when the matched
+    // context has no route url (no registered route matched); every registered route has one, so a matched
+    // route with a missing declaration still falls through to the refusal below.
+    if (req.is404) return;
     const access = req.routeOptions.config.access;
     if (access === undefined) {
       if (isPreflight(req.method, req.routeOptions.url ?? '')) return;

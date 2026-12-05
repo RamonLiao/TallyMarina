@@ -72,4 +72,26 @@ describe('route access sweep', () => {
   it('registerRoutes on a bare Fastify (no access guard installed) refuses instead of serving routes openly', () => {
     expect(() => registerRoutes(Fastify(), testDeps() as never)).toThrow(/installAccessControl/);
   });
+
+  describe('requests that match no route answer 404, not 500', () => {
+    it('unauthenticated GET /no-such-route -> 404 with the framework not-found body', async () => {
+      const res = await app.rawInject({ method: 'GET', url: '/no-such-route' });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ statusCode: 404, error: 'Not Found' });
+    });
+    it('authenticated GET /no-such-route -> 404', async () => {
+      const res = await app.inject({ method: 'GET', url: '/no-such-route' });
+      expect(res.statusCode).toBe(404);
+    });
+    it('a registered path with an unregistered method -> 404', async () => {
+      for (const sess of [false, true]) {
+        const res = await (sess ? app.inject : app.rawInject)({ method: 'POST', url: '/entities/acme:pilot-001' });
+        expect(res.statusCode).toBe(404);
+      }
+    });
+    it('the old recon-break path POST /recon-breaks/x/disposition -> 404', async () => {
+      const res = await app.inject({ method: 'POST', url: '/recon-breaks/x/disposition', payload: {} });
+      expect(res.statusCode).toBe(404);
+    });
+  });
 });

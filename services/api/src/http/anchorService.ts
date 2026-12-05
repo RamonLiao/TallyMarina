@@ -46,7 +46,8 @@ export async function prepareAnchor(
     const ent = getEntity(deps.db, p.entityId);
     if (!ent) throw new ApiError(404, 'ENTITY_NOT_FOUND', `no entity ${p.entityId}`);
     const snap = getSnapshot(deps.db, p.snapshotId);
-    if (!snap) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${p.snapshotId}`);
+    // A snapshot of another entity is indistinguishable from one that does not exist.
+    if (!snap || snap.entityId !== p.entityId) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${p.snapshotId}`);
     if (snap.status !== 'FROZEN') throw new ApiError(409, 'ILLEGAL_TRANSITION', `snapshot ${snap.status}, expected FROZEN`);
     // S-F2: refuse to anchor a superseded FROZEN version — it would make a known-stale
     // root an on-chain fact and create a permanent STALE_ANCHOR.
@@ -97,7 +98,8 @@ export async function confirmAnchor(
     const ent = getEntity(deps.db, p.entityId);
     if (!ent) throw new ApiError(404, 'ENTITY_NOT_FOUND', `no entity ${p.entityId}`);
     const snap = getSnapshot(deps.db, p.snapshotId);
-    if (!snap) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${p.snapshotId}`);
+    // A snapshot of another entity is indistinguishable from one that does not exist.
+    if (!snap || snap.entityId !== p.entityId) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${p.snapshotId}`);
     // Fast-fail: only FROZEN snapshots may be anchored.
     if (snap.status !== 'FROZEN') throw new ApiError(409, 'ILLEGAL_TRANSITION', `snapshot status is ${snap.status}, expected FROZEN`);
 

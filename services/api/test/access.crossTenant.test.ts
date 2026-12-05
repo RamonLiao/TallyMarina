@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
-import { buildTestApp, needsReviewClient, TEST_ENTITY_ID, addTestMember } from './helpers/app.js';
+import { buildTestApp, needsReviewClient, TEST_ENTITY_ID, addTestMember, testDeps, attachDefaultSession } from './helpers/app.js';
 import { loginAs } from './helpers/auth.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { listByStatus } from '../src/store/eventStore.js';
@@ -9,7 +9,13 @@ import { insertProposal } from '../src/store/proposalStore.js';
 import { applyDisposition } from '../src/exceptions/disposition.js';
 import { applyReconDisposition } from '../src/reconciliation/disposition.js';
 import { collectBreaks } from '../src/reconciliation/collect.js';
-import type { Db } from '../src/store/db.js';
+import { openDb, type Db } from '../src/store/db.js';
+import { buildApp } from '../src/app.js';
+import { insertSnapshot, getSnapshot } from '../src/store/snapshotStore.js';
+import { listAnchors } from '../src/store/anchorStore.js';
+import { hasAnchoredSnapshot } from '../src/store/snapshotStore.js';
+import { deriveEntityRef } from '../src/deps/anchorSvc.js';
+import { loadConfig } from '../src/config.js';
 
 // Company EB (= the fixture entity, so it has events, exceptions and recon breaks) belongs to B.
 // Stranger A belongs only to EA. Everything A tries against EB must look exactly like "no such id",
@@ -206,5 +212,75 @@ describe('cross-tenant isolation', () => {
       const r = await app.rawInject({ ...req, headers: h });
       expect([req.method, req.url, r.statusCode, r.json().error.code]).toEqual([req.method, req.url, 400, 'VALIDATION']);
     }
+  });
+});
+
+// Second pattern: "own path, foreign object id". A is a member of EA only and calls EA's OWN routes,
+// naming an object (snapshot) that belongs to EB. It must look exactly like an object that does not exist.
+describe('cross-tenant isolation: foreign object id on own path', () => {
+  const CA = 'co-a2', CB = 'co-b2';
+  const WALLET = '0x' + '56'.repeat(32);
+  const HASH = 'ab'.repeat(32), ROOT = 'cd'.repeat(32);
+  const CHAIN_A = '0x' + '12'.repeat(32), CHAIN_B = '0x' + '13'.repeat(32);
+  const PKG = '0x' + '78'.repeat(32);
+  const anchorCfg = loadConfig({
+    SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: PKG, ANCHOR_ORIGINAL_PACKAGE_ID: PKG,
+    ENTITY_ID: CA, ENTITY_CHAIN_ID: CHAIN_A, ENTITY_CAP_ID: '0x' + '34'.repeat(32),
+    GEMINI_API_KEY: 'k', AI_MODEL_CLASSIFY: 'm1', AI_MODEL_COPILOT: 'm2', AI_CONFIDENCE_THRESHOLD: '0.85',
+    PORT: '8787', DB_PATH: ':memory:', EXPLORER_BASE: 'https://suiscan.xyz/testnet',
+  });
+  const snapId = (e: string) => `snap-${e}-${P}-1`;
+  let a: App2;
+  type App2 = ReturnType<typeof attachDefaultSession>;
+  let db2: Db;
+  let SA: Awaited<ReturnType<typeof loginAs>>;
+
+  beforeEach(async () => {
+    db2 = openDb(':memory:');
+    const adapter = {
+      async getChainState(chainObj: string) {
+        return { entityRef: deriveEntityRef(chainObj === CHAIN_A ? CA : CB), latestLink: new Uint8Array(32), seq: 0n, capEpoch: 0n };
+      },
+      async getCapOwner() { return WALLET; },
+      async waitForTransaction() { return; },
+      async getAnchorEvent() { return { seq: 1n, link: new Uint8Array([7]) }; },
+    } as never;
+    const deps = testDeps({ db: db2, cfg: anchorCfg, anchorAdapter: adapter });
+    a = attachDefaultSession(buildApp(deps), deps);
+    await a.ready();
+    insertEntity(db2, { id: CA, displayName: 'A', chainObjectId: CHAIN_A, capObjectId: '0x' + '34'.repeat(32), originalPackageId: PKG });
+    insertEntity(db2, { id: CB, displayName: 'B', chainObjectId: CHAIN_B, capObjectId: '0x' + '35'.repeat(32), originalPackageId: PKG });
+    for (const e of [CA, CB]) {
+      insertSnapshot(db2, { id: snapId(e), entityId: e, periodId: P, manifestJson: '{}', manifestHash: HASH, merkleRoot: ROOT, leafCount: 1, supersedesSeq: 0, seq: 1 });
+    }
+    SA = await loginAs(a, { email: 'sa@a.test' });
+    addTestMember(db2, CA, SA.accountId);
+  });
+  afterEach(async () => { await a.close(); });
+
+  const call = (kind: 'prepare' | 'confirm', snapshotId: string) => a.rawInject({
+    method: 'POST', url: `/entities/${CA}/anchor/${kind}`, headers: { cookie: SA.cookie },
+    payload: kind === 'prepare' ? { snapshotId, walletAddress: WALLET } : { snapshotId, digest: 'd', expectedSeq: 0 },
+  });
+
+  it.each(['prepare', 'confirm'] as const)("anchor/%s with EB's FROZEN snapshot answers exactly as a snapshot that does not exist", async (kind) => {
+    const before = entityContentHash(db2, CB);
+    const foreign = await call(kind, snapId(CB));
+    const missing = await call(kind, snapId('no-such-co'));
+    expect(missing.statusCode).toBe(404);
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.json().error.code).toBe('SNAPSHOT_NOT_FOUND');
+    expect(foreign.body.split(snapId(CB)).join('<ID>')).toBe(missing.body.split(snapId('no-such-co')).join('<ID>'));
+    // nothing of EB moved, nothing under EA points at EB's snapshot
+    expect(getSnapshot(db2, snapId(CB))!.status).toBe('FROZEN');
+    expect(hasAnchoredSnapshot(db2, CB)).toBe(false);
+    expect(listAnchors(db2, CA).filter((r) => r.snapshotId === snapId(CB))).toEqual([]);
+    expect(entityContentHash(db2, CB)).toEqual(before);
+  });
+
+  it("positive control: A can prepare and confirm EA's own snapshot (so the 404s above are the guard)", async () => {
+    expect((await call('prepare', snapId(CA))).statusCode).toBe(200);
+    expect((await call('confirm', snapId(CA))).statusCode).toBe(200);
+    expect(getSnapshot(db2, snapId(CA))!.status).toBe('ANCHORED');
   });
 });
