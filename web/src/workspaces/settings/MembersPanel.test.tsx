@@ -99,11 +99,11 @@ it('leaving: own row says "Leave company", needs confirm, then the company is de
   expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ['entities'] }));
 });
 
-it('when the company turns out to be gone (404 ENTITY_NOT_FOUND) it is deselected and the list refreshed', async () => {
+it('when the company turns out to be gone (404 ENTITY_NOT_FOUND) the company list is refreshed (the gate then deselects) and no raw error is shown', async () => {
   vi.spyOn(endpoints, 'listMembers').mockRejectedValue(new ApiClientError('ENTITY_NOT_FOUND', 'no entity e1', 404));
   const { invalidate } = renderSettings(<MembersPanel entityId="e1" selfAccountId="a-me" />);
-  await waitFor(() => expect(screen.getByLabelText('selected')).toHaveTextContent('none'));
-  expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ['entities'] }));
+  await waitFor(() => expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ['entities'] }), expect.anything()));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
 it('a 404 MEMBER_NOT_FOUND on removing someone else does not deselect the company', async () => {

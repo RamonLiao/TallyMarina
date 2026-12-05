@@ -17,7 +17,8 @@ export const qk = {
 // ---- Query hooks ----
 
 export function useEntities() {
-  return useQuery({ queryKey: qk.entities(), queryFn: api.listEntities });
+  // Refetches on window focus (unlike the other queries) so returning to the tab notices a removal from a company.
+  return useQuery({ queryKey: qk.entities(), queryFn: api.listEntities, refetchOnWindowFocus: true });
 }
 
 export function useEvents(entityId: string | undefined) {

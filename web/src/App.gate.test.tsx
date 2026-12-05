@@ -1,6 +1,8 @@
 // WHY: the company gate decides what a signed-in person sees before any workspace. A flash of
 // "Create your company" while the list is still loading would invite creating a duplicate company.
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ApiClientError } from './api/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppProviders } from './providers/AppProviders';
@@ -73,4 +75,50 @@ it('a selected company that disappears from the refreshed list is dropped, so th
   list.mockResolvedValue([]);
   await appQueryClient.invalidateQueries({ queryKey: ['entities'] });
   expect(await screen.findByRole('heading', { name: 'Create your company' })).toBeInTheDocument();
+});
+
+// ---- losing access to a company is detected app-wide (a removed member gets 404 ENTITY_NOT_FOUND everywhere) ----
+const gone = () => new ApiClientError('ENTITY_NOT_FOUND', 'no entity e1', 404);
+
+it('a non-Settings query failing with 404 ENTITY_NOT_FOUND ends on CreateCompany when the refreshed list is empty, and the old company is gone from the page', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValueOnce([e('e1', 'Acme')]).mockResolvedValue([]);
+  vi.spyOn(endpoints, 'listEvents').mockRejectedValue(gone());
+  vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
+  await renderApp();
+  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await userEvent.click(screen.getByRole('button', { name: /Audit/ }));
+  // appQueryClient retries a failed query once (~1s) before the error reaches the cache.
+  expect(await screen.findByRole('heading', { name: 'Create your company' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.queryByText('Acme')).not.toBeInTheDocument();
+});
+
+it('a failing mutation with 404 ENTITY_NOT_FOUND is detected the same way', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValueOnce([e('e1', 'Acme')]).mockResolvedValue([]);
+  vi.spyOn(endpoints, 'ingest').mockRejectedValue(gone());
+  await renderApp();
+  await userEvent.click(await screen.findByRole('button', { name: 'Ingest fixture' }));
+  expect(await screen.findByRole('heading', { name: 'Create your company' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.queryByText('Acme')).not.toBeInTheDocument();
+});
+
+it('with other companies left, the user is asked to pick one instead of staying on the lost company', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValueOnce([e('e1', 'Acme'), e('e2', 'Beta')]).mockResolvedValue([e('e2', 'Beta'), e('e3', 'Gamma')]);
+  vi.spyOn(endpoints, 'ingest').mockRejectedValue(gone());
+  await renderApp();
+  await userEvent.selectOptions(await screen.findByLabelText('Entity'), 'e1');
+  await userEvent.click(await screen.findByRole('button', { name: 'Ingest fixture' }));
+  expect(await screen.findByText('Select a company', {}, { timeout: 5000 })).toBeInTheDocument();
+  expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('');
+});
+
+it("the lost company's cached queries are dropped, not kept for later", async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValueOnce([e('e1', 'Acme'), e('e2', 'Beta')]).mockResolvedValue([e('e2', 'Beta')]);
+  vi.spyOn(endpoints, 'listEvents').mockResolvedValue([]);
+  vi.spyOn(endpoints, 'getJournal').mockRejectedValue(gone());
+  await renderApp();
+  await userEvent.selectOptions(await screen.findByLabelText('Entity'), 'e1');
+  await userEvent.click(screen.getByRole('button', { name: /Audit/ }));
+  await waitFor(() => expect(appQueryClient.getQueryCache().getAll().some((q) => q.queryKey.includes('e1'))).toBe(true));
+  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e2'), { timeout: 5000 });
+  expect(appQueryClient.getQueryCache().getAll().filter((q) => q.queryKey.includes('e1')).map((q) => q.queryKey)).toEqual([]);
 });

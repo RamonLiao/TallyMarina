@@ -1,6 +1,7 @@
 import { cloneElement, useEffect, type ReactElement } from 'react';
 import { render } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createAppQueryClient } from '../../api/queryClient';
 import { EntityProvider, useEntityCtx } from '../../app/EntityContext';
 
 /** Selects `id` as the current company on mount and prints the selection, so tests can see it cleared. */
@@ -13,7 +14,7 @@ function Seed({ id, name }: { id: string; name: string }) {
 }
 
 export function renderSettings(ui: ReactElement, selectedId = 'e1', displayName = 'Acme') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const qc = createAppQueryClient({ retry: false });
   const invalidate = vi.spyOn(qc, 'invalidateQueries');
   const tree = () => (
     <QueryClientProvider client={qc}>

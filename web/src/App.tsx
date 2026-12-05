@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEntities } from './api/hooks';
 import { CreateCompany } from './app/CreateCompany';
 import { EntityProvider, useEntityCtx } from './app/EntityContext';
@@ -82,12 +83,18 @@ function WorkspaceContent() {
 function CompanyGate({ children }: { children: ReactNode }) {
   const { data: entities, isLoading, isFetching, refetch } = useEntities();
   const { entity, setEntity } = useEntityCtx();
+  const qc = useQueryClient();
 
   useEffect(() => {
     if (!entities || isFetching) return;
-    if (entity && !entities.some((e) => e.id === entity.id)) { setEntity(null); return; }
+    if (entity && !entities.some((e) => e.id === entity.id)) {
+      // Access to the company is gone: drop it and everything cached under its id.
+      setEntity(null);
+      qc.removeQueries({ predicate: (q) => q.queryKey.includes(entity.id) });
+      return;
+    }
     if (!entity && entities.length === 1) setEntity(entities[0]!);
-  }, [entities, isFetching, entity, setEntity]);
+  }, [entities, isFetching, entity, setEntity, qc]);
 
   if (isLoading) return <p className="font-body" role="status">Loading…</p>;
   if (!entities) {

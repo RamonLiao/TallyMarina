@@ -1,16 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useEntityCtx } from '../../app/EntityContext';
 import { useInviteMember, useMembers, useRemoveMember, useRevokeInvitation } from '../../api/hooks';
 import type { InvitationDTO, MemberDTO } from '../../api/types';
 import { Button, Card, Table } from '../../components/ui';
 import { ConfirmAction } from './ConfirmAction';
 import { describeSettingsError, isCompanyGone } from './settingsErrors';
-import { useCompanyGone } from './useCompanyGone';
 import './settings.css';
 
 export function MembersPanel({ entityId, selfAccountId }: { entityId: string; selfAccountId: string | null }) {
   const { setEntity } = useEntityCtx();
-  const gone = useCompanyGone();
   const { data, error: loadError } = useMembers(entityId);
   const invite = useInviteMember(entityId);
   const revoke = useRevokeInvitation(entityId);
@@ -20,12 +18,12 @@ export function MembersPanel({ entityId, selfAccountId }: { entityId: string; se
   const [error, setError] = useState<string | null>(null);
 
   const companyLost = isCompanyGone(loadError);
-  useEffect(() => { if (companyLost) void gone(); }, [companyLost, gone]);
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     setError(null);
     try { await action(); return true; } catch (e) {
-      if (isCompanyGone(e)) void gone(); else setError(describeSettingsError(e));
+      // Company gone: the app-wide handler refreshes the list and the gate deselects; nothing to show here.
+      if (!isCompanyGone(e)) setError(describeSettingsError(e));
       return false;
     }
   }

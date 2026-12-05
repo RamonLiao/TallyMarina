@@ -1,17 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useAddresses, useBindAddress, useUnbindAddress } from '../../api/hooks';
 import type { AddressRowDTO } from '../../api/types';
 import { Badge, Button, Card, Table } from '../../components/ui';
 import { ConfirmAction } from './ConfirmAction';
 import { describeSettingsError, isCompanyGone } from './settingsErrors';
-import { useCompanyGone } from './useCompanyGone';
 import './settings.css';
 
 // Rows the demo seed bound verbatim can fail this; they are shown as is and can never be ownership-verified.
 const CANONICAL = /^0x[0-9a-f]{64}$/;
 
 export function AddressesPanel({ entityId }: { entityId: string }) {
-  const gone = useCompanyGone();
   const { data, error: loadError } = useAddresses(entityId);
   const bind = useBindAddress(entityId);
   const unbind = useUnbindAddress(entityId);
@@ -20,12 +18,12 @@ export function AddressesPanel({ entityId }: { entityId: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const companyLost = isCompanyGone(loadError);
-  useEffect(() => { if (companyLost) void gone(); }, [companyLost, gone]);
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     setError(null);
     try { await action(); return true; } catch (e) {
-      if (isCompanyGone(e)) void gone(); else setError(describeSettingsError(e));
+      // Company gone: the app-wide handler refreshes the list and the gate deselects; nothing to show here.
+      if (!isCompanyGone(e)) setError(describeSettingsError(e));
       return false;
     }
   }
