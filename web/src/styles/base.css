@@ -337,6 +337,8 @@ p {
   white-space: nowrap;
 }
 .nav-drawer .account-menu-email { color: var(--austere-ink); }
+/* The ghost button's own ink is navy: invisible on the navy top bar (found by the e2e screenshots). */
+.topbar .account-menu button { color: var(--paper); }
 
 /* Login and OAuth-callback pages. */
 .auth-page {

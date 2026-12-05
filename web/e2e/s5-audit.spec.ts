@@ -16,7 +16,7 @@
  * backend returns an empty event list (fresh entity), the badge is not reachable.
  * That state is documented below and not treated as a test failure.
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, loginAs, DEMO_MEMBER } from './fixtures/auth';
 import { badgeColor } from './helpers';
 
 // Token → expected inline color style substring
@@ -28,7 +28,7 @@ async function resolveToken(page: import('@playwright/test').Page, token: string
 }
 
 test('S5 — navigate to Audit workspace via SideNav', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
 
   // Click the Audit sidenav button
   const auditBtn = page.getByRole('button', { name: /Audit/i });
@@ -52,7 +52,7 @@ test('S5 — navigate to Audit workspace via SideNav', async ({ page }) => {
 });
 
 test('S5 — ProofBadge color matches CSS token (when event selected)', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
 
   const auditBtn = page.getByRole('button', { name: /Audit/i });
   await expect(auditBtn).toBeVisible();
@@ -118,7 +118,7 @@ test('S5 — ProofBadge color matches CSS token (when event selected)', async ({
 });
 
 test('S5 — ProofBadge loading state color is --austere-dim', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
 
   const auditBtn = page.getByRole('button', { name: /Audit/i });
   await auditBtn.click();

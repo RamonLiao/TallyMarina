@@ -15,11 +15,11 @@
  *    (vN)" CTA math are covered at the component layer (CloseCockpit.staleAnchor.test.tsx,
  *    AnchorStep.test.tsx).
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, loginAs, DEMO_MEMBER } from './fixtures/auth';
 
 test('close workspace has no horizontal overflow at 390px (ribbon flex-wrap); stale chip honest-skipped', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.goto('/app');
+  await loginAs(page, DEMO_MEMBER);
 
   // Reach the Close workspace (in-app nav, not a URL route).
   await page.locator('button', { hasText: /Close/ }).first().click();
