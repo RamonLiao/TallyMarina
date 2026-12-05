@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import { registerRoutes, type RouteDeps } from './http/routes.js';
 import { ApiError } from './http/errors.js';
 import { installAccessControl } from './http/access.js';
+import { installActionSignatures } from './auth/actionSignature.js';
 
 export interface AppDeps extends Omit<RouteDeps, 'cookieSecure'> {
   webOrigins: string[];
@@ -17,6 +18,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: process.env.VITEST === undefined });
   // Before ANY route is registered (including the preflight below), so no route can slip in ahead of the guard.
   installAccessControl(app, { db: deps.db, auth: deps.auth });
+  // Registered second on purpose: the signature preHandler must run after the access preHandler.
+  installActionSignatures(app, { db: deps.db, auth: deps.auth });
   void app.register(cookie);
   app.addHook('onRequest', async (req, reply) => {
     const origin = req.headers.origin;

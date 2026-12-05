@@ -20,6 +20,21 @@ export function buildBindStatement(i: { email: string; address: string; nonce: s
   ].join('\n');
 }
 
+export function buildActionStatement(i: {
+  entityId: string; action: string; target: string; bodySha256: string; nonce: string; expiresAt: number;
+}): string {
+  return [
+    'Sui Agentic Subledger — action approval',
+    'version: 1',
+    `entity: ${i.entityId}`,
+    `action: ${i.action}`,
+    `target: ${i.target}`,
+    `body-sha256: ${i.bodySha256}`,
+    `nonce: ${i.nonce}`,
+    `expires: ${new Date(i.expiresAt).toISOString()}`,
+  ].join('\n');
+}
+
 function sortKeys(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(sortKeys);
   if (v !== null && typeof v === 'object') {

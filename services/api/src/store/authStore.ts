@@ -89,6 +89,19 @@ export function getOpenAuthChallenge(db: Db, nonce: string, now: number): AuthCh
   };
 }
 
+/** Challenge by nonce regardless of consumed/expired state, so a replay is distinguishable from a mismatch. */
+export function getAuthChallenge(db: Db, nonce: string): AuthChallengeRow | null {
+  const r = db.prepare('SELECT * FROM auth_challenge WHERE nonce = ?').get(nonce) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  return {
+    nonce: r.nonce as string, purpose: r.purpose as AuthChallengeRow['purpose'],
+    accountId: r.account_id as string | null, entityId: r.entity_id as string | null,
+    action: r.action as string | null, target: r.target as string | null,
+    bodySha256: r.body_sha256 as string | null, address: r.address as string | null,
+    expiresAt: r.expires_at as number, consumedAt: r.consumed_at as number | null, createdAt: r.created_at as number,
+  };
+}
+
 export function consumeAuthChallenge(db: Db, nonce: string, now: number): boolean {
   return db.prepare('UPDATE auth_challenge SET consumed_at = ? WHERE nonce = ? AND consumed_at IS NULL AND expires_at > ?')
     .run(now, nonce, now).changes === 1;

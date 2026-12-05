@@ -19,7 +19,7 @@ import { encodeOwnershipMessage } from '../src/onboarding/message.js';
 import { addMember } from '../src/store/tenancyStore.js';
 import type { FixtureBundle } from '../src/deps/ingestion.js';
 import type { TestApp } from './helpers/app.js';
-import { buildSessionApp, stubClassifyClient } from './helpers/app.js';
+import { buildSessionApp, signedInject, stubClassifyClient } from './helpers/app.js';
 import { loginAs } from './helpers/auth.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
@@ -157,9 +157,10 @@ describe('actor columns come from the session, never from the request body', () 
       const other = await loginAs(app, { email: 'second@example.com' });
       addMember(app._db, E, other.accountId, Date.now());
       seedReviewEvent(app._db, 'ev-second');
-      const r = await app.inject({
+      // a request with its own cookie is not auto-signed by the default wrapper; sign it with that account's own signer
+      const r = await signedInject(app, other, {
         method: 'POST', url: `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-second')}/disposition`,
-        headers: { cookie: other.cookie }, payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', ...FORGED },
+        payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', ...FORGED },
       });
       expect(r.statusCode, r.body).toBe(200);
       expect(dump(app._db, 'SELECT decided_by FROM exception_disposition WHERE event_id = \'ev-second\'').actors).toEqual(['second@example.com']);

@@ -8,6 +8,7 @@ import { ApiError, toEnvelope, entityNotFound, eventNotFound, exceptionNotFound,
 import { accountAccess, entityAccess, fromParam, fromQuery, fromBody, fromEventParam, fromExceptionParam, fromProposalParam } from './access.js';
 import type { AuthDeps } from '../auth/ports.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
 import { AnchorError } from '../deps/anchorSvc.js';
 import { getEntity } from '../store/entityStore.js';
@@ -110,6 +111,12 @@ function eventDTO(e: EventRow) {
 }
 
 export const DEFAULT_PERIOD = '2026-Q2';
+
+// Target of the period lock/reopen approvals: the body's periodId, or the default period when reopen omits it.
+const periodTarget = (r: { body?: unknown }): string => {
+  const id = (r.body as { periodId?: unknown } | null | undefined)?.periodId;
+  return `period:${typeof id === 'string' && id.length > 0 ? id : DEFAULT_PERIOD}`;
+};
 
 // Key-canonicalized deep-equal stringify for the policy-set NO_CHANGE guard: a client resending
 // the same asu202308Applies map with reordered keys must compare equal (spec: no-effective-change
@@ -332,7 +339,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }).strict(),
   }).strict();
 
-  app.patch('/policy/policy-set', { config: { access: entityAccess(fromBody('entity')) } }, async (req) => {
+  app.patch('/policy/policy-set', { config: { access: entityAccess(fromBody('entity')), signed: { action: 'policy.patch', target: () => 'policy-set' } } }, async (req) => {
     const p = PatchPolicyBody.safeParse(req.body);
     if (!p.success) throw new ApiError(400, 'VALIDATION', p.error.message);
     const { entity, reason, changes } = p.data;
@@ -386,6 +393,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       merged.policySetVersion = bumpVersion(before.policySetVersion);   // V2 invariant
       let newVersion = 0;
       const txn = db.transaction(() => {
+        commitActionSignature(db, req);
         newVersion = insertPolicyVersion(db, entity, merged, actor);
         appendChange(db, {
           entityId: entity, actor, objectType: 'policy_set',
@@ -410,7 +418,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     rules: z.array(z.object({ eventType: z.string().min(1), leg: z.string().min(1), account: z.string().min(1) }).strict()).min(1),
   }).strict();
 
-  app.put('/policy/coa-mapping', { config: { access: entityAccess(fromBody('entity')) } }, async (req) => {
+  app.put('/policy/coa-mapping', { config: { access: entityAccess(fromBody('entity')), signed: { action: 'coa.put', target: () => 'coa-mapping' } } }, async (req) => {
     const p = PutCoaBody.safeParse(req.body);
     if (!p.success) throw new ApiError(400, 'VALIDATION', p.error.message);
     const { entity, reason, rules } = p.data;
@@ -441,6 +449,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const newDoc: PolicyDoc = { ...beforeDoc, ruleVersion: newRuleVersion };
       let coaVersion = 0, policyVersion = 0;
       const txn = db.transaction(() => {
+        commitActionSignature(db, req);
         coaVersion = insertCoaMappingVersion(db, entity, rules, newRuleVersion, actor);
         policyVersion = insertPolicyVersion(db, entity, newDoc, actor);
         appendChange(db, {
@@ -793,7 +802,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 7. POST /reviews/:eventId/decide
-  app.post<{ Params: { eventId: string }; Body: { finalEventType?: string; finalPurpose?: string } }>('/reviews/:eventId/decide', { config: { access: entityAccess(fromEventParam('eventId')) } }, async (req) => {
+  app.post<{ Params: { eventId: string }; Body: { finalEventType?: string; finalPurpose?: string } }>('/reviews/:eventId/decide', { config: { access: entityAccess(fromEventParam('eventId')), signed: { action: 'review.decide', target: (r) => `event:${(r.params as { eventId: string }).eventId}` } } }, async (req) => {
     const ev = requireEvent(db, req.params.eventId);
     const b = req.body ?? {};
     if (!b.finalEventType || !b.finalPurpose) {
@@ -828,7 +837,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           ? 'this event is a negative-net gas rebate (sign encoded by economicPurpose); finalPurpose must keep NETWORK_FEE_REBATE'
           : 'NETWORK_FEE_REBATE encodes a normalization-derived negative net amount and cannot be assigned by a human decision');
     }
-    setDecision(db, ev.id, { finalEventType: b.finalEventType, finalPurpose: b.finalPurpose });
+    db.transaction(() => {
+      setDecision(db, ev.id, { finalEventType: b.finalEventType!, finalPurpose: b.finalPurpose! });
+      commitActionSignature(db, req);
+    })();
     return { event: eventDTO(getEvent(db, ev.id)!) };
   });
 
@@ -1147,7 +1159,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
   });
 
-  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/period/lock', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/period/lock', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.lock', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = (req.body as { periodId?: string } | undefined)?.periodId;
     if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId is required');
@@ -1158,11 +1170,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw new ApiError(409, 'LIGHTS_NOT_GREEN', `blocking lights not green: ${reds.join(', ')}`);
     }
     try {
-      const row = lockPeriod(db, {
-        entityId: req.params.id, periodId,
-        lightsSnapshot: JSON.stringify(view.lights), lockedBy: req.auth!.email, now: Date.now(),
-      });
-      markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, Date.now());
+      const row = db.transaction(() => {
+        const locked = lockPeriod(db, {
+          entityId: req.params.id, periodId,
+          lightsSnapshot: JSON.stringify(view.lights), lockedBy: req.auth!.email, now: Date.now(),
+        });
+        markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, Date.now());
+        commitActionSignature(db, req);
+        return locked;
+      })();
       return { lock: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
@@ -1170,7 +1186,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } }>('/entities/:id/period/reopen', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } }>('/entities/:id/period/reopen', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.reopen', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
     const b = req.body as { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } | undefined ?? {};
     const periodId = b.periodId ?? DEFAULT_PERIOD;
@@ -1181,12 +1197,18 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
     }
     try {
-      const row = reopenPeriod(db, {
-        entityId: req.params.id, periodId, restatementReason: reason,
-        reasonCode: b.reasonCode as ReopenReasonCode,
-        affectedAmountEstimate: b.affectedAmountEstimate ?? null,
-        requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
-      });
+      // requested_by and approved_by are currently the same session account (single-person confirmation);
+      // separation of duties is NOT solved here and is planned for a later phase.
+      const row = db.transaction(() => {
+        const reopened = reopenPeriod(db, {
+          entityId: req.params.id, periodId, restatementReason: reason,
+          reasonCode: b.reasonCode as ReopenReasonCode,
+          affectedAmountEstimate: b.affectedAmountEstimate ?? null,
+          requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
+        });
+        commitActionSignature(db, req);
+        return reopened;
+      })();
       return { lock: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
@@ -1194,7 +1216,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  app.post<{ Params: { exceptionId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/exceptions/:exceptionId/disposition', { config: { access: entityAccess(fromExceptionParam('exceptionId')) } }, async (req) => {
+  app.post<{ Params: { exceptionId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/exceptions/:exceptionId/disposition', { config: { access: entityAccess(fromExceptionParam('exceptionId')), signed: { action: 'exception.dispose', target: (r) => `exception:${(r.params as { exceptionId: string }).exceptionId}` } } }, async (req) => {
     const decoded = decodeURIComponent(req.params.exceptionId);
     const sep = decoded.indexOf(':');
     if (sep < 0) throw new ApiError(400, 'VALIDATION', 'exceptionId must be category:eventId');
@@ -1218,12 +1240,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
 
     try {
-      const row = applyDisposition(db, {
-        entityId: ev.entityId, category, eventId,
-        to: b.state as DispositionState, reasonCode: b.reasonCode as never,
-        reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
-        source: 'HUMAN',
-      });
+      const row = db.transaction(() => {
+        const applied = applyDisposition(db, {
+          entityId: ev.entityId, category, eventId,
+          to: b.state as DispositionState, reasonCode: b.reasonCode as never,
+          reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
+          source: 'HUMAN',
+        });
+        commitActionSignature(db, req);
+        return applied;
+      })();
       return { disposition: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) {
@@ -1271,7 +1297,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { proposals: rows.map(({ recallContext: _recallContext, ...rest }): Omit<ProposalRow, 'recallContext'> => rest) };
   });
 
-  app.post<{ Params: { id: string } }>('/triage/proposals/:id/accept', { config: { access: entityAccess(fromProposalParam('id')) } }, async (req) => {
+  app.post<{ Params: { id: string } }>('/triage/proposals/:id/accept', { config: { access: entityAccess(fromProposalParam('id')), signed: { action: 'triage.accept', target: (r) => `proposal:${(r.params as { id: string }).id}` } } }, async (req) => {
     // F5: Number('0x10') === 16, Number(' 12 ') === 12, etc. — only accept plain decimal ids.
     const p = /^\d+$/.test(req.params.id) ? getProposal(db, Number(req.params.id)) : null;
     if (!p) throw proposalNotFound(req.params.id);
@@ -1304,33 +1330,47 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (p.action === 'resolved' && live.category === 'RULES_FAILED') {
       throw new ApiError(409, 'STILL_FAILING', 'rule still fails for this event — fix the mapping, the exception will clear itself');
     }
-    if (!decideProposal(db, p.id, 'accepted', req.auth!.email, null, Date.now())) {
-      throw new ApiError(409, 'PROPOSAL_NOT_OPEN', 'proposal was decided concurrently');
-    }
-    try {
-      const row = applyDisposition(db, {
-        entityId: p.entityId, category: live.category, eventId: p.eventId,
-        to: p.action, reasonCode: p.reasonCode, reasonNote: p.reasonNote,
-        decidedBy: req.auth!.email, now: Date.now(),
-        source: 'AGENT_PROPOSAL', proposalId: p.id,
-      });
-      const accepted = getProposal(db, p.id)!;
-      fireAndForgetRemember(p.entityId, buildRecordFromLive(p.entityId, live, accepted.action, accepted.reasonCode, 'ACCEPTED', null));
-      return { disposition: row, proposal: accepted };
-    } catch (err) {
-      // Any applyDisposition failure — not just ILLEGAL_TRANSITION — must not leave the
-      // proposal 'accepted' with no disposition row (that would misrepresent the audit
-      // trail as an applied AI-assisted decision). revertAcceptedToStale is a no-op if
-      // the row isn't 'accepted'.
-      revertAcceptedToStale(db, p.id, Date.now());
-      if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) {
-        throw new ApiError(409, 'PROPOSAL_STALE', (err as Error).message);
+    // One transaction: accept CAS + disposition + signature evidence. If the disposition is refused, the
+    // proposal is marked stale (and no signature is recorded); if the evidence cannot be recorded
+    // (nonce consumed concurrently) everything rolls back.
+    let refused: Error | null = null;
+    const row = db.transaction(() => {
+      if (!decideProposal(db, p.id, 'accepted', req.auth!.email, null, Date.now())) {
+        throw new ApiError(409, 'PROPOSAL_NOT_OPEN', 'proposal was decided concurrently');
       }
-      throw err;
+      let applied: ReturnType<typeof applyDisposition>;
+      try {
+        applied = applyDisposition(db, {
+          entityId: p.entityId, category: live.category, eventId: p.eventId,
+          to: p.action, reasonCode: p.reasonCode, reasonNote: p.reasonNote,
+          decidedBy: req.auth!.email, now: Date.now(),
+          source: 'AGENT_PROPOSAL', proposalId: p.id,
+        });
+      } catch (err) {
+        // Any applyDisposition failure — not just ILLEGAL_TRANSITION — must not leave the
+        // proposal 'accepted' with no disposition row (that would misrepresent the audit
+        // trail as an applied AI-assisted decision). revertAcceptedToStale is a no-op if
+        // the row isn't 'accepted'.
+        revertAcceptedToStale(db, p.id, Date.now());
+        refused = err as Error;
+        return null;
+      }
+      commitActionSignature(db, req);
+      return applied;
+    })();
+    if (refused !== null || row === null) {
+      const err = refused as Error | null;
+      if (err !== null && err.message.startsWith('ILLEGAL_TRANSITION')) {
+        throw new ApiError(409, 'PROPOSAL_STALE', err.message);
+      }
+      throw err ?? new Error('triage accept produced no disposition');
     }
+    const accepted = getProposal(db, p.id)!;
+    fireAndForgetRemember(p.entityId, buildRecordFromLive(p.entityId, live, accepted.action, accepted.reasonCode, 'ACCEPTED', null));
+    return { disposition: row, proposal: accepted };
   });
 
-  app.post<{ Params: { id: string }; Body: { note?: string } }>('/triage/proposals/:id/reject', { config: { access: entityAccess(fromProposalParam('id')) } }, async (req) => {
+  app.post<{ Params: { id: string }; Body: { note?: string } }>('/triage/proposals/:id/reject', { config: { access: entityAccess(fromProposalParam('id')), signed: { action: 'triage.reject', target: (r) => `proposal:${(r.params as { id: string }).id}` } } }, async (req) => {
     // F5: reject non-decimal ids (e.g. '0x10') before Number() coercion.
     const p = /^\d+$/.test(req.params.id) ? getProposal(db, Number(req.params.id)) : null;
     if (!p) throw proposalNotFound(req.params.id);
@@ -1340,9 +1380,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // bind and throw a raw 500. Reject the type at the boundary instead.
     if (note !== null && typeof note !== 'string') throw new ApiError(400, 'VALIDATION', 'note must be a string');
     if (note !== null && note.length > 500) throw new ApiError(400, 'VALIDATION', 'note exceeds 500 chars');
-    if (!decideProposal(db, p.id, 'rejected', req.auth!.email, note, Date.now())) {
-      throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${getProposal(db, p.id)!.status}`);
-    }
+    db.transaction(() => {
+      if (!decideProposal(db, p.id, 'rejected', req.auth!.email, note, Date.now())) {
+        throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${getProposal(db, p.id)!.status}`);
+      }
+      commitActionSignature(db, req);
+    })();
     // write-back: reconstruct the live exception for features; fail-open if it's already gone.
     try {
       const live = collectExceptions(db, p.entityId, p.periodId, cfg.exceptionLowConfidence)
@@ -1493,7 +1536,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return reconDTO(db, req.params.id, periodId, cfg.reconLiveWallet);
   });
 
-  app.post<{ Params: { id: string; breakId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/entities/:id/recon-breaks/:breakId/disposition', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.post<{ Params: { id: string; breakId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/entities/:id/recon-breaks/:breakId/disposition', { config: { access: entityAccess(fromParam('id')), signed: { action: 'recon.dispose', target: (r) => `recon:${(r.params as { breakId: string }).breakId}` } } }, async (req) => {
     const decoded = decodeURIComponent(req.params.breakId);
     let wallet: string, coinType: string;
     try {
@@ -1520,11 +1563,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, reconciliation is informational');
     }
     try {
-      const row = applyReconDisposition(db, {
-        entityId, periodId, wallet, coinType,
-        to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,
-        reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
-      });
+      const row = db.transaction(() => {
+        const applied = applyReconDisposition(db, {
+          entityId, periodId, wallet, coinType,
+          to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,
+          reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
+        });
+        commitActionSignature(db, req);
+        return applied;
+      })();
       return { disposition: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);

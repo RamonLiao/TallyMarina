@@ -36,7 +36,7 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return r.data;
 }
 
-function parseAddress(raw: string): string {
+export function parseAddress(raw: string): string {
   if (!isValidSuiAddress(normalizeSuiAddress(raw))) throw new ApiError(400, 'VALIDATION', 'invalid sui address');
   return normalizeSuiAddress(raw);
 }

@@ -2,12 +2,13 @@
  * Shared Fastify test-app factory for route tests.
  * Mirrors the setup in routes.test.ts exactly; seeds entity "e1" using the real fixture.
  */
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
 import { createRequire } from 'node:module';
 import { openDb, type Db } from '../../src/store/db.js';
 import { buildApp, type AppDeps } from '../../src/app.js';
 import { listEntities } from '../../src/store/entityStore.js';
 import { addMember } from '../../src/store/tenancyStore.js';
+import { upsertCredential } from '../../src/store/authStore.js';
 import { createSession, SESSION_COOKIE } from '../../src/auth/session.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { loadConfig } from '../../src/config.js';
@@ -86,6 +87,35 @@ export function testDeps(overrides: Partial<AppDeps> = {}): AppDeps {
   };
 }
 
+type Signer = ReturnType<typeof makeTestSigner>;
+
+/**
+ * Sends `opts` through `send`; when the server answers 401 ACTION_SIGNATURE_REQUIRED, repeats the same request
+ * as a prepare, signs the returned statement with `signer`, and re-sends with the three approval headers.
+ */
+async function injectSigned(
+  send: (o: InjectOptions) => Promise<LightMyRequestResponse>, opts: InjectOptions, signer: Signer,
+): Promise<LightMyRequestResponse> {
+  const first = await send(opts);
+  if (first.statusCode !== 401 || (first.json() as { error?: { code?: string } }).error?.code !== 'ACTION_SIGNATURE_REQUIRED') return first;
+  const prep = await send({ ...opts, headers: { ...(opts.headers ?? {}), 'x-action-prepare': '1' } });
+  if (prep.statusCode !== 200) return prep;
+  const { nonce, statement } = prep.json() as { nonce: string; statement: string };
+  const signature = await signer.sign(statement);
+  return send({
+    ...opts,
+    headers: { ...(opts.headers ?? {}), 'x-action-nonce': nonce, 'x-action-signature': signature, 'x-action-address': signer.address },
+  });
+}
+
+/** For tests that use `rawInject` with another account: the same prepare -> sign -> submit dance as the default wrapper. */
+export function signedInject(
+  app: { rawInject: FastifyInstance['inject'] }, session: { cookie: string; signer: Signer }, opts: InjectOptions,
+): Promise<LightMyRequestResponse> {
+  const send = (o: InjectOptions) => app.rawInject({ ...o, headers: { ...(o.headers ?? {}), cookie: session.cookie } });
+  return injectSigned(send, opts, session.signer);
+}
+
 /**
  * Gives `app` the default test session: `app.inject` adds the session cookie to any request that does
  * not set its own `cookie` header; `rawInject` is the untouched original.
@@ -98,13 +128,16 @@ export function attachDefaultSession(app: FastifyInstance, deps: AppDeps): TestA
   const session: TestSession = {
     cookie: `${SESSION_COOKIE}=${token}`, accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL, signer: makeTestSigner(),
   };
+  upsertCredential(db, { accountId: TEST_ACCOUNT_ID, address: session.signer.address, kind: 'wallet' }, deps.auth.now());
   const raw = app.inject.bind(app) as FastifyInstance['inject'];
   const wrapped = ((opts?: unknown, cb?: unknown) => {
     if (opts === undefined || typeof opts === 'function') return (raw as (...a: unknown[]) => unknown)(opts);
-    const o = (typeof opts === 'string' ? { method: 'GET', url: opts } : opts) as { headers?: Record<string, unknown> };
+    const o = (typeof opts === 'string' ? { method: 'GET', url: opts } : opts) as InjectOptions;
     const hasCookie = Object.keys(o.headers ?? {}).some((k) => k.toLowerCase() === 'cookie');
     const next = hasCookie ? o : { ...o, headers: { ...(o.headers ?? {}), cookie: session.cookie } };
-    return (raw as (...a: unknown[]) => unknown)(next, cb);
+    // Only the default session's requests are auto-signed; a request carrying its own cookie is sent as-is.
+    if (hasCookie || typeof cb === 'function') return (raw as (...a: unknown[]) => unknown)(next, cb);
+    return injectSigned((x) => raw(x) as Promise<LightMyRequestResponse>, next, session.signer);
   }) as FastifyInstance['inject'];
   const t = app as TestApp;
   t._db = db;
