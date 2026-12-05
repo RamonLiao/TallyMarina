@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../../api/client';
@@ -9,35 +9,26 @@ const EXT = `0x${'a'.repeat(64)}`;
 const EXT_UPPER = `0x${'A'.repeat(64)}`;
 
 let currentAccount: { address: string } | null = null;
-type W = { name: string; isEnoki: boolean };
+type W = { name: string; isEnoki: boolean; icon?: string };
 const GOOGLE: W = { name: 'Google', isEnoki: true };
+const TWITCH: W = { name: 'Twitch', isEnoki: true };
 const SLUSH: W = { name: 'Slush', isEnoki: false };
 let currentWallet: W | null = null;
-let registered: W[] = [];
 const signPersonalMessage = vi.fn();
 const connectWallet = vi.fn();
-const showModal = vi.fn();
-vi.mock('@mysten/dapp-kit-react', () => ({
-  useDAppKit: () => ({ signPersonalMessage, connectWallet, stores: { $wallets: { get: () => registered } } }),
-  useCurrentAccount: () => currentAccount,
-  useCurrentWallet: () => currentWallet,
-}));
-// Behaves like dApp Kit's <mysten-dapp-kit-connect-modal>: show() opens it, it lists the registered wallets that
-// pass `filterFn`, and choosing one calls instance.connectWallet({ wallet }). The filter is the panel's own logic.
-vi.mock('@mysten/dapp-kit-react/ui', async () => {
+
+// Fake dApp Kit store: only the registered-wallet list is fake; it is subscribable so late registration can be tested.
+let registered: W[] = [];
+const listeners = new Set<() => void>();
+const setRegistered = (w: W[]) => { registered = w; listeners.forEach((l) => l()); };
+vi.mock('@mysten/dapp-kit-react', async () => {
   const React = await import('react');
-  const ConnectModal = React.forwardRef<{ show(): void }, { filterFn?: (w: W) => boolean }>(function ConnectModal({ filterFn }, ref) {
-    const [open, setOpen] = React.useState(false);
-    React.useImperativeHandle(ref, () => ({ show: () => { showModal(); setOpen(true); } }));
-    if (!open) return null;
-    const shown = registered.filter((w) => (filterFn ? filterFn(w) : true));
-    return (
-      <div role="dialog" aria-label="Connect a wallet">
-        {shown.map((w) => <button key={w.name} type="button" onClick={() => connectWallet({ wallet: w })}>{`Pick ${w.name}`}</button>)}
-      </div>
-    );
-  });
-  return { ConnectModal };
+  return {
+    useDAppKit: () => ({ signPersonalMessage, connectWallet, stores: { $wallets: { get: () => registered } } }),
+    useWallets: () => React.useSyncExternalStore((cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; }, () => registered),
+    useCurrentAccount: () => currentAccount,
+    useCurrentWallet: () => currentWallet,
+  };
 });
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: (w: W) => w.isEnoki }));
 
@@ -55,9 +46,9 @@ const me = {
 beforeEach(() => {
   currentAccount = { address: ENOKI };
   currentWallet = GOOGLE;
-  registered = [GOOGLE, SLUSH];
+  setRegistered([GOOGLE, TWITCH, SLUSH]);
   connectWallet.mockReset();
-  showModal.mockReset();
+  connectWallet.mockResolvedValue(undefined);
   signPersonalMessage.mockReset();
   signPersonalMessage.mockImplementation(async (args: { account?: { address: string } }) => ({ bytes: 'b', signature: `sig-by-${args.account?.address}` }));
 });
@@ -148,25 +139,84 @@ it('a refused wallet signature posts nothing and shows an error', async () => {
   expect(bind).not.toHaveBeenCalled();
 });
 
-it('"Add external wallet" works while Google is connected: it offers only non-Enoki wallets and connects the one picked', async () => {
+it('"Add external wallet" lists only non-Enoki wallets and connects the one picked (the object itself)', async () => {
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
-  renderSettings(<CredentialsPanel />);
+  const { container } = renderSettings(<CredentialsPanel />);
   await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
-  expect(showModal).toHaveBeenCalled();
-  expect(screen.queryByRole('button', { name: 'Pick Google' })).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: 'Pick Slush' }));
+  const picker = screen.getByRole('group', { name: 'External wallets' });
+  expect(within(picker).getAllByRole('button').map((b) => b.textContent)).toEqual(['Slush']);
+  await userEvent.click(within(picker).getByRole('button', { name: 'Slush' }));
   expect(connectWallet).toHaveBeenCalledTimes(1);
-  expect(connectWallet).toHaveBeenCalledWith({ wallet: SLUSH });
+  expect(connectWallet.mock.calls[0]![0].wallet).toBe(SLUSH);
+  // No library modal/custom element is involved: the picker is plain DOM rendered by the panel.
+  expect(container.querySelector('mysten-dapp-kit-connect-modal')).toBeNull();
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'External wallets' })).not.toBeInTheDocument());
 });
 
-it('with no extension installed the modal offers no wallet to connect (the Google wallet is never offered)', async () => {
-  registered = [GOOGLE];
+it('with only Enoki wallets registered the picker says no extension was detected and connects nothing', async () => {
+  setRegistered([GOOGLE, TWITCH]);
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
   renderSettings(<CredentialsPanel />);
   await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
-  expect(showModal).toHaveBeenCalled();
-  expect(screen.getByRole('dialog')).toBeEmptyDOMElement();
+  expect(screen.getByText('No wallet extension detected in this browser.')).toBeInTheDocument();
+  expect(within(screen.getByRole('group', { name: 'External wallets' })).queryAllByRole('button')).toHaveLength(0);
   expect(connectWallet).not.toHaveBeenCalled();
+});
+
+it('a wallet that registers after the panel mounted appears in the open picker without remounting', async () => {
+  setRegistered([GOOGLE]);
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  renderSettings(<CredentialsPanel />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
+  expect(screen.getByText('No wallet extension detected in this browser.')).toBeInTheDocument();
+  act(() => setRegistered([GOOGLE, SLUSH]));
+  expect(await screen.findByRole('button', { name: 'Slush' })).toBeInTheDocument();
+  expect(screen.queryByText('No wallet extension detected in this browser.')).not.toBeInTheDocument();
+});
+
+it('a rejected connect shows an alert, keeps the picker open and enables the buttons again', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  connectWallet.mockRejectedValue(new Error('User rejected'));
+  renderSettings(<CredentialsPanel />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Slush' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not connect that wallet.');
+  expect(screen.getByRole('button', { name: 'Slush' })).toBeEnabled();
+});
+
+it('while a connect is pending the wallet buttons are disabled', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  let done!: () => void;
+  connectWallet.mockReturnValue(new Promise<void>((r) => { done = r; }));
+  renderSettings(<CredentialsPanel />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Slush' }));
+  expect(screen.getByRole('button', { name: 'Slush' })).toBeDisabled();
+  act(() => done());
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'External wallets' })).not.toBeInTheDocument());
+});
+
+it('the picker is closed initially and aria-expanded follows it', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  renderSettings(<CredentialsPanel />);
+  const btn = await screen.findByRole('button', { name: 'Add external wallet' });
+  expect(btn).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('group', { name: 'External wallets' })).not.toBeInTheDocument();
+  await userEvent.click(btn);
+  expect(btn).toHaveAttribute('aria-expanded', 'true');
+  await userEvent.click(btn);
+  expect(btn).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('shows a wallet icon only as an img src, never as markup', async () => {
+  setRegistered([GOOGLE, { name: 'Slush', isEnoki: false, icon: 'data:image/svg+xml;base64,AAAA' }, { name: '<b>Evil</b>', isEnoki: false }]);
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  const { container } = renderSettings(<CredentialsPanel />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Add external wallet' }));
+  expect(container.querySelectorAll('img')).toHaveLength(1);
+  expect(container.querySelector('img')).toHaveAttribute('src', 'data:image/svg+xml;base64,AAAA');
+  expect(screen.getByRole('button', { name: '<b>Evil</b>' })).toBeInTheDocument();
+  expect(container.querySelector('b')).toBeNull();
 });
 
 it('names the currently connected signer: Google, another wallet with a short address, or none', async () => {

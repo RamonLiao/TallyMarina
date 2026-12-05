@@ -122,3 +122,21 @@ it("the lost company's cached queries are dropped, not kept for later", async ()
   await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e2'), { timeout: 5000 });
   expect(appQueryClient.getQueryCache().getAll().filter((q) => q.queryKey.includes('e1')).map((q) => q.queryKey)).toEqual([]);
 });
+
+it('a stale list fetch that was already in flight cannot keep a company the server just reported as lost', async () => {
+  let resolveStale!: (l: ReturnType<typeof e>[]) => void;
+  const list = vi.spyOn(endpoints, 'listEntities')
+    .mockResolvedValueOnce([e('e1', 'Acme')])
+    .mockReturnValueOnce(new Promise((r) => { resolveStale = r; })) // answered before the removal: still lists Acme
+    .mockResolvedValue([]);
+  vi.spyOn(endpoints, 'ingest').mockRejectedValue(gone());
+  await renderApp();
+  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  void appQueryClient.invalidateQueries({ queryKey: ['entities'] });
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  await userEvent.click(await screen.findByRole('button', { name: 'Ingest fixture' }));
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+  resolveStale([e('e1', 'Acme')]);
+  expect(await screen.findByRole('heading', { name: 'Create your company' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.queryByText('Acme')).not.toBeInTheDocument();
+});

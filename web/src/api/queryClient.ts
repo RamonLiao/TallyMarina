@@ -17,7 +17,9 @@ export function createAppQueryClient(queryDefaults: NonNullable<NonNullable<Quer
   let refreshing: Promise<void> | null = null;
   const onLost = (error: unknown, queryKey?: readonly unknown[]) => {
     if (queryKey?.[0] === ENTITIES_KEY[0] || !isCompanyLost(error) || refreshing) return;
-    refreshing = client.invalidateQueries({ queryKey: ENTITIES_KEY }, { cancelRefetch: false })
+    // Default cancelRefetch: an in-flight list fetch may have been answered before the removal, so the list
+    // that settles must be one requested after this 404. `refreshing` still coalesces 404s during OUR refresh.
+    refreshing = client.invalidateQueries({ queryKey: ENTITIES_KEY })
       .finally(() => { refreshing = null; });
   };
   const client: QueryClient = new QueryClient({

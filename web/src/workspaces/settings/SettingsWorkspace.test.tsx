@@ -3,11 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import * as endpoints from '../../api/endpoints';
 
 vi.mock('@mysten/dapp-kit-react', () => ({
-  useDAppKit: () => ({ signPersonalMessage: vi.fn() }),
+  useDAppKit: () => ({ signPersonalMessage: vi.fn(), connectWallet: vi.fn() }),
+  useWallets: () => [],
   useCurrentAccount: () => null,
   useCurrentWallet: () => null,
 }));
-vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectModal: () => null }));
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: () => false }));
 vi.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({ account: { id: 'a-me', email: 'me@x.co' } }),

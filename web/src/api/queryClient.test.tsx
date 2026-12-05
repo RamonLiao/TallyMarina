@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { renderHook, waitFor } from '@testing-library/react';
 import { focusManager, MutationObserver, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { EntityDTO } from './types';
 import { ApiClientError } from './client';
 import * as endpoints from './endpoints';
 import { useEntities, useEvents } from './hooks';
@@ -13,7 +14,7 @@ const gone = () => new ApiClientError('ENTITY_NOT_FOUND', 'no entity e1', 404);
 const entity = { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null };
 const tick = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); focusManager.setFocused(undefined); });
 
 function mountEntities(client = createAppQueryClient({ retry: false })) {
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -88,5 +89,22 @@ it('window focus refetches the company list and nothing else', async () => {
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   await tick(100);
   expect(events).toHaveBeenCalledTimes(1);
-  focusManager.setFocused(undefined);
+});
+
+it('a company-gone refresh is requested AFTER the 404: it never reuses a list fetch that was already in flight', async () => {
+  // The in-flight fetch was answered by the server before the removal, so it will settle with the OLD list.
+  let resolveStale!: (l: EntityDTO[]) => void;
+  const list = vi.spyOn(endpoints, 'listEntities')
+    .mockResolvedValueOnce([entity])
+    .mockReturnValueOnce(new Promise<EntityDTO[]>((r) => { resolveStale = r; }))
+    .mockResolvedValue([]);
+  const { client, result } = mountEntities();
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  void client.invalidateQueries({ queryKey: ['entities'] }); // fetch #2, deferred, will return the old list
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  await failQuery(client, ['events', 'e1'], gone()); // the 404 arrives while #2 is in flight
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(3)); // a fresh request made after the 404
+  resolveStale([entity]); // the stale answer settles late and must not win
+  await tick(100);
+  expect(client.getQueryData(['entities'])).toEqual([]);
 });
