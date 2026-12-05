@@ -363,3 +363,5 @@ CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, account_id TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS auth_challenge (nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL CHECK (purpose IN ('login','bind','action')),
   account_id TEXT, entity_id TEXT, action TEXT, target TEXT, body_sha256 TEXT, address TEXT,
   expires_at INTEGER NOT NULL, consumed_at INTEGER, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS membership (entity_id TEXT NOT NULL REFERENCES entities(id), account_id TEXT NOT NULL REFERENCES account(id),
+  joined_at TEXT NOT NULL, PRIMARY KEY (entity_id, account_id));

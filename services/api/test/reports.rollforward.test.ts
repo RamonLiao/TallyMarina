@@ -14,7 +14,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, addTestMember } from './helpers/app.js';
 import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
@@ -77,6 +77,7 @@ async function adoptAsu(app: FastifyInstance, entityId: string, asu202308Applies
 // the coin-scoped tie-out / exclusion paths — see rollForward.ts's digitalAssetsClosingForCoins).
 async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }, entityId: string): Promise<void> {
   insertEntity(app._db, { id: entityId, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  addTestMember(app._db, entityId);
   registerTestAsset(app._db, entityId, SUI, 0);
   registerTestAsset(app._db, entityId, USDC, 0);
 
@@ -109,6 +110,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-ifrs';
     insertEntity(app._db, { id: E, displayName: 'IfrsCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     // default seeded policy is IFRS (policyStore.SEED_POLICY_DOC) — no PATCH needed.
     const rf = buildRollForward(app._db, E, Q2);
     expect(rf).toEqual({ notApplicable: true, reason: 'IFRS', rows: [], tbTie: null, identitiesOk: true });
@@ -155,6 +157,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-signsplit';
     insertEntity(app._db, { id: E, displayName: 'SignCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
 
     seedAuto(app._db, E, 'open-sui', opening(E));
@@ -196,6 +199,7 @@ describe('buildRollForward', () => {
     const E = 'e-empty-lot';
     const fullSui = canonicalCoinType(SUI);
     insertEntity(app._db, { id: E, displayName: 'EmptyLotCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     await adoptAsu(app, E, { [fullSui]: true }); // flagged ASU-applicable, but zero lot_movement/lot_valuation rows exist
     const rf = buildRollForward(app._db, E, Q2);
     expect(rf.notApplicable).toBe(false);
@@ -212,6 +216,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-unknown-reason';
     insertEntity(app._db, { id: E, displayName: 'UnknownReasonCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
 
     seedAuto(app._db, E, 'open-sui', opening(E));
@@ -245,6 +250,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-percoin';
     insertEntity(app._db, { id: E, displayName: 'PerCoinCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
     registerTestAsset(app._db, E, USDC, 0);
 
@@ -286,6 +292,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-empty';
     insertEntity(app._db, { id: E, displayName: 'EmptyCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     await adoptAsu(app, E, {}); // US_GAAP, but no coin flagged ASU-applicable
     const rf = buildRollForward(app._db, E, Q2);
     expect(rf.notApplicable).toBe(false);

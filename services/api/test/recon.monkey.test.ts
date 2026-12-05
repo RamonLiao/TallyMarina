@@ -1,26 +1,24 @@
 // services/api/test/recon.monkey.test.ts
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
-import { makeFakeAuth } from './helpers/auth.js';
 import { applyReconDisposition } from '../src/reconciliation/disposition.js';
 import { validateReconRows } from '../src/reconciliation/fixture.js';
+import { buildSessionApp } from './helpers/app.js';
 
 // ---------------------------------------------------------------------------
 // App factory — matches shape from recon.routes.test.ts
 // ---------------------------------------------------------------------------
 function mk(db: Db): FastifyInstance {
-  const app = Fastify();
-  registerRoutes(app, {
+  const app = buildSessionApp({
     db,
     cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x', exceptionLowConfidence: 0.85 } as never,
     classifyClient: {} as never,
     copilotClient: {} as never,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
+    memory: new OffMemory(),
   });
   return app;
 }
@@ -43,7 +41,7 @@ describe('recon monkey — routes', () => {
   it('breakId with zero pipes → 400', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/recon-breaks/nopipe/disposition',
+      url: '/entities/acme:pilot-001/recon-breaks/nopipe/disposition',
       payload: { state: 'resolved', reasonCode: 'error' },
     });
     expect(res.statusCode).toBe(400);
@@ -55,7 +53,7 @@ describe('recon monkey — routes', () => {
     // Entity is seeded in beforeEach so collectBreaks finds the fixture row → 200.
     const res = await app.inject({
       method: 'POST',
-      url: `/recon-breaks/${encodeURIComponent('0xacmeTreasury|0xbeef::usdc::USDC')}/disposition`,
+      url: `/entities/acme:pilot-001/recon-breaks/${encodeURIComponent('0xacmeTreasury|0xbeef::usdc::USDC')}/disposition`,
       payload: { state: 'dismissed', reasonCode: 'unidentified' },
     });
     expect(res.statusCode).toBe(200);
@@ -65,7 +63,7 @@ describe('recon monkey — routes', () => {
   it('unknown reasonCode → 400', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: `/recon-breaks/${encodeURIComponent('0xacmeTreasury|0x2::sui::SUI')}/disposition`,
+      url: `/entities/acme:pilot-001/recon-breaks/${encodeURIComponent('0xacmeTreasury|0x2::sui::SUI')}/disposition`,
       payload: { state: 'resolved', reasonCode: 'NOPE' },
     });
     expect(res.statusCode).toBe(400);

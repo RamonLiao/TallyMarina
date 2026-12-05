@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { buildTestApp, TEST_ENTITY_ID } from './helpers.js';
+import { addTestMember } from './helpers/app.js';
 import { insertProposal, getProposal, type ProposalRow } from '../src/store/proposalStore.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import type { Db } from '../src/store/db.js';
@@ -49,6 +50,7 @@ function ensureEntity(db: Db) {
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
+  addTestMember(db, TEST_ENTITY_ID);
 }
 
 describe('write-back remember', () => {

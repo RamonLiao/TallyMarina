@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildTestApp, TEST_ENTITY_ID, seedSnapshot } from './helpers.js';
+import { addTestMember } from './helpers/app.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { insertProposal, getProposal, type ProposalRow } from '../src/store/proposalStore.js';
 import { lockPeriod } from '../src/periodLock/store.js';
@@ -17,6 +18,7 @@ function ensureEntity(db: Db) {
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
+  addTestMember(db, TEST_ENTITY_ID);
 }
 
 function seedReviewEvent(db: Db, id: string, amount = '100') {

@@ -5,6 +5,7 @@ import { isValidSuiAddress, normalizeSuiAddress } from '@mysten/sui/utils';
 import type { Db } from '../store/db.js';
 import type { AuthDeps } from '../auth/ports.js';
 import { ApiError } from './errors.js';
+import { publicAccess, accountAccess } from './access.js';
 import { CHALLENGE_TTL_MS } from '../onboarding/constants.js';
 import { buildLoginStatement, buildBindStatement } from '../auth/statements.js';
 import { SESSION_COOKIE, SESSION_ABSOLUTE_MS, createSession, resolveSession, destroySession } from '../auth/session.js';
@@ -60,7 +61,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     }
   }
 
-  app.post('/auth/login-challenge', async () => {
+  app.post('/auth/login-challenge', { config: { access: publicAccess } }, async () => {
     const now = auth.now();
     const nonce = randomBytes(16).toString('hex');
     const expiresAt = now + CHALLENGE_TTL_MS;
@@ -71,7 +72,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     return { nonce, statement: buildLoginStatement({ nonce, expiresAt }), expiresAt };
   });
 
-  app.post('/auth/login', async (req, reply) => {
+  app.post('/auth/login', { config: { access: publicAccess } }, async (req, reply) => {
     const body = parse(loginBody, req.body);
     const claims = await auth.idToken.verify(body.jwt);
     const now = auth.now();
@@ -93,14 +94,14 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     return { account: result.account };
   });
 
-  app.post('/auth/logout', async (req, reply) => {
+  app.post('/auth/logout', { config: { access: accountAccess } }, async (req, reply) => {
     requireSession(req);
     destroySession(db, req.cookies[SESSION_COOKIE]!);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return reply.code(204).send();
   });
 
-  app.get('/auth/me', async (req) => {
+  app.get('/auth/me', { config: { access: accountAccess } }, async (req) => {
     const s = requireSession(req);
     return {
       account: { id: s.accountId, email: s.email },
@@ -108,7 +109,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     };
   });
 
-  app.post('/auth/credentials/challenge', async (req) => {
+  app.post('/auth/credentials/challenge', { config: { access: accountAccess } }, async (req) => {
     const s = requireSession(req);
     const address = parseAddress(parse(addressBody, req.body).address);
     const now = auth.now();
@@ -121,7 +122,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     return { nonce, statement: buildBindStatement({ email: s.email, address, nonce, expiresAt }), expiresAt };
   });
 
-  app.post('/auth/credentials', async (req, reply) => {
+  app.post('/auth/credentials', { config: { access: accountAccess } }, async (req, reply) => {
     const s = requireSession(req);
     const body = parse(bindBody, req.body);
     const address = parseAddress(body.address);
@@ -137,7 +138,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
     return reply.code(201).send({ address, kind: 'wallet' });
   });
 
-  app.delete<{ Params: { address: string } }>('/auth/credentials/:address', async (req, reply) => {
+  app.delete<{ Params: { address: string } }>('/auth/credentials/:address', { config: { access: accountAccess } }, async (req, reply) => {
     const s = requireSession(req);
     const address = normalizeSuiAddress(req.params.address);
     if (!revokeCredential(db, s.accountId, address, auth.now())) {

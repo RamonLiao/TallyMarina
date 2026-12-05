@@ -1,14 +1,13 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb } from '../src/store/db.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
-import { makeFakeAuth } from './helpers/auth.js';
 import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { DEMO_POLICY_SET, DEMO_COA_RULES } from '../src/http/policyConstants.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
+import { buildSessionApp } from './helpers/app.js';
 
 const cfg = loadConfig({
   SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: '0xpkg',
@@ -31,19 +30,24 @@ beforeEach(async () => {
   // /policy/active (which now requires the entity + a persisted policy row) has both.
   insertEntity(db, { id: cfg.entityId, displayName: 'Acme', chainObjectId: '0xchain', capObjectId: '0xcap', originalPackageId: '0xpkg' });
   ensurePolicySeed(db);
-  app = Fastify();
-  registerRoutes(app, {
+  app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
+    memory: new OffMemory(),
   });
   await app.ready();
 });
 
 describe('GET /policy/active', () => {
-  it('returns the active policy set, serializable COA rules, and periodId', async () => {
+  it('requires ?entity: no fallback to the configured demo entity (400 VALIDATION)', async () => {
     const res = await app.inject({ method: 'GET', url: '/policy/active' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION');
+  });
+
+  it('returns the active policy set, serializable COA rules, and periodId', async () => {
+    const res = await app.inject({ method: 'GET', url: `/policy/active?entity=${cfg.entityId}` });
     expect(res.statusCode).toBe(200);
     const body = res.json() as {
       policySet: typeof DEMO_POLICY_SET;
@@ -59,7 +63,7 @@ describe('GET /policy/active', () => {
   });
 
   it('exposes the persisted doc and versions (additive fields)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/policy/active' });
+    const res = await app.inject({ method: 'GET', url: `/policy/active?entity=${cfg.entityId}` });
     const body = res.json();
     expect(body.policyVersion).toBe(1);
     expect(body.coaVersion).toBe(1);

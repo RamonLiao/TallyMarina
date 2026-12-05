@@ -3,18 +3,17 @@
 // S-F2 (refuse to anchor a superseded FROZEN snapshot) + anchors DTO `superseded` flag.
 // See .superpowers/sdd/task-5-brief.md.
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertSnapshot } from '../src/store/snapshotStore.js';
 import { insertAnchor } from '../src/store/anchorStore.js';
 import { computeSupersedesChainSeq, prepareAnchor } from '../src/http/anchorService.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
-import { makeFakeAuth } from './helpers/auth.js';
 import { deriveEntityRef } from '../src/deps/anchorSvc.js';
 import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
+import { buildSessionApp } from './helpers/app.js';
 
 const E = 'ent-1', P = '2026-Q2';
 function snap(db: Db, seq: number, status: 'FROZEN' | 'ANCHORED') {
@@ -118,8 +117,7 @@ describe('GET /entities/:id/anchors — superseded flag', () => {
     insertAnchor(db, { id: 'anchor-1', entityId: E3, snapshotId: `snap-${E3}-1`, seq: 1, link: 'l1', digest: 'd1', explorerUrl: 'u1', anchoredAt: 'now' });
     insertSnapshot(db, { id: `snap-${E3}-2`, entityId: E3, periodId: P, manifestJson: '{}', manifestHash: VALID_HASH, merkleRoot: VALID_ROOT, leafCount: 1, supersedesSeq: 1, seq: 2, status: 'FROZEN', restatementReasonCode: null, restatementReason: null, affectedAmountEstimate: null, restatementRequestedBy: null, restatementApprovedBy: null });
 
-    app = Fastify();
-    registerRoutes(app, {
+    app = buildSessionApp({
       db, cfg: loadConfig({
         SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'g', ANCHOR_PACKAGE_ID: PKG_ID,
         ANCHOR_ORIGINAL_PACKAGE_ID: '0x' + '78'.repeat(32), ENTITY_ID: E3,
@@ -131,7 +129,7 @@ describe('GET /entities/:id/anchors — superseded flag', () => {
       classifyClient: {} as GeminiClient, copilotClient: {} as GeminiClient,
       anchorAdapter: null as never,
       mutex: passthroughMutex,
-      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
+      memory: new OffMemory(),
     });
     await app.ready();
   });

@@ -94,7 +94,7 @@ export async function run(): Promise<void> {
   for (const b of reconRows) {
     if (!b.material || b.disposition !== null) continue;
     const breakId = encodeURIComponent(`${b.wallet}|${b.coinType}`);
-    const dr = await inject(app, 'POST', `/recon-breaks/${breakId}/disposition`, {
+    const dr = await inject(app, 'POST', `/entities/${entity}/recon-breaks/${breakId}/disposition`, {
       state: 'dismissed',
       reasonCode: 'timing',
       periodId,

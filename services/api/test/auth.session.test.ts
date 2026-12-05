@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, TEST_ACCOUNT_ID } from './helpers/app.js';
 import { loginAs } from './helpers/auth.js';
 import { SESSION_IDLE_MS, SESSION_ABSOLUTE_MS } from '../src/auth/session.js';
 
@@ -68,7 +68,7 @@ describe('sessions', () => {
   it('stores only a hash of the token', async () => {
     const { cookie } = await loginAs(app, { email: 'a@x.test' });
     const token = cookie.split('=')[1]!;
-    const ids = (app._db.prepare('SELECT id FROM session').all() as { id: string }[]).map((r) => r.id);
+    const ids = (app._db.prepare('SELECT id FROM session WHERE account_id != ?').all(TEST_ACCOUNT_ID) as { id: string }[]).map((r) => r.id);
     expect(ids).toHaveLength(1);
     expect(ids[0]).not.toContain(token);
     expect(ids[0]).toMatch(/^[0-9a-f]{64}$/);

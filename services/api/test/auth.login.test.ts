@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, TEST_ACCOUNT_ID } from './helpers/app.js';
 import { makeTestSigner, loginAs } from './helpers/auth.js';
 
 type App = Awaited<ReturnType<typeof buildTestApp>>;
@@ -7,7 +7,9 @@ let app: App;
 beforeEach(async () => { app = await buildTestApp(false); });
 afterEach(async () => { await app.close(); });
 
-const accountCount = () => (app._db.prepare('SELECT COUNT(*) AS n FROM account').get() as { n: number }).n;
+// The harness's default test account (and its session) exist before every test; these tests count only what login creates.
+const accountCount = () => (app._db.prepare('SELECT COUNT(*) AS n FROM account WHERE id != ?').get(TEST_ACCOUNT_ID) as { n: number }).n;
+const sessionCount = () => (app._db.prepare('SELECT COUNT(*) AS n FROM session WHERE account_id != ?').get(TEST_ACCOUNT_ID) as { n: number }).n;
 
 async function challenge() {
   const res = await app.rawInject({ method: 'POST', url: '/auth/login-challenge' });
@@ -84,7 +86,7 @@ describe('POST /auth/login', () => {
     app._auth.signatures.isValid = async (m, sig, addr) => { await new Promise((r) => setTimeout(r, 25)); return realIsValid(m, sig, addr); };
     const rs = await Promise.all([login({ jwt, nonce: ch.nonce, signature }), login({ jwt, nonce: ch.nonce, signature })]);
     expect(rs.map((r) => r.statusCode).sort()).toEqual([200, 401]);
-    expect((app._db.prepare('SELECT COUNT(*) AS n FROM session').get() as { n: number }).n).toBe(1);
+    expect(sessionCount()).toBe(1);
   });
 
   it('rejects malformed bodies with 400 VALIDATION and unknown nonces with CHALLENGE_INVALID', async () => {
@@ -130,7 +132,7 @@ describe('POST /auth/login', () => {
   it('refuses a second google subject with the same verified email (IDENTITY_CONFLICT), rolling the nonce back', async () => {
     const victim = await loginAs(app, { email: 'a@x.test', sub: 's-victim' });
     const count = (t: string) => (app._db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
-    const [ids, creds, sessions] = [count('login_identity'), count('credential'), count('session')];
+    const [ids, creds, sessions] = [count('login_identity'), count('credential'), sessionCount()];
     const signer = makeTestSigner();
     const jwt = app._auth.issueJwt({ sub: 's-attacker', email: 'a@x.test', address: signer.address });
     const ch = await challenge();
@@ -140,7 +142,7 @@ describe('POST /auth/login', () => {
     expect(res.headers['set-cookie']).toBeUndefined();
     expect(count('login_identity')).toBe(ids);
     expect(count('credential')).toBe(creds);
-    expect(count('session')).toBe(sessions);
+    expect(sessionCount()).toBe(sessions);
     expect(accountCount()).toBe(1);
     expect((app._db.prepare('SELECT consumed_at FROM auth_challenge WHERE nonce = ?').get(ch.nonce) as { consumed_at: number | null }).consumed_at).toBeNull();
     void victim;
