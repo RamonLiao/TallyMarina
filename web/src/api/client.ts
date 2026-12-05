@@ -57,3 +57,63 @@ export async function fetchJsonWithStatus<T>(path: string, init?: RequestInit): 
   }
   return { status: res.status, body: body as T };
 }
+
+export type ActionSigner = (statement: string) => Promise<{ signature: string; address: string }>;
+
+let actionSigner: ActionSigner | null = null;
+
+/** Registered by ActionSignerBridge while a wallet account is connected; null otherwise. */
+export function setActionSigner(fn: ActionSigner | null): void {
+  actionSigner = fn;
+}
+
+/**
+ * Two-phase signed approval: prepare (server answers with a statement, executes nothing) -> sign the
+ * statement -> resend the SAME request with the signature headers. The body string is taken once from
+ * `init.body` and reused verbatim for both requests. No retry and no silent re-sign: any failure is thrown.
+ */
+export async function signedFetchJson<T>(path: string, init: RequestInit): Promise<T> {
+  if (init.body !== undefined && init.body !== null && typeof init.body !== 'string') {
+    throw new ApiClientError('BODY_NOT_STRING', 'Signed requests need a pre-serialised string body', 0);
+  }
+  const prepared = await fetchJson<{ nonce?: unknown; statement?: unknown }>(path, {
+    ...init,
+    headers: { ...(init.headers ?? {}), 'x-action-prepare': '1' },
+  });
+  if (typeof prepared?.nonce !== 'string' || typeof prepared?.statement !== 'string') {
+    throw new ApiClientError('PREPARE_INVALID', 'The server returned an invalid approval challenge', 0);
+  }
+  const signer = actionSigner;
+  if (!signer) throw new ApiClientError('NO_SIGNER', 'Sign in again with Google to approve this action.', 0);
+  let signed: { signature: string; address: string };
+  try {
+    signed = await signer(prepared.statement);
+  } catch {
+    throw new ApiClientError('SIGNING_CANCELLED', 'Signing was cancelled.', 0);
+  }
+  return fetchJson<T>(path, {
+    ...init,
+    headers: {
+      ...(init.headers ?? {}),
+      'x-action-nonce': prepared.nonce,
+      'x-action-signature': signed.signature,
+      'x-action-address': signed.address,
+    },
+  });
+}
+
+const APPROVAL_MESSAGES: Record<string, string> = {
+  NO_SIGNER: 'Sign in again with Google to approve this action.',
+  CREDENTIAL_NOT_BOUND: 'This wallet is not linked to your account as a signing credential.',
+  ACTION_CHALLENGE_MISMATCH: 'This approval request changed or expired. Try again.',
+  ACTION_NONCE_USED: 'This approval was already submitted.',
+  INVALID_SIGNATURE: 'The signature could not be verified. Sign in again with Google and retry.',
+  SIGNATURE_VERIFY_UNAVAILABLE: 'Signature verification is temporarily unavailable. Try again shortly.',
+  SIGNING_CANCELLED: 'Signing was cancelled.',
+};
+
+/** The one place approval failures are turned into UI copy. */
+export function describeApprovalError(e: unknown): string {
+  if (e instanceof ApiClientError && Object.hasOwn(APPROVAL_MESSAGES, e.code)) return APPROVAL_MESSAGES[e.code]!;
+  return e instanceof Error ? e.message : String(e);
+}

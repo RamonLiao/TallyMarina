@@ -21,13 +21,13 @@ describe('usePersonalWalletOwnership', () => {
     signPersonalMessage.mockResolvedValue({ bytes: 'b64', signature: 'sigb64' });
     (postOnboardingVerify as ReturnType<typeof vi.fn>).mockResolvedValue({ verdict: 'VERIFIED', attestation: {} });
 
-    const { result } = renderHook(() => usePersonalWalletOwnership());
+    const { result } = renderHook(() => usePersonalWalletOwnership('e1'));
     let ok: boolean | undefined;
     await act(async () => { ok = await result.current.verify('0xabc'); });
     expect(ok).toBe(true);
     await waitFor(() => expect(result.current.status).toBe('verified'));
     expect(signPersonalMessage).toHaveBeenCalledWith({ message: new TextEncoder().encode('MSG') });
-    expect(postOnboardingVerify).toHaveBeenCalledWith({ wallet: '0xabc', nonce: 'n', signature: 'sigb64', connectedAccount: '0xabc' });
+    expect(postOnboardingVerify).toHaveBeenCalledWith('e1', { wallet: '0xabc', nonce: 'n', signature: 'sigb64', connectedAccount: '0xabc' });
   });
 
   it('maps a verify failure to error status + errorCode', async () => {
@@ -35,7 +35,7 @@ describe('usePersonalWalletOwnership', () => {
     signPersonalMessage.mockResolvedValue({ bytes: 'b64', signature: 'sigb64' });
     (postOnboardingVerify as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('ADDRESS_MISMATCH: nope'));
 
-    const { result } = renderHook(() => usePersonalWalletOwnership());
+    const { result } = renderHook(() => usePersonalWalletOwnership('e1'));
     let ok: boolean | undefined;
     await act(async () => { ok = await result.current.verify('0xabc'); });
     expect(ok).toBe(false);

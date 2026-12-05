@@ -25,14 +25,14 @@ describe('ReconDetail cannot dismiss an unregistered asset', () => {
   it('suppresses every disposition control when the scale is unknown', () => {
     // WHY (D12): ReconDetail rendered Resolve/Defer/Dismiss on b.material alone. A cosmetic dismiss
     // would clear a control gap the backend still blocks on — a UI-only guard failing open.
-    render(<ReconDetail row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
+    render(<ReconDetail entityId="e1" row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
     expect(screen.queryByRole('button', { name: /dismiss/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /resolve/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /defer/i })).toBeNull();
   });
 
   it('offers a route to register the asset instead', () => {
-    render(<ReconDetail row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
+    render(<ReconDetail entityId="e1" row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
     expect(screen.getByText(/register asset/i)).toBeInTheDocument();
   });
 });

@@ -23,7 +23,12 @@ vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectButton: () => <button>Conne
 vi.mock('../auth/AuthContext', () => ({
   useAuth: () => ({ status: 'authenticated', account: { id: 'acc-1', email: 'a@b.co' }, login: vi.fn(), logout: vi.fn() }),
 }));
-vi.mock('@mysten/dapp-kit-react', () => ({ DAppKitProvider: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+vi.mock('@mysten/dapp-kit-react', () => ({
+  DAppKitProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  // App mounts ActionSignerBridge, which reads these; no connected account here.
+  useDAppKit: () => ({}),
+  useCurrentAccount: () => null,
+}));
 
 const entity = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
 

@@ -1,4 +1,4 @@
-import { fetchJson, fetchJsonWithStatus, ApiClientError, setUnauthenticatedHandler } from './client';
+import { fetchJson, fetchJsonWithStatus, ApiClientError, setUnauthenticatedHandler, signedFetchJson, setActionSigner, describeApprovalError } from './client';
 
 beforeEach(() => { vi.restoreAllMocks(); });
 
@@ -74,5 +74,115 @@ describe('fetchJsonWithStatus', () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"a":1}', { status: 201 }));
     await expect(fetchJsonWithStatus('/x')).resolves.toEqual({ status: 201, body: { a: 1 } });
     expect(spy.mock.calls[0]![1]).toMatchObject({ credentials: 'include' });
+  });
+});
+
+describe('signedFetchJson', () => {
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const envelope = (code: string, status: number) => json({ error: { code, message: `m-${code}` } }, status);
+  const prepared = { nonce: 'n1', statement: 'approve: lock 2026-Q2', expiresAt: 123 };
+
+  afterEach(() => { setActionSigner(null); setUnauthenticatedHandler(null); });
+
+  it('prepares, signs the returned statement, then resends the identical body with the three headers', async () => {
+    // WHY: the server hashes the exact request body into the statement; any byte that differs
+    // between the prepare and final request is rejected as ACTION_CHALLENGE_MISMATCH.
+    const signer = vi.fn(async (_s: string) => ({ signature: 'sig1', address: '0xabc' }));
+    setActionSigner(signer);
+    const spy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json(prepared))
+      .mockResolvedValueOnce(json({ ok: 1 }));
+    const body = '{"b":1,"a":2}';
+    await expect(signedFetchJson('/x', { method: 'POST', body })).resolves.toEqual({ ok: 1 });
+
+    expect(signer).toHaveBeenCalledWith('approve: lock 2026-Q2');
+    type Req = RequestInit & { headers: Record<string, string> };
+    const prep = spy.mock.calls[0]![1] as Req;
+    const final = spy.mock.calls[1]![1] as Req;
+    expect(prep.headers['x-action-prepare']).toBe('1');
+    expect(prep.headers['x-action-nonce']).toBeUndefined();
+    expect(prep.headers['x-action-signature']).toBeUndefined();
+    expect(final.headers['x-action-prepare']).toBeUndefined();
+    expect(final.headers['x-action-nonce']).toBe('n1');
+    expect(final.headers['x-action-signature']).toBe('sig1');
+    expect(final.headers['x-action-address']).toBe('0xabc');
+    expect(final.method).toBe(prep.method);
+    expect(spy.mock.calls[1]![0]).toBe(spy.mock.calls[0]![0]);
+    expect(final.body === prep.body).toBe(true);
+    expect(final.body).toBe(body);
+    expect(final).toMatchObject({ credentials: 'include' });
+  });
+
+  it('throws NO_SIGNER and sends no final request when no signer is registered', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json(prepared));
+    await expect(signedFetchJson('/x', { method: 'POST', body: '{}' })).rejects.toMatchObject({ code: 'NO_SIGNER' });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((spy.mock.calls[0]![1] as { headers: Record<string, string> }).headers['x-action-prepare']).toBe('1');
+  });
+
+  it('propagates the server error of the second request (e.g. CREDENTIAL_NOT_BOUND)', async () => {
+    setActionSigner(async () => ({ signature: 's', address: '0xabc' }));
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json(prepared))
+      .mockResolvedValueOnce(envelope('CREDENTIAL_NOT_BOUND', 403));
+    await expect(signedFetchJson('/x', { method: 'POST', body: '{}' }))
+      .rejects.toMatchObject({ code: 'CREDENTIAL_NOT_BOUND', status: 403 });
+  });
+
+  it('does not retry or re-sign automatically on failure', async () => {
+    const signer = vi.fn(async (_s: string) => ({ signature: 's', address: '0xabc' }));
+    setActionSigner(signer);
+    const spy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json(prepared))
+      .mockResolvedValue(envelope('ACTION_CHALLENGE_MISMATCH', 400));
+    await expect(signedFetchJson('/x', { method: 'POST', body: '{}' })).rejects.toMatchObject({ code: 'ACTION_CHALLENGE_MISMATCH' });
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(signer).toHaveBeenCalledTimes(1);
+  });
+
+  it('a cancelled signature throws SIGNING_CANCELLED and never sends the final request', async () => {
+    setActionSigner(async () => { throw new Error('User rejected the request'); });
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json(prepared));
+    await expect(signedFetchJson('/x', { method: 'POST', body: '{}' })).rejects.toMatchObject({ code: 'SIGNING_CANCELLED' });
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['ACTION_SIGNATURE_REQUIRED', 401], ['INVALID_SIGNATURE', 401], ['ACTION_CHALLENGE_MISMATCH', 400],
+    ['ACTION_NONCE_USED', 409], ['CREDENTIAL_NOT_BOUND', 403], ['SIGNATURE_VERIFY_UNAVAILABLE', 503],
+  ])('%s does not trigger the session-lost handler', async (code, status) => {
+    // WHY: only UNAUTHENTICATED means the session is gone; a bad approval must not log the user out.
+    const handler = vi.fn();
+    setUnauthenticatedHandler(handler);
+    setActionSigner(async () => ({ signature: 's', address: '0xabc' }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json(prepared)).mockResolvedValueOnce(envelope(code, status));
+    await expect(signedFetchJson('/x', { method: 'POST', body: '{}' })).rejects.toMatchObject({ code });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed prepare response without signing', async () => {
+    const signer = vi.fn(async (_s: string) => ({ signature: 's', address: '0xabc' }));
+    setActionSigner(signer);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(json({ nope: 1 }));
+    await expect(signedFetchJson('/x', { method: 'POST', body: '{}' })).rejects.toMatchObject({ code: 'PREPARE_INVALID' });
+    expect(signer).not.toHaveBeenCalled();
+  });
+});
+
+describe('describeApprovalError', () => {
+  const e = (code: string, message = 'orig') => new ApiClientError(code, message, 400);
+  it.each([
+    ['NO_SIGNER', 'Sign in again with Google to approve this action.'],
+    ['CREDENTIAL_NOT_BOUND', 'This wallet is not linked to your account as a signing credential.'],
+    ['ACTION_CHALLENGE_MISMATCH', 'This approval request changed or expired. Try again.'],
+    ['ACTION_NONCE_USED', 'This approval was already submitted.'],
+    ['INVALID_SIGNATURE', 'The signature could not be verified. Sign in again with Google and retry.'],
+    ['SIGNATURE_VERIFY_UNAVAILABLE', 'Signature verification is temporarily unavailable. Try again shortly.'],
+    ['SIGNING_CANCELLED', 'Signing was cancelled.'],
+  ])('maps %s', (code, text) => { expect(describeApprovalError(e(code))).toBe(text); });
+  it('falls back to the error message for anything else', () => {
+    expect(describeApprovalError(e('PERIOD_LOCKED', 'period is locked'))).toBe('period is locked');
+    expect(describeApprovalError(new Error('boom'))).toBe('boom');
   });
 });

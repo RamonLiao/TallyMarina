@@ -1,4 +1,4 @@
-import { fetchJson } from './client';
+import { fetchJson, signedFetchJson } from './client';
 import type {
   EntityDTO, EventDTO, JournalDTO, AnchorDTO, CopilotAdvice,
   SnapshotDTO, PrepareDTO, InclusionProof, PolicyActiveDTO,
@@ -48,7 +48,7 @@ export async function decide(
   eventId: string,
   body: { finalEventType: string; finalPurpose: string },
 ): Promise<EventDTO> {
-  return (await fetchJson<{ event: EventDTO }>(`/reviews/${enc(eventId)}/decide`, {
+  return (await signedFetchJson<{ event: EventDTO }>(`/reviews/${enc(eventId)}/decide`, {
     method: 'POST', body: JSON.stringify(body),
   })).event;
 }
@@ -105,22 +105,22 @@ export async function getAnchors(
 }
 
 // 14. GET /policy/active
-export async function getPolicyActive(entityId?: string): Promise<PolicyActiveDTO> {
-  return fetchJson<PolicyActiveDTO>(`/policy/active${entityId ? `?entity=${enc(entityId)}` : ''}`);
+export async function getPolicyActive(entityId: string): Promise<PolicyActiveDTO> {
+  return fetchJson<PolicyActiveDTO>(`/policy/active?entity=${enc(entityId)}`);
 }
 
 // 14a. PATCH /policy/policy-set
 export async function patchPolicySet(body: {
-  entity: string; actor: string; reason: string; changes: Partial<PolicyDocDTO>;
+  entity: string; reason: string; changes: Partial<PolicyDocDTO>;
 }): Promise<{ policyVersion: number; policyDoc: PolicyDocDTO }> {
-  return fetchJson('/policy/policy-set', { method: 'PATCH', body: JSON.stringify(body) });
+  return signedFetchJson('/policy/policy-set', { method: 'PATCH', body: JSON.stringify(body) });
 }
 
 // 14b. PUT /policy/coa-mapping
 export async function putCoaMapping(body: {
-  entity: string; actor: string; reason: string; rules: CoaRuleDTO[];
+  entity: string; reason: string; rules: CoaRuleDTO[];
 }): Promise<{ coaVersion: number; ruleVersion: string; policyVersion: number; rules: CoaRuleDTO[] }> {
-  return fetchJson('/policy/coa-mapping', { method: 'PUT', body: JSON.stringify(body) });
+  return signedFetchJson('/policy/coa-mapping', { method: 'PUT', body: JSON.stringify(body) });
 }
 
 // 14c. GET /policy/history
@@ -133,14 +133,17 @@ export function getOnboarding(entityId: string): Promise<OnboardingDTO> {
   return fetchJson<OnboardingDTO>(`/onboarding/${enc(entityId)}`);
 }
 
-// 16. POST /onboarding/challenge
-export function postOnboardingChallenge(wallet: string): Promise<ChallengeDTO> {
-  return fetchJson<ChallengeDTO>('/onboarding/challenge', { method: 'POST', body: JSON.stringify({ wallet }) });
+// 16. POST /entities/:id/onboarding/challenge
+export function postOnboardingChallenge(entityId: string, wallet: string): Promise<ChallengeDTO> {
+  return fetchJson<ChallengeDTO>(`/entities/${enc(entityId)}/onboarding/challenge`, { method: 'POST', body: JSON.stringify({ wallet }) });
 }
 
-// 17. POST /onboarding/verify
-export function postOnboardingVerify(body: { wallet: string; nonce: string; signature: string; connectedAccount: string }): Promise<VerifyResultDTO> {
-  return fetchJson<VerifyResultDTO>('/onboarding/verify', { method: 'POST', body: JSON.stringify(body) });
+// 17. POST /entities/:id/onboarding/verify
+export function postOnboardingVerify(
+  entityId: string,
+  body: { wallet: string; nonce: string; signature: string; connectedAccount: string },
+): Promise<VerifyResultDTO> {
+  return fetchJson<VerifyResultDTO>(`/entities/${enc(entityId)}/onboarding/verify`, { method: 'POST', body: JSON.stringify(body) });
 }
 
 // ---- Period-end revaluation (Task 6/11) ----
@@ -225,4 +228,56 @@ export function getCloseCockpit(entityId: string, periodId: string): Promise<Clo
   return fetchJson<CloseCockpitResponse>(
     `/entities/${enc(entityId)}/close-cockpit?periodId=${enc(periodId)}`,
   );
+}
+
+// ---- Signed approvals (two-phase, see signedFetchJson) ----
+
+// POST /entities/:id/period/lock
+export function lockPeriod(entityId: string, periodId: string): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/lock`, {
+    method: 'POST', body: JSON.stringify({ periodId }),
+  });
+}
+
+// POST /entities/:id/period/reopen
+export function reopenPeriod(
+  entityId: string,
+  body: { periodId: string; restatementReason: string; reasonCode: string; affectedAmountEstimate?: string },
+): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/reopen`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /exceptions/:exceptionId/disposition
+export function disposeException(
+  exceptionId: string,
+  body: { state: string; reasonCode: string; reasonNote?: string; periodId?: string },
+): Promise<unknown> {
+  return signedFetchJson(`/exceptions/${enc(exceptionId)}/disposition`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /entities/:id/recon-breaks/:breakId/disposition
+export function disposeReconBreak(
+  entityId: string,
+  breakId: string,
+  body: { state: string; reasonCode: string; reasonNote: string | null },
+): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/recon-breaks/${enc(breakId)}/disposition`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /triage/proposals/:id/accept
+export function acceptProposal(proposalId: number): Promise<unknown> {
+  return signedFetchJson(`/triage/proposals/${proposalId}/accept`, { method: 'POST', body: JSON.stringify({}) });
+}
+
+// POST /triage/proposals/:id/reject
+export function rejectProposal(proposalId: number, note?: string): Promise<unknown> {
+  return signedFetchJson(`/triage/proposals/${proposalId}/reject`, {
+    method: 'POST', body: JSON.stringify({ note }),
+  });
 }

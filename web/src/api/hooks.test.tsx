@@ -16,6 +16,8 @@ import {
   qk,
 } from './hooks';
 import * as endpoints from './endpoints';
+import { stubSignedServer, cleanupSignedServer } from '../test/signedFetchHarness';
+import { setActionSigner } from './client';
 
 // Stable entity fixture
 const ENTITY_ID = 'acme:pilot-001';
@@ -168,7 +170,7 @@ it('useRunRules invalidates journal AND events — new JEs must appear immediate
 });
 
 it('useDisposition invalidates exceptions AND triage-proposals — a manual disposition must clear a stale agent proposal badge', async () => {
-  const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+  const spy = vi.spyOn(endpoints, 'disposeException').mockResolvedValue({});
   const { qc, wrapper } = makeWrapper();
   const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
 
@@ -178,8 +180,7 @@ it('useDisposition invalidates exceptions AND triage-proposals — a manual disp
   });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-  const keys = spy.mock.calls; // sanity: it actually hit the disposition endpoint
-  expect(String(keys[0]![0])).toContain('/disposition');
+  expect(spy).toHaveBeenCalledWith('RULES_FAILED:2', expect.objectContaining({ state: 'resolved' })); // sanity: it hit the signed disposition endpoint
 
   const invalidatedKeys = invalidateSpy.mock.calls.map((c) => (c[0] as { queryKey: readonly unknown[] }).queryKey);
   expect(invalidatedKeys).toContainEqual(['exceptions', ENTITY_ID]);
@@ -203,4 +204,29 @@ it('useConfirmAnchor invalidates anchors — on-chain digest must be visible rig
   expect(spy).toHaveBeenCalledWith(expect.objectContaining({
     queryKey: ['anchors', ENTITY_ID],
   }));
+});
+
+it('useDecide: a cancelled signature errors without applying anything — no final request, nothing invalidated, retryable', async () => {
+  // WHY: the approval must not look applied (or refresh as if it were) when the wallet prompt was dismissed.
+  vi.restoreAllMocks(); // earlier tests in this file leave endpoints.decide spied
+  const { fetchMock } = stubSignedServer();
+  setActionSigner(async () => { throw new Error('User rejected'); });
+  const { qc, wrapper } = makeWrapper();
+  const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+  const { result } = renderHook(() => useDecide(ENTITY_ID), { wrapper });
+  await act(async () => { result.current.mutate({ eventId: 'ev-1', finalEventType: 'T', finalPurpose: 'P' }); });
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.error).toMatchObject({ code: 'SIGNING_CANCELLED' });
+  expect(result.current.isPending).toBe(false);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(invalidateSpy).not.toHaveBeenCalled();
+  // retry with a working signer succeeds as a fresh prepare
+  setActionSigner(async () => ({ signature: 's', address: '0xabc' }));
+  fetchMock.mockImplementation(async (_u: string, init: RequestInit) => {
+    const h = (init.headers ?? {}) as Record<string, string>;
+    return new Response(JSON.stringify(h['x-action-prepare'] ? { nonce: 'n2', statement: 'S2', expiresAt: 1 } : { event: {} }), { status: 200 });
+  });
+  await act(async () => { result.current.mutate({ eventId: 'ev-1', finalEventType: 'T', finalPurpose: 'P' }); });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  cleanupSignedServer();
 });

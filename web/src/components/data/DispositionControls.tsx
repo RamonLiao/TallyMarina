@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useDisposition } from '../../api/hooks';
+import { describeApprovalError } from '../../api/client';
 import type { ExceptionDTO, DispositionState, ReasonCode } from '../../api/types';
 
 const REASON_CODES: ReasonCode[] = [
@@ -228,6 +229,7 @@ export function DispositionControls({
           </button>
         </div>
       )}
+      {dispose.isError && <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(dispose.error)}</p>}
     </div>
   );
 }

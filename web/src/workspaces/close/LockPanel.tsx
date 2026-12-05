@@ -1,7 +1,8 @@
 // web/src/workspaces/close/LockPanel.tsx
 import { useState } from 'react';
 import type { CloseCockpitResponse } from '../../api/types';
-import { API_BASE } from '../../api/client';
+import { describeApprovalError } from '../../api/client';
+import { lockPeriod } from '../../api/endpoints';
 import { isBlocking } from './lightMeta';
 import './close.css';
 
@@ -15,15 +16,10 @@ export function LockPanel({ data, entityId, periodId, onChanged }: { data: Close
   const lock = async () => {
     setBusy(true); setErr(undefined);
     try {
-      const res = await fetch(`${API_BASE}/entities/${encodeURIComponent(entityId)}/period/lock`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ periodId }),
-      });
-      if (!res.ok) throw new Error(`lock ${res.status}`);
+      await lockPeriod(entityId, periodId);
       onChanged();
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(describeApprovalError(e));
     } finally {
       setBusy(false);
     }

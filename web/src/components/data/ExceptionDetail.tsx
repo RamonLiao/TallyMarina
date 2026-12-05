@@ -6,6 +6,7 @@ import { DecideForm } from './DecideForm';
 import { DispositionControls } from './DispositionControls';
 import { AgentProposalCard } from './AgentProposalCard';
 import { useCopilot, useDecide } from '../../api/hooks';
+import { describeApprovalError } from '../../api/client';
 
 export function ExceptionDetail({
   exception,
@@ -120,6 +121,7 @@ export function ExceptionDetail({
             }
           />
         )}
+        {decide.isError && <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(decide.error)}</p>}
         <DispositionControls exception={exception} entityId={entityId} demoted={!!liveProposal} />
       </div>
     </div>

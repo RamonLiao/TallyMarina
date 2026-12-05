@@ -22,6 +22,7 @@ import { ExportWorkspace } from './workspaces/export/ExportWorkspace';
 import { PolicyWorkspace } from './workspaces/policy/PolicyWorkspace';
 import { OnboardingWorkspace } from './workspaces/onboarding/OnboardingWorkspace';
 import { ReportsWorkspace } from './workspaces/reports/ReportsWorkspace';
+import { ActionSignerBridge } from './auth/ActionSignerBridge';
 
 function CloseWorkspace() {
   const { step, entity, periodId } = useEntityCtx();
@@ -112,6 +113,7 @@ function Shell() {
 export default function App() {
   return (
     <EntityProvider>
+      <ActionSignerBridge />
       {/* NOTE: workspace state is intentionally NON-URL (Context, not routes).
           Browser back from /app returns to the "/" landing and unmounts these
           providers — that's by design, not a bug. */}

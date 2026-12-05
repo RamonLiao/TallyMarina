@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { PolicyDocDTO } from '../../api/types';
+import { describeApprovalError } from '../../api/client';
 import './policy.css';
 
 const ACCOUNTING_STANDARD: PolicyDocDTO['accountingStandard'][] = ['IFRS', 'US_GAAP'];
@@ -11,7 +12,7 @@ const REVALUATION: PolicyDocDTO['revaluationPolicy'][] = ['cost', 'revaluation']
 
 interface Props {
   doc: PolicyDocDTO;
-  onApply: (changes: Partial<PolicyDocDTO>, reason: string, actor: string) => Promise<void>;
+  onApply: (changes: Partial<PolicyDocDTO>, reason: string) => Promise<void>;
 }
 
 function VersionRow({ label, value }: { label: string; value: string }) {
@@ -31,7 +32,6 @@ export function PolicyEditForm({ doc, onApply }: Props) {
   const [feeExpensePolicy, setFeeExpensePolicy] = useState(doc.feeExpensePolicy);
   const [revaluationPolicy, setRevaluationPolicy] = useState(doc.revaluationPolicy);
   const [reason, setReason] = useState('');
-  const [actor, setActor] = useState('controller');
   const [error, setError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
 
@@ -57,10 +57,9 @@ export function PolicyEditForm({ doc, onApply }: Props) {
       await onApply(
         { accountingStandard, costBasisMethod, stablecoinTreatment, stakingIncomePolicy, feeExpensePolicy, revaluationPolicy },
         reason,
-        actor,
       );
     } catch (e) {
-      setError((e as Error).message);
+      setError(describeApprovalError(e));
     } finally {
       setSubmitting(false);
     }
@@ -155,13 +154,6 @@ export function PolicyEditForm({ doc, onApply }: Props) {
           aria-label="policy change reason"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
-        />
-        <input
-          className="policy-coa-input"
-          placeholder="Actor"
-          aria-label="policy change actor"
-          value={actor}
-          onChange={(e) => setActor(e.target.value)}
         />
         <button
           className="export-retry-btn"

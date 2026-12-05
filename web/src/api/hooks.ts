@@ -166,9 +166,9 @@ export function useDisposition(entityId: string | undefined) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (v: { exceptionId: string; state: DispositionState; reasonCode: ReasonCode; reasonNote?: string; periodId?: string }) =>
-      fetchJson(`/exceptions/${encodeURIComponent(v.exceptionId)}/disposition`, {
-        method: 'POST',
-        body: JSON.stringify({ state: v.state, reasonCode: v.reasonCode, reasonNote: v.reasonNote, ...(v.periodId !== undefined ? { periodId: v.periodId } : {}) }),
+      api.disposeException(v.exceptionId, {
+        state: v.state, reasonCode: v.reasonCode, reasonNote: v.reasonNote,
+        ...(v.periodId !== undefined ? { periodId: v.periodId } : {}),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['exceptions', entityId ?? ''] });
@@ -198,7 +198,7 @@ export function useAcceptProposal(entityId: string | undefined) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (proposalId: number) =>
-      fetchJson(`/triage/proposals/${proposalId}/accept`, { method: 'POST', body: JSON.stringify({}) }),
+      api.acceptProposal(proposalId),
     onSuccess: () => invalidateTriage(qc, entityId),
     onError: () => invalidateTriage(qc, entityId), // 409 stale → refresh so the card disappears
   });
@@ -208,7 +208,7 @@ export function useRejectProposal(entityId: string | undefined) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (v: { proposalId: number; note?: string }) =>
-      fetchJson(`/triage/proposals/${v.proposalId}/reject`, { method: 'POST', body: JSON.stringify({ note: v.note }) }),
+      api.rejectProposal(v.proposalId, v.note),
     onSuccess: () => invalidateTriage(qc, entityId),
     onError: () => invalidateTriage(qc, entityId), // 409 stale → refresh so the card disappears
   });

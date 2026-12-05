@@ -4,15 +4,18 @@ import type { ReconRowDTO } from '../../api/types';
 import { fmtMinor } from './ReconTable';
 import { computeBreak, RECON_REASON_CODES, encodeReconBreakId, type ReconReasonCode } from '../../lib/reconBreak';
 import { useChainBalance } from '../../data/useChainBalance';
-import { API_BASE } from '../../api/client';
+import { describeApprovalError } from '../../api/client';
+import { disposeReconBreak } from '../../api/endpoints';
 
 export function ReconDetail({
+  entityId,
   row,
   realWallet,
   anchored,
   onDisposed,
   clientMovements = {},
 }: {
+  entityId: string;
   row: ReconRowDTO;
   realWallet: string | null;
   anchored: boolean;
@@ -36,14 +39,11 @@ export function ReconDetail({
   async function dispose(state: 'resolved' | 'dismissed' | 'deferred') {
     setBusy(true); setErr(undefined);
     try {
-      const breakId = encodeURIComponent(encodeReconBreakId(row.wallet, row.coinType));
-      const res = await fetch(`${API_BASE}/recon-breaks/${breakId}/disposition`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ state, reasonCode, reasonNote: reasonNote || null }),
+      await disposeReconBreak(entityId, encodeReconBreakId(row.wallet, row.coinType), {
+        state, reasonCode, reasonNote: reasonNote || null,
       });
-      if (!res.ok) throw new Error((await res.json())?.error?.message ?? `disposition ${res.status}`);
       onDisposed();
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) { setErr(describeApprovalError(e)); }
     finally { setBusy(false); }
   }
 

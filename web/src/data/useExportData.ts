@@ -36,7 +36,7 @@ export function useExportData(entityId: string) {
         getJournal(capturedEntityId),
         listEvents(capturedEntityId),
         getAnchors(capturedEntityId),
-        getPolicyActive().catch(() => null),
+        getPolicyActive(capturedEntityId).catch(() => null),
       ]);
       if (gen === genRef.current) {
         setState({

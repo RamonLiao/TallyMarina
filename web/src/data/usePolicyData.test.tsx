@@ -45,11 +45,11 @@ it('applyPolicyChanges calls patchPolicySet and refetches on success', async () 
   expect(endpoints.getPolicyActive).toHaveBeenCalledTimes(1);
 
   await act(async () => {
-    await result.current.applyPolicyChanges({ functionalCurrency: 'USD' } as never, 'reason', 'actor1');
+    await result.current.applyPolicyChanges({ functionalCurrency: 'USD' } as never, 'reason');
   });
 
   expect(endpoints.patchPolicySet).toHaveBeenCalledWith({
-    entity: 'e1', actor: 'actor1', reason: 'reason', changes: { functionalCurrency: 'USD' },
+    entity: 'e1', reason: 'reason', changes: { functionalCurrency: 'USD' },
   });
   // refetch triggered: getPolicyActive called again after mutation
   expect(endpoints.getPolicyActive).toHaveBeenCalledTimes(2);
@@ -63,7 +63,7 @@ it('applyPolicyChanges throws on API error and does not swallow it', async () =>
 
   await expect(
     act(async () => {
-      await result.current.applyPolicyChanges({} as never, 'reason', 'actor1');
+      await result.current.applyPolicyChanges({} as never, 'reason');
     })
   ).rejects.toThrow('CURRENCY_LOCKED');
 });
@@ -78,11 +78,11 @@ it('applyCoaMapping calls putCoaMapping and refetches on success', async () => {
   expect(endpoints.getPolicyActive).toHaveBeenCalledTimes(1);
 
   await act(async () => {
-    await result.current.applyCoaMapping([{ eventType: 'X', leg: 'debit', account: 'A' }] as never, 'reason', 'actor1');
+    await result.current.applyCoaMapping([{ eventType: 'X', leg: 'debit', account: 'A' }] as never, 'reason');
   });
 
   expect(endpoints.putCoaMapping).toHaveBeenCalledWith({
-    entity: 'e1', actor: 'actor1', reason: 'reason', rules: [{ eventType: 'X', leg: 'debit', account: 'A' }],
+    entity: 'e1', reason: 'reason', rules: [{ eventType: 'X', leg: 'debit', account: 'A' }],
   });
   expect(endpoints.getPolicyActive).toHaveBeenCalledTimes(2);
 });
@@ -95,7 +95,7 @@ it('applyCoaMapping throws on API error and does not swallow it', async () => {
 
   await expect(
     act(async () => {
-      await result.current.applyCoaMapping([] as never, 'reason', 'actor1');
+      await result.current.applyCoaMapping([] as never, 'reason');
     })
   ).rejects.toThrow('DUPLICATE_RULE');
 });

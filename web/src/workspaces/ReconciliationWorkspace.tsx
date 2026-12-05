@@ -63,7 +63,7 @@ export function ReconciliationWorkspace({ entityId }: { entityId: string }) {
       {selected && (
         <>
           <button className="exceptions-back-btn" onClick={() => setSelectedKey(null)}>‹ Accounts · {data.rows.length}</button>
-          <ReconDetail row={selected} realWallet={data.realWallet} anchored={anchored} onDisposed={refetch} clientMovements={clientMovements} />
+          <ReconDetail entityId={entityId} row={selected} realWallet={data.realWallet} anchored={anchored} onDisposed={refetch} clientMovements={clientMovements} />
         </>
       )}
     </div>

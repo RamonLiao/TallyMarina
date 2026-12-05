@@ -3,6 +3,10 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ReopenDialog } from './ReopenDialog';
+import { stubSignedServer, cleanupSignedServer } from '../../test/signedFetchHarness';
+import { setActionSigner } from '../../api/client';
+
+afterEach(() => { cleanupSignedServer(); });
 
 describe('ReopenDialog', () => {
   it('shows mock-until-auth ribbon at top and gates step 2 on reason', () => {
@@ -31,8 +35,7 @@ describe('ReopenDialog', () => {
     // WHY: /period/reopen still falls back to the server's DEFAULT_PERIOD when periodId is
     // absent. Omitting it means an operator reopening 2026-Q3 silently reopens 2026-Q2 —
     // an anchored period unlocked without anyone asking for it.
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({ ok: true }) as Response);
-    vi.stubGlobal('fetch', fetchMock);
+    const { finalCalls } = stubSignedServer();
     const onChanged = vi.fn();
     render(<ReopenDialog entityId="e1" periodId="2026-Q3" onChanged={onChanged} onClose={vi.fn()} />);
 
@@ -41,8 +44,52 @@ describe('ReopenDialog', () => {
     await userEvent.click(screen.getByRole('button', { name: /approve & reopen/i }));
 
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
-    const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string) as { periodId: string };
+    const body = JSON.parse(finalCalls()[0]![1].body as string) as { periodId: string };
     expect(body.periodId).toBe('2026-Q3');
-    vi.unstubAllGlobals();
+    expect(String(finalCalls()[0]![0])).toMatch(/\/entities\/e1\/period\/reopen$/);
+    expect(finalCalls()[0]![1].headers).toMatchObject({ 'x-action-nonce': 'n1', 'x-action-address': '0xabc' });
+  });
+
+  async function approve() {
+    await userEvent.type(screen.getByPlaceholderText(/restatement reason/i), 'misposted lot');
+    await userEvent.click(screen.getByRole('button', { name: /request reopen/i }));
+    await userEvent.click(screen.getByRole('button', { name: /approve & reopen/i }));
+  }
+
+  it('shows the sign-in-again message when no signer is registered', async () => {
+    const { fetchMock } = stubSignedServer();
+    setActionSigner(null);
+    const onChanged = vi.fn(); const onClose = vi.fn();
+    render(<ReopenDialog entityId="e1" periodId="2026-Q3" onChanged={onChanged} onClose={onClose} />);
+    await approve();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sign in again with Google to approve this action.');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled(); expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('a cancelled signature keeps the dialog open and retryable, with no final request', async () => {
+    const { fetchMock } = stubSignedServer();
+    setActionSigner(async () => { throw new Error('User rejected'); });
+    const onChanged = vi.fn(); const onClose = vi.fn();
+    render(<ReopenDialog entityId="e1" periodId="2026-Q3" onChanged={onChanged} onClose={onClose} />);
+    await approve();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Signing was cancelled.');
+    expect(screen.getByRole('button', { name: /approve & reopen/i })).toBeEnabled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled(); expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not call fetch itself: it goes through reopenPeriod', async () => {
+    const endpoints = await import('../../api/endpoints');
+    const spy = vi.spyOn(endpoints, 'reopenPeriod').mockResolvedValue({});
+    const rawFetch = vi.fn();
+    vi.stubGlobal('fetch', rawFetch);
+    const onChanged = vi.fn();
+    render(<ReopenDialog entityId="e1" periodId="2026-Q3" onChanged={onChanged} onClose={vi.fn()} />);
+    await approve();
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(spy).toHaveBeenCalledWith('e1', expect.objectContaining({ periodId: '2026-Q3', restatementReason: 'misposted lot' }));
+    expect(rawFetch).not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 });
