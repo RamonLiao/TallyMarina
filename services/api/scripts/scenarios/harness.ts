@@ -6,6 +6,7 @@ import { openDb, type Db } from '../../src/store/db.js';
 import { seed } from '../../src/store/seed.js';
 import { registerRoutes } from '../../src/http/routes.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from '../../test/helpers/auth.js';
 import { loadConfig, type ApiConfig } from '../../src/config.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { makeGeminiClient } from '../../src/ai/geminiClient.js';
@@ -50,7 +51,7 @@ export async function buildApp(opts: BuildOpts = {}): Promise<{ app: FastifyInst
   registerRoutes(app, {
     db, cfg, classifyClient, copilotClient: stubClassify,
     anchorAdapter: anchorAdapter as never, mutex: makeEntityMutex(),
-    memory: new OffMemory(),
+    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
   });
   await app.ready();
   return { app, db, cfg, grpc };

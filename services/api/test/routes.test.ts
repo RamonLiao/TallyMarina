@@ -6,6 +6,7 @@ import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from './helpers/auth.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -78,7 +79,7 @@ beforeEach(async () => {
     db, cfg, classifyClient, copilotClient: classifyClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(),
+    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
   });
   await app.ready();
 });
@@ -119,7 +120,7 @@ describe('REST contract', () => {
       db, cfg, classifyClient: errClient, copilotClient: errClient,
       anchorAdapter: null as never,
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await app2.ready();
     const r = await app2.inject({ method: 'POST', url: '/events/evt-001/classify', payload: {} });
@@ -355,7 +356,7 @@ describe('REST contract', () => {
       db, cfg, classifyClient: lowClient, copilotClient: lowClient,
       anchorAdapter: null as never,
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await app3.ready();
     await app3.inject({ method: 'POST', url: '/events/evt-001/classify', payload: {} });
@@ -421,7 +422,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter(),
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await anchorApp.ready();
   });
@@ -466,7 +467,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter({ seq: 1n }), // getChainState returns seq=1, expectedSeq=1
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await confirmApp.ready();
     const r = await confirmApp.inject({
@@ -487,7 +488,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter({ seqMismatch: true }),
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await mismatchApp.ready();
     const r = await mismatchApp.inject({
@@ -514,7 +515,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
           throw new Error('SECRET internal message do not expose');
         },
       },
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await throwingApp.ready();
     const r = await throwingApp.inject({

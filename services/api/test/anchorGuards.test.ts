@@ -11,6 +11,7 @@ import { insertAnchor } from '../src/store/anchorStore.js';
 import { computeSupersedesChainSeq, prepareAnchor } from '../src/http/anchorService.js';
 import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from './helpers/auth.js';
 import { deriveEntityRef } from '../src/deps/anchorSvc.js';
 import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
@@ -130,7 +131,7 @@ describe('GET /entities/:id/anchors — superseded flag', () => {
       classifyClient: {} as GeminiClient, copilotClient: {} as GeminiClient,
       anchorAdapter: null as never,
       mutex: passthroughMutex,
-      memory: new OffMemory(),
+      memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
     });
     await app.ready();
   });

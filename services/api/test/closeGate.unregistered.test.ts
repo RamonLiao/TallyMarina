@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { openDb, type Db } from '../src/store/db.js';
 import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from './helpers/auth.js';
 import { unregisteredAssetBlockers } from '../src/reconciliation/collect.js';
 import { applyReconDisposition } from '../src/reconciliation/disposition.js';
 import { loadReconFixture } from '../src/reconciliation/fixture.js';
@@ -85,7 +86,7 @@ async function buildApp(db: Db): Promise<FastifyInstance> {
     classifyClient: {} as never, copilotClient: {} as never,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(),
+    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
   });
   await app.ready();
   return app;

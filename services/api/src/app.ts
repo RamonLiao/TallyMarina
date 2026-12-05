@@ -3,7 +3,7 @@ import cookie from '@fastify/cookie';
 import { registerRoutes, type RouteDeps } from './http/routes.js';
 import { ApiError } from './http/errors.js';
 
-export interface AppDeps extends RouteDeps {
+export interface AppDeps extends Omit<RouteDeps, 'cookieSecure'> {
   webOrigins: string[];
 }
 
@@ -31,6 +31,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
   app.options('/*', async (_req, reply) => reply.code(204).send());
-  registerRoutes(app, routeDeps);
+  const cookieSecure = webOrigins.length > 0 && webOrigins.every((o) => o.startsWith('https://'));
+  registerRoutes(app, { ...routeDeps, cookieSecure });
   return app;
 }

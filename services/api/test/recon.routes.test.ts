@@ -6,6 +6,7 @@ import { insertEvent } from '../src/store/eventStore.js';
 import { insertJournalEntry } from '../src/store/journalStore.js';
 import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from './helpers/auth.js';
 
 function mkApp(db: Db): FastifyInstance {
   const app = Fastify();
@@ -16,7 +17,7 @@ function mkApp(db: Db): FastifyInstance {
     copilotClient: {} as never,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(),
+    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
   });
   return app;
 }

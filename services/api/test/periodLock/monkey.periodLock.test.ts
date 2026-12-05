@@ -10,6 +10,7 @@ import { registerAcmeFixtureAssets } from '../helpers/registerTestAsset.js';
 import { seed } from '../../src/store/seed.js';
 import { registerRoutes } from '../../src/http/routes.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from '../helpers/auth.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
@@ -93,7 +94,7 @@ beforeEach(async () => {
     db, cfg, classifyClient, copilotClient: classifyClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(),
+    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
   });
   await app.ready();
 });

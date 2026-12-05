@@ -14,6 +14,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
 import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from './helpers/auth.js';
 import { applyDisposition, blocksClose } from '../src/exceptions/disposition.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { openMaterialReconBlockers } from '../src/reconciliation/collect.js';
@@ -131,7 +132,7 @@ describe('freeze gate honours deferred', () => {
     db = openDb(':memory:'); seedEntity(db); lockPeriod(db);
     registerAcmeFixtureAssets(db); // registry close-gate precondition (this suite exercises the freeze/readiness gates)
     app = Fastify();
-    registerRoutes(app, { db, cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x' } as never, classifyClient: {} as never, copilotClient: {} as never, anchorAdapter: null as never, mutex: { run: (_k: string, fn: () => Promise<never>) => fn() }, memory: new OffMemory() });
+    registerRoutes(app, { db, cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x' } as never, classifyClient: {} as never, copilotClient: {} as never, anchorAdapter: null as never, mutex: { run: (_k: string, fn: () => Promise<never>) => fn() }, memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false, });
     await app.ready();
   });
 

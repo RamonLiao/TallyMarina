@@ -24,6 +24,7 @@ import { buildTestApp, cfg, stubClassifyClient } from './helpers/app.js';
 import { openDb, type Db } from '../src/store/db.js';
 import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from './helpers/auth.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { listLotMovements, insertLotMovement } from '../src/store/lotMovementStore.js';
@@ -108,7 +109,7 @@ function appOnDb(db: Db): FastifyInstance & { _db: Db } {
     db, cfg, classifyClient: stubClassifyClient, copilotClient: stubClassifyClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-    memory: new OffMemory(),
+    memory: new OffMemory(), auth: makeFakeAuth(), cookieSecure: false,
   });
   return app;
 }

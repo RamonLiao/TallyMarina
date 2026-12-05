@@ -350,3 +350,16 @@ CREATE TABLE IF NOT EXISTS change_log (
   after       TEXT NOT NULL,
   reason      TEXT NOT NULL
 );
+
+-- Identity (1a): accounts, login identities, signing credentials, sessions, auth challenges.
+CREATE TABLE IF NOT EXISTS account (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS login_identity (provider TEXT NOT NULL, subject TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES account(id), created_at TEXT NOT NULL, PRIMARY KEY (provider, subject));
+CREATE TABLE IF NOT EXISTS credential (address TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES account(id),
+  kind TEXT NOT NULL CHECK (kind IN ('zklogin','wallet')), added_at TEXT NOT NULL, revoked_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS credential_active_address ON credential(address) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES account(id),
+  created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_challenge (nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL CHECK (purpose IN ('login','bind','action')),
+  account_id TEXT, entity_id TEXT, action TEXT, target TEXT, body_sha256 TEXT, address TEXT,
+  expires_at INTEGER NOT NULL, consumed_at INTEGER, created_at INTEGER NOT NULL);

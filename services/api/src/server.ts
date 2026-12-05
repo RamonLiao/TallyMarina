@@ -12,6 +12,17 @@ import { makeGrpcAdapter } from './grpcClient.js';
 import type { FixtureBundle } from './deps/ingestion.js';
 import { makeTriageRunner, startTriageScheduler } from './triage/scheduler.js';
 import { createMemoryClient } from './triage/memory/factory.js';
+import { ApiError } from './http/errors.js';
+import type { AuthDeps } from './auth/ports.js';
+
+// Fail-closed placeholder until the real adapters land: every auth call is refused, nobody gets in.
+const notConfigured = (): never => { throw new ApiError(503, 'AUTH_NOT_CONFIGURED', 'authentication is not configured'); };
+const auth: AuthDeps = {
+  idToken: { verify: notConfigured },
+  zkAddress: { resolve: notConfigured },
+  signatures: { isValid: notConfigured, schemeOf: notConfigured },
+  now: () => Date.now(),
+};
 
 const cfg = loadConfig();
 const db = openDb(cfg.dbPath);
@@ -31,7 +42,7 @@ const memory = createMemoryClient(cfg, db);
 const triageRunner = makeTriageRunner({ db, cfg, client: ai, memory });
 startTriageScheduler(triageRunner, cfg.triageIntervalMs, cfg.entityId, DEFAULT_PERIOD);
 
-const app = buildApp({ db, cfg, classifyClient: ai, copilotClient: ai, anchorAdapter: adapter, grpc, mutex, triageRunner, memory, webOrigins: ['http://localhost:5173'] });
+const app = buildApp({ db, cfg, classifyClient: ai, copilotClient: ai, anchorAdapter: adapter, grpc, mutex, triageRunner, memory, auth, webOrigins: ['http://localhost:5173'] });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => { void memory.close().finally(() => process.exit(0)); });

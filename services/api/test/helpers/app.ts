@@ -13,6 +13,7 @@ import type { FixtureBundle } from '../../src/deps/ingestion.js';
 import type { MemoryClient } from '../../src/triage/memory/types.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
 import { insertPricePoint } from '../../src/store/pricePointStore.js';
+import { makeFakeAuth, type FakeAuth } from './auth.js';
 
 const require = createRequire(import.meta.url);
 const fixture = require('../../src/fixtures/acme-pilot-001.events.json') as unknown;
@@ -58,7 +59,7 @@ export async function buildTestApp(
   // Pass a real makeEntityMutex() (from @subledger/anchor-svc) to test actual mutex-held
   // concurrency guarantees (see monkey.h2.test.ts concurrent-freeze-race scenario).
   mutex: { run<T>(key: string, fn: () => Promise<T>): Promise<T> } = { run: (_k: string, fn: () => Promise<never>) => fn() },
-): Promise<FastifyInstance & { _db: Db }> {
+): Promise<FastifyInstance & { _db: Db; _auth: FakeAuth; rawInject: FastifyInstance['inject'] }> {
   const db = openDb(':memory:');
   // Seed entity "e1" with fixture events (same pattern as routes.test.ts).
   if (seedFixture) {
@@ -80,16 +81,19 @@ export async function buildTestApp(
       priceMinor: '100', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
     });
   }
+  const auth = makeFakeAuth();
   const app = buildApp({
-    db, cfg,
+    db, cfg, auth,
     classifyClient: client,
     copilotClient: client,
     anchorAdapter: null as never,
     mutex,
     memory,
     webOrigins: ['http://localhost:5173'],
-  }) as unknown as FastifyInstance & { _db: Db };
+  }) as unknown as FastifyInstance & { _db: Db; _auth: FakeAuth; rawInject: FastifyInstance['inject'] };
   app._db = db;
+  app._auth = auth;
+  app.rawInject = app.inject.bind(app) as FastifyInstance['inject'];
   await app.ready();
   return app;
 }

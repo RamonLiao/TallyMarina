@@ -5,6 +5,8 @@ import type { ApiConfig } from '../config.js';
 import type { GeminiClient } from '../ai/geminiClient.js';
 import type { SuiGrpcChainAdapter } from '@subledger/anchor-svc';
 import { ApiError, toEnvelope } from './errors.js';
+import type { AuthDeps } from '../auth/ports.js';
+import { registerAuthRoutes } from './authRoutes.js';
 import { StateError } from '../store/stateMachine.js';
 import { AnchorError } from '../deps/anchorSvc.js';
 import { listEntities, getEntity } from '../store/entityStore.js';
@@ -86,6 +88,9 @@ export interface RouteDeps {
   mutex: { run<T>(key: string, fn: () => Promise<T>): Promise<T> };
   triageRunner?: TriageRunner;
   memory: MemoryClient;
+  auth: AuthDeps;
+  // Session cookie Secure attribute: true iff every web origin is https (computed in buildApp).
+  cookieSecure: boolean;
 }
 
 function eventDTO(e: EventRow) {
@@ -299,6 +304,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     reply.log.error({ err }, 'unhandled error');
     return reply.code(500).send(toEnvelope('INTERNAL', 'Internal error'));
   });
+
+  registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
 
   // GET /policy/active — persisted policy (spec §5). ?entity falls back to the configured
   // demo entity (mirrors DEFAULT_PERIOD's known laxness — single-entity MVP; the WRITE
