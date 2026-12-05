@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWK, type JWTPayload } from 'jose';
+import { SignJWT, createLocalJWKSet, errors, exportJWK, generateKeyPair, type JWK, type JWTPayload } from 'jose';
 import { makeIdTokenVerifier } from '../src/auth/adapters/idToken.js';
 import { ApiError } from '../src/http/errors.js';
 
@@ -54,5 +54,17 @@ describe('makeIdTokenVerifier', () => {
     const err = await verifier.verify(await make()).then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ statusCode: 401, code: 'INVALID_ID_TOKEN' });
+  });
+
+  // A verifier outage must never read as "invalid token": 5xx so operators see it and users can retry.
+  it.each<[string, () => Error]>([
+    ['JWKS fetch timeout', () => new errors.JWKSTimeout()],
+    ['network failure (TypeError)', () => new TypeError('fetch failed')],
+    ['JWKS endpoint returned junk', () => new errors.JWKSInvalid('bad json')],
+  ])('reports %s as 503 ID_TOKEN_VERIFY_UNAVAILABLE', async (_name, mkErr) => {
+    const down = makeIdTokenVerifier({ issuers: [ISS], audience: AUD, jwks: async () => { throw mkErr(); } });
+    const err = await down.verify(await mint()).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ statusCode: 503, code: 'ID_TOKEN_VERIFY_UNAVAILABLE' });
   });
 });
