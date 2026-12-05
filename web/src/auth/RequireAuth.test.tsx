@@ -3,7 +3,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { vi } from 'vitest';
 
 let status: 'loading' | 'anonymous' | 'authenticated' = 'anonymous';
-vi.mock('./AuthContext', () => ({ useAuth: () => ({ status, account: null, login: vi.fn(), logout: vi.fn() }) }));
+vi.mock('./AuthContext', () => ({ useAuth: () => ({ status, account: null, logoutUnconfirmed: false, login: vi.fn(), logout: vi.fn() }) }));
 // dApp Kit auto-reconnects a previously used wallet on page load. Model that: a wallet IS connected.
 vi.mock('@mysten/dapp-kit-react', () => ({
   useCurrentAccount: () => ({ address: '0xabc' }),

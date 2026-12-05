@@ -7,7 +7,7 @@ import { AppRoutes } from '../../AppRoutes';
 // Stub the heavy app shell — this test verifies ROUTING, not the dashboard.
 vi.mock('../../App', () => ({ default: () => <div>DASHBOARD_MARKER</div> }));
 // Routing is under test, not the session: drive RequireAuth/LoginPage from a mutable status.
-const auth = { status: 'authenticated' as 'loading' | 'anonymous' | 'authenticated', account: null, login: vi.fn(), logout: vi.fn() };
+const auth = { status: 'authenticated' as 'loading' | 'anonymous' | 'authenticated', account: null, logoutUnconfirmed: false, login: vi.fn(), logout: vi.fn() };
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => auth }));
 
 describe('landing → app routing', () => {

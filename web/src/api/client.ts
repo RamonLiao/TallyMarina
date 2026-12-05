@@ -30,6 +30,11 @@ export function setUnauthenticatedHandler(fn: (() => void) | null): void {
 }
 
 export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await fetchJsonWithStatus<T>(path, init)).body;
+}
+
+/** Same as fetchJson, but also returns the HTTP status (for callers that tell 200 from 201). */
+export async function fetchJsonWithStatus<T>(path: string, init?: RequestInit): Promise<{ status: number; body: T }> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     // After the spread so a caller cannot drop the session cookie.
@@ -50,5 +55,5 @@ export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T>
     if (isEnvelope(body)) throw new ApiClientError(body.error.code, body.error.message, res.status);
     throw new ApiClientError('HTTP_ERROR', `HTTP ${res.status}`, res.status);
   }
-  return body as T;
+  return { status: res.status, body: body as T };
 }

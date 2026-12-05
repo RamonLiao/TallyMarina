@@ -1,4 +1,4 @@
-import { fetchJson, ApiClientError, setUnauthenticatedHandler } from './client';
+import { fetchJson, fetchJsonWithStatus, ApiClientError, setUnauthenticatedHandler } from './client';
 
 beforeEach(() => { vi.restoreAllMocks(); });
 
@@ -65,5 +65,14 @@ describe('session cookie handling', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('{}', { status: 200 }));
     await fetchJson('/x');
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe('fetchJsonWithStatus', () => {
+  it('returns the HTTP status with the body, and uses the same session-aware path', async () => {
+    // WHY: the asset registry distinguishes 200 (already known) from 201 (newly registered).
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"a":1}', { status: 201 }));
+    await expect(fetchJsonWithStatus('/x')).resolves.toEqual({ status: 201, body: { a: 1 } });
+    expect(spy.mock.calls[0]![1]).toMatchObject({ credentials: 'include' });
   });
 });

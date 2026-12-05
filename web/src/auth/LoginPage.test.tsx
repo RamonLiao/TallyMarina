@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { vi } from 'vitest';
 import { ApiClientError } from '../api/client';
 
-const auth = { status: 'anonymous' as 'loading' | 'anonymous' | 'authenticated', account: null, login: vi.fn(), logout: vi.fn() };
+const auth = { status: 'anonymous' as 'loading' | 'anonymous' | 'authenticated', account: null, logoutUnconfirmed: false, login: vi.fn(), logout: vi.fn() };
 vi.mock('./AuthContext', () => ({ useAuth: () => auth }));
 const cfg = { enokiConfigured: true };
 vi.mock('../wallet/dapp-kit', () => ({ get enokiConfigured() { return cfg.enokiConfigured; } }));
@@ -22,7 +22,7 @@ function renderPage() {
   );
 }
 
-beforeEach(() => { auth.status = 'anonymous'; auth.login = vi.fn().mockResolvedValue(undefined); cfg.enokiConfigured = true; });
+beforeEach(() => { auth.logoutUnconfirmed = false; auth.status = 'anonymous'; auth.login = vi.fn().mockResolvedValue(undefined); cfg.enokiConfigured = true; });
 
 it('offers Sign in with Google and starts the login on click', async () => {
   renderPage();
@@ -57,4 +57,19 @@ it('renders nothing actionable while the session is still being checked', () => 
   auth.status = 'loading';
   renderPage();
   expect(screen.queryByRole('button', { name: 'Sign in with Google' })).toBeNull();
+});
+
+it('tells the user when the previous sign-out could not be confirmed with the server', () => {
+  // WHY: local state was cleared but the server cookie may still be valid; the next person on this browser could be signed in as the previous one.
+  auth.logoutUnconfirmed = true;
+  renderPage();
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Sign-out could not be confirmed with the server. Close this browser window, or sign in and sign out again.',
+  );
+  expect(screen.getByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
+});
+
+it('shows no sign-out warning after a confirmed sign-out', () => {
+  renderPage();
+  expect(screen.queryByRole('alert')).toBeNull();
 });

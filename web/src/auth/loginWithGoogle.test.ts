@@ -8,28 +8,36 @@ vi.mock('@mysten/enoki', () => ({
   isGoogleWallet: (w: { provider?: string }) => w.provider === 'google',
   getSession: vi.fn(async (w: unknown) => sessions.get(w) ?? null),
 }));
+// getWalletFeature(handle, name) -> in tests a "handle" is a plain object with a `features` map.
+vi.mock('@wallet-standard/ui', () => ({
+  getWalletFeature: (w: { features: Record<string, unknown> }, name: string) => w.features[name],
+}));
 vi.mock('../api/endpoints', () => ({
   postLoginChallenge: vi.fn(),
   postLogin: vi.fn(),
 }));
 
 import { postLoginChallenge, postLogin } from '../api/endpoints';
-import { loginWithGoogle } from './loginWithGoogle';
+import { disconnectGoogleWallet, loginWithGoogle } from './loginWithGoogle';
 
-const google = { name: 'Google', provider: 'google' };
-const twitch = { name: 'Twitch', provider: 'twitch' };
-const slush = { name: 'Slush' };
+const calls: string[] = [];
+const disconnect = vi.fn(async () => { calls.push('disconnect'); });
+const standardFeatures = { 'standard:disconnect': { disconnect } };
+const google = { name: 'Google', provider: 'google', features: standardFeatures };
+const twitch = { name: 'Twitch', provider: 'twitch', features: standardFeatures };
+const slush = { name: 'Slush', features: {} };
 
 function makeKit(wallets: unknown[]) {
   return {
     stores: { $wallets: { get: () => wallets } },
-    connectWallet: vi.fn(async () => ({ accounts: [] })),
+    connectWallet: vi.fn(async (_args: { wallet: unknown }) => { calls.push('connect'); return { accounts: [] }; }),
     signPersonalMessage: vi.fn(async (_args: { message: Uint8Array }) => ({ bytes: 'b', signature: 'SIG-FROM-WALLET' })),
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  calls.length = 0;
   sessions.clear();
   vi.mocked(postLoginChallenge).mockResolvedValue({ nonce: 'N-1', statement: 'STATEMENT-FOR-N-1', expiresAt: 1 });
   vi.mocked(postLogin).mockResolvedValue({ id: 'acc-1', email: 'a@b.co' });
@@ -86,4 +94,43 @@ it('never writes the jwt, nonce or signature to web storage', async () => {
   await loginWithGoogle(kit as never);
   expect(setItem).not.toHaveBeenCalled();
   setItem.mockRestore();
+});
+
+it('disconnects a Google wallet that already holds a session BEFORE connecting, and posts the fresh jwt, never the stale one', async () => {
+  // WHY: Enoki's connect() returns immediately when it already has accounts, and getSession then returns the
+  // stored token. Without the disconnect, a second person on a shared browser (or the same user after expiry)
+  // would post the previous person's JWT and no Google popup would open.
+  const kit = makeKit([google]);
+  sessions.set(google, { jwt: 'OLD' });
+  kit.connectWallet.mockImplementation(async () => { calls.push('connect'); sessions.set(google, { jwt: 'NEW' }); return { accounts: [] }; });
+
+  await loginWithGoogle(kit as never);
+
+  expect(calls).toEqual(['disconnect', 'connect']);
+  expect(postLogin).toHaveBeenCalledWith(expect.objectContaining({ jwt: 'NEW' }));
+  expect(postLogin).not.toHaveBeenCalledWith(expect.objectContaining({ jwt: 'OLD' }));
+});
+
+it('does not post a token if the stale session could not be disconnected', async () => {
+  const kit = makeKit([google]);
+  sessions.set(google, { jwt: 'OLD' });
+  disconnect.mockRejectedValueOnce(new Error('idb locked'));
+  await expect(loginWithGoogle(kit as never)).rejects.toThrow('idb locked');
+  expect(kit.connectWallet).not.toHaveBeenCalled();
+  expect(postLogin).not.toHaveBeenCalled();
+});
+
+describe('disconnectGoogleWallet', () => {
+  it('disconnects the Enoki Google wallet itself, not the dApp Kit selected one', async () => {
+    // Path 1: the selected wallet is some other wallet; dAppKit.disconnectWallet() would leave Enoki's session behind.
+    const kit = makeKit([slush, twitch, google]);
+    await disconnectGoogleWallet(kit as never);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(kit.connectWallet).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when no Google wallet is registered', async () => {
+    await disconnectGoogleWallet(makeKit([slush]) as never);
+    expect(disconnect).not.toHaveBeenCalled();
+  });
 });

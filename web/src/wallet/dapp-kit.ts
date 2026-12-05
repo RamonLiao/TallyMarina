@@ -18,8 +18,9 @@ const walletInitializers: WalletInitializer[] = enokiConfigured
           google: {
             clientId: GOOGLE_CLIENT_ID!,
             redirectUrl: `${window.location.origin}/auth/callback`,
-            // Enoki requests only `openid` by default; the server needs the email claim.
-            extraParams: { scope: 'email' },
+            // Enoki requests only `openid` by default; the server needs the email claim. `prompt` makes Google
+            // show its account chooser so a shared browser does not silently reuse the previous person's Google session.
+            extraParams: { scope: 'email', prompt: 'select_account' },
           },
         },
       }) as unknown as WalletInitializer,

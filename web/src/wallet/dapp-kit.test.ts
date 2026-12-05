@@ -6,7 +6,8 @@ vi.mock('@mysten/enoki', () => ({ enokiWalletsInitializer }));
 beforeEach(() => { vi.resetModules(); enokiWalletsInitializer.mockClear(); });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-it('registers the Google Enoki wallet with the callback URL and the email scope', async () => {
+it('registers the Google Enoki wallet with the callback URL, the email scope and the account chooser', async () => {
+  // WHY prompt: on a shared browser Google would otherwise silently reuse the first person's Google session.
   // WHY scope: Enoki asks Google for `openid` only; without `email` the ID token has no email claim and
   // the server cannot create the account.
   vi.stubEnv('VITE_ENOKI_API_KEY', 'enoki_public_x');
@@ -19,7 +20,7 @@ it('registers the Google Enoki wallet with the callback URL and the email scope'
       google: {
         clientId: 'client-id.apps.googleusercontent.com',
         redirectUrl: `${window.location.origin}/auth/callback`,
-        extraParams: { scope: 'email' },
+        extraParams: { scope: 'email', prompt: 'select_account' },
       },
     },
   });

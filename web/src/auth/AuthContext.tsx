@@ -4,13 +4,16 @@ import { useQueryClient } from '@tanstack/react-query';
 import { setUnauthenticatedHandler } from '../api/client';
 import { getMe, postLogout } from '../api/endpoints';
 import type { AccountDTO } from '../api/types';
-import { loginWithGoogle } from './loginWithGoogle';
+import { ApiClientError } from '../api/client';
+import { disconnectGoogleWallet, loginWithGoogle } from './loginWithGoogle';
 
 export type AuthStatus = 'loading' | 'anonymous' | 'authenticated';
 
 export interface AuthValue {
   status: AuthStatus;
   account: AccountDTO | null;
+  /** True after a sign-out whose server call failed: local state is cleared but the cookie may still be valid. */
+  logoutUnconfirmed: boolean;
   login(): Promise<void>;
   logout(): Promise<void>;
 }
@@ -27,33 +30,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<{ status: AuthStatus; account: AccountDTO | null }>({
     status: 'loading', account: null,
   });
+  // In-memory only (never storage); cleared by the next successful login.
+  const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     // Registered before /auth/me so its own 401 flows through the same path.
-    setUnauthenticatedHandler(() => setState({ status: 'anonymous', account: null }));
+    setUnauthenticatedHandler(() => {
+      // Session lost: the previous account's cached data must not be shown to whoever signs in next.
+      queryClient.clear();
+      setState({ status: 'anonymous', account: null });
+    });
     getMe().then(
       (me) => { if (!cancelled) setState({ status: 'authenticated', account: me.account }); },
       // 401 and unreachable API alike: without a confirmed session we are not logged in.
       () => { if (!cancelled) setState({ status: 'anonymous', account: null }); },
     );
     return () => { cancelled = true; setUnauthenticatedHandler(null); };
-  }, []);
+  }, [queryClient]);
 
   const login = useCallback(async () => {
     const account = await loginWithGoogle(dAppKit);
+    // Before the new account is ever observed as authenticated.
+    queryClient.clear();
+    setLogoutUnconfirmed(false);
     setState({ status: 'authenticated', account });
-  }, [dAppKit]);
+  }, [dAppKit, queryClient]);
 
   const logout = useCallback(async () => {
-    try { await postLogout(); } catch { /* local sign-out must still happen */ }
-    try { await dAppKit.disconnectWallet(); } catch { /* nothing to disconnect */ }
+    let confirmed = true;
+    try {
+      await postLogout();
+    } catch (e) {
+      // 401: the server already has no session for this cookie, which is what sign-out wants.
+      confirmed = e instanceof ApiClientError && e.status === 401;
+    }
+    try { await dAppKit.disconnectWallet(); } catch { /* nothing selected to disconnect */ }
+    // The selected wallet may not be the Enoki one; its Google session must not outlive the sign-out.
+    try { await disconnectGoogleWallet(dAppKit); } catch { /* local sign-out must still happen */ }
     // One account's cached data must not appear for the next one on a shared browser.
     queryClient.clear();
+    setLogoutUnconfirmed(!confirmed);
     setState({ status: 'anonymous', account: null });
   }, [dAppKit, queryClient]);
 
-  const value = useMemo<AuthValue>(() => ({ ...state, login, logout }), [state, login, logout]);
+  const value = useMemo<AuthValue>(
+    () => ({ ...state, logoutUnconfirmed, login, logout }),
+    [state, logoutUnconfirmed, login, logout],
+  );
   return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>;
 }
 

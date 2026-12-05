@@ -8,6 +8,7 @@ import type {
   EntityAssetDTO,
   TrialBalanceResponseDTO, RollForwardResponseDTO,
   AccountDTO, MeDTO, LoginChallengeDTO,
+  ReconciliationResponse, CloseCockpitResponse,
 } from './types';
 
 const enc = encodeURIComponent;
@@ -212,4 +213,16 @@ export function getMe(): Promise<MeDTO> {
 
 export async function postLogout(): Promise<void> {
   await fetchJson<null>('/auth/logout', { method: 'POST', body: '{}' });
+}
+
+// GET /entities/:id/reconciliation
+export function getReconciliation(entityId: string): Promise<ReconciliationResponse> {
+  return fetchJson<ReconciliationResponse>(`/entities/${enc(entityId)}/reconciliation`);
+}
+
+// GET /entities/:id/close-cockpit?periodId=
+export function getCloseCockpit(entityId: string, periodId: string): Promise<CloseCockpitResponse> {
+  return fetchJson<CloseCockpitResponse>(
+    `/entities/${enc(entityId)}/close-cockpit?periodId=${enc(periodId)}`,
+  );
 }

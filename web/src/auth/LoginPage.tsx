@@ -15,7 +15,7 @@ function describe(e: unknown): string {
 }
 
 export function LoginPage() {
-  const { status, login } = useAuth();
+  const { status, login, logoutUnconfirmed } = useAuth();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -42,6 +42,11 @@ export function LoginPage() {
       ) : (
         <p role="alert">
           Sign-in is not configured. Set VITE_ENOKI_API_KEY and VITE_GOOGLE_CLIENT_ID in web/.env and restart.
+        </p>
+      )}
+      {logoutUnconfirmed && (
+        <p role="alert">
+          Sign-out could not be confirmed with the server. Close this browser window, or sign in and sign out again.
         </p>
       )}
       {error && <p role="alert">{error}</p>}

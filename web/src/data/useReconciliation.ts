@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReconciliationResponse } from '../api/types';
-import { API_BASE } from '../api/client';
+import { ApiClientError } from '../api/client';
+import { getReconciliation } from '../api/endpoints';
 
 export function useReconciliation(entityId: string | null) {
   const [data, setData] = useState<ReconciliationResponse>();
@@ -14,12 +15,12 @@ export function useReconciliation(entityId: string | null) {
     const gen = ++genRef.current;
     setLoading(true); setError(undefined);
     try {
-      const res = await fetch(`${API_BASE}/entities/${encodeURIComponent(entityId)}/reconciliation`);
-      if (!res.ok) throw new Error(`reconciliation ${res.status}`);
-      const json = await res.json() as ReconciliationResponse;
+      const json = await getReconciliation(entityId);
       if (gen === genRef.current) setData(json);
     } catch (e) {
-      if (gen === genRef.current) setError((e as Error).message);
+      // Keep the message the raw-fetch version showed for HTTP failures.
+      const msg = e instanceof ApiClientError ? `reconciliation ${e.status}` : (e as Error).message;
+      if (gen === genRef.current) setError(msg);
     } finally {
       if (gen === genRef.current) setLoading(false);
     }

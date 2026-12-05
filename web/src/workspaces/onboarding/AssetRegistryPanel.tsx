@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { API_BASE } from '../../api/client';
+import { ApiClientError, fetchJson, fetchJsonWithStatus } from '../../api/client';
 import './AssetRegistryPanel.css';
 
 // Local mirror of services/api/src/assets/store.ts AssetRow. Kept local on purpose: the API
@@ -44,40 +44,27 @@ function errMsg(code: string): string {
   return ERR[code] ?? fallbackMsg(code);
 }
 
-function envelopeCode(body: unknown): string | undefined {
-  if (typeof body === 'object' && body !== null && 'error' in body) {
-    const e = (body as { error?: { code?: unknown } }).error;
-    if (e && typeof e.code === 'string') return e.code;
-  }
-  return undefined;
-}
-
 type PostResult =
   | { kind: 'ok'; status: number; row: AssetRow }
   | { kind: 'err'; code: string }
   | { kind: 'timeout' };
 
 async function postAsset(entityId: string, body: Record<string, unknown>): Promise<PostResult> {
-  let res: Response;
   try {
-    res = await fetch(`${API_BASE}/entities/${encodeURIComponent(entityId)}/assets`, {
+    const res = await fetchJsonWithStatus<AssetRow>(`/entities/${encodeURIComponent(entityId)}/assets`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
+    return { kind: 'ok', status: res.status, row: res.body };
   } catch (e) {
+    if (e instanceof ApiClientError) return { kind: 'err', code: e.code };
     const name = (e as Error).name;
     if (name === 'AbortError' || name === 'TimeoutError') return { kind: 'timeout' };
     // A fetch rejection is the network refusing the connection — genuinely "couldn't reach the
     // node", and CRITICALLY not "no metadata". Route it through the same 503 copy, never manual.
     return { kind: 'err', code: 'CHAIN_UNREACHABLE' };
   }
-  const text = await res.text();
-  let parsed: unknown = null;
-  if (text) { try { parsed = JSON.parse(text); } catch { parsed = null; } }
-  if (res.ok) return { kind: 'ok', status: res.status, row: parsed as AssetRow };
-  return { kind: 'err', code: envelopeCode(parsed) ?? 'HTTP_ERROR' };
 }
 
 function trunc(s: string): string {
@@ -100,9 +87,7 @@ export function AssetRegistryPanel({ entityId }: { entityId: string }): JSX.Elem
 
   const loadList = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/entities/${encodeURIComponent(entityId)}/assets`);
-      if (!res.ok) { setListError('Could not load the asset registry.'); return; }
-      const body = JSON.parse(await res.text()) as { assets: AssetRow[] };
+      const body = await fetchJson<{ assets: AssetRow[] }>(`/entities/${encodeURIComponent(entityId)}/assets`);
       setAssets(body.assets);
       setListError(null);
     } catch {
