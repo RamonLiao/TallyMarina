@@ -5,7 +5,7 @@
  * the id-token verifier, signature verifier, sessions, membership checks and the two-phase approval run for real.
  */
 import { join } from 'node:path';
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, Locator, Page, Request } from '@playwright/test';
 import {
   API_URL, DEMO_MEMBER, blockedRequests, expect, externalWalletAddress, loginAs, prepare, signOut, test, walletCalls,
 } from './fixtures/auth';
@@ -13,12 +13,16 @@ import { TEST_EXTERNAL_WALLET_NAME, TEST_GOOGLE_WALLET_NAME } from './fixtures/w
 
 const WEB_URL = 'http://localhost:5173';
 const DEMO_ENTITY = 'acme:pilot-001';
-const SCREENS = '/Users/ramonliao/Documents/Code/Project/Web3/Hackathon/2026_Sui_Overflow/Tracks/0-Agentic-Web/Sui-Agentic-Subledger/.superpowers/sdd/2026-12-05-identity-tenancy-1a/screens';
+// Screenshots are opt-in: set E2E_SHOTS_DIR to a directory to get them (read here, in test code only).
+const SHOTS_DIR = process.env['E2E_SHOTS_DIR'];
 const ADDRESS = `0x${'ab'.repeat(32)}`;
 
 async function shot(page: Page, name: string): Promise<void> {
+  if (!SHOTS_DIR) return;
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.screenshot({ path: join(SCREENS, `${name}.png`), fullPage: true });
+  // Entry animations (the empty states fade in) must have finished, or the picture shows a blank body.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  await page.screenshot({ path: join(SHOTS_DIR, `${name}.png`), fullPage: true });
 }
 
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Workspaces' });
@@ -142,37 +146,60 @@ test('a stranger cannot see the company', async ({ page, browser }) => {
   }
 });
 
-test('C14: every workspace of a brand-new company renders, with no console error and no 5xx', async ({ page }) => {
+/**
+ * Positive readiness marker per workspace: the workspace BODY's real content or its explicit empty state for a
+ * company with no data. Keyed by nav label; the walk fails if the nav has a label that is not in this map.
+ */
+const WORKSPACE_READY: Record<string, (main: Locator) => Locator> = {
+  Close: (m) => m.getByText('No revaluable positions in 2026-Q2.'),
+  Exceptions: (m) => m.getByRole('heading', { name: /Clear seas/ }),
+  Reconciliation: (m) => m.getByRole('heading', { name: /Books balanced/ }),
+  Audit: (m) => m.getByRole('heading', { name: /Clear seas/ }),
+  Reports: (m) => m.getByText('No data for this period.'),
+  Policy: (m) => m.getByText('ACTIVE POLICY'),
+  Export: (m) => m.getByRole('heading', { name: 'Nothing to export' }),
+  Onboarding: (m) => m.getByText('No assets registered yet.', { exact: false }),
+  Settings: (m) => m.getByRole('heading', { name: 'Signing credentials' }),
+};
+
+test('C14: every workspace of a brand-new company shows content or an explicit empty state, with no console error, no failed request and no 5xx', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await loginAs(page, { email: 'walker@e2e.test', sub: 'sub-walker' });
-  await createCompany(page, 'Walk Co');
-  await page.waitForLoadState('networkidle');
 
+  // Listeners from right after sign-in, before the company exists: its first Close load is part of the walk.
   const consoleErrors: string[] = [];
   const serverErrors: string[] = [];
   const clientErrors: string[] = [];
+  const inFlight = new Set<Request>();
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`${m.text()} @ ${m.location().url}`); });
   page.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e.message}`));
+  page.on('request', (r) => inFlight.add(r));
+  page.on('requestfinished', (r) => inFlight.delete(r));
+  page.on('requestfailed', (r) => inFlight.delete(r));
   page.on('response', (r) => {
-    if (r.url().startsWith(API_URL) && r.status() >= 500) serverErrors.push(`${r.status()} ${r.request().method()} ${r.url()}`);
-    else if (r.url().startsWith(API_URL) && r.status() >= 400) clientErrors.push(`${r.status()} ${r.request().method()} ${r.url()}`);
+    if (!r.url().startsWith(API_URL)) return;
+    if (r.status() >= 500) serverErrors.push(`${r.status()} ${r.request().method()} ${r.url()}`);
+    else if (r.status() >= 400) clientErrors.push(`${r.status()} ${r.request().method()} ${r.url()}`);
   });
 
-  const labels = await nav(page).getByRole('button').allInnerTexts();
-  expect(labels.map((l) => l.trim())).toEqual(expect.arrayContaining(['Close', 'Settings']));
+  await createCompany(page, 'Walk Co');
+  const main = page.getByRole('main');
+
+  const labels = (await nav(page).getByRole('button').allInnerTexts()).map((l) => l.trim());
   expect(labels.length).toBeGreaterThanOrEqual(9);
-  for (const raw of labels) {
-    const label = raw.trim();
+  expect(labels.filter((l) => !(l in WORKSPACE_READY)), 'workspaces in the nav without a readiness marker in this test').toEqual([]);
+  for (const label of labels) {
     await openWorkspace(page, label);
-    await page.waitForLoadState('networkidle');
-    await expect(page.locator('main'), `${label} workspace shows no error state`).not.toContainText(/could not load|something went wrong|failed to|unexpected error/i);
-    await expect(page.locator('main [role="alert"]'), `${label} workspace has no alert`).toHaveCount(0);
-    await expect(page.locator('main'), `${label} workspace rendered content`).not.toBeEmpty();
-    if (label === 'Close') await shot(page, '05-empty-workspace-close');
+    await expect(WORKSPACE_READY[label]!(main), `${label}: its content or empty state is shown`).toBeVisible();
+    await expect(main.getByRole('alert'), `${label} shows no alert`).toHaveCount(0);
     if (label === 'Exceptions') await shot(page, '06-empty-workspace-exceptions');
+    if (label === 'Close') await shot(page, '05-empty-workspace-close');
   }
+  await expect.poll(() => inFlight.size, { message: 'requests still in flight after the walk' }).toBe(0);
+
   expect(serverErrors, '5xx responses during the walk').toEqual([]);
-  expect(consoleErrors, `console errors during the walk (4xx seen: ${JSON.stringify(clientErrors)})`).toEqual([]);
+  expect(clientErrors, '4xx responses during the walk').toEqual([]);
+  expect(consoleErrors, 'console errors during the walk').toEqual([]);
 });
 
 test('a signed approval works through the real browser (prepare, sign, resubmit, CORS preflight)', async ({ page }) => {
@@ -244,6 +271,7 @@ test('an external wallet can be linked and then signs an approval', async ({ pag
   await expect(linked).toHaveCount(1);
   await expect(linked).toContainText(external);
   await expect(page.getByText(`Currently connected: ${TEST_EXTERNAL_WALLET_NAME}`)).toBeVisible();
+  await shot(page, '08-signing-credentials-linked');
 
   // The linked wallet signs an approval.
   const id = await openReview(page);
@@ -264,10 +292,20 @@ test('the Sign out button is legible on the top bar', async ({ page }) => {
   expect(color, 'button text must differ from the top bar background').not.toBe(bar);
 });
 
-test('shared browser: after sign-out the next person does not see the previous person\'s company', async ({ page }) => {
+test('shared browser: a returning identity keeps one credential; the next person does not see the previous person\'s company', async ({ page }) => {
   await loginAs(page, { email: 'g1@e2e.test', sub: 'sub-g1' });
   await createCompany(page, 'G One Co');
   const mine = (await apiJson<{ entities: Array<{ id: string }> }>(page, '/entities')).body.entities[0]!.id;
+  const googleRows = () => page.getByRole('table', { name: 'Signing credentials' }).getByRole('row').filter({ hasText: 'Google sign-in' });
+  await openWorkspace(page, 'Settings');
+  await expect(googleRows()).toHaveCount(1);
+
+  // Same Google identity signs out and in again: same address, so still exactly one credential.
+  await signOut(page);
+  await loginAs(page, { email: 'g1@e2e.test', sub: 'sub-g1' });
+  await openWorkspace(page, 'Settings');
+  await expect(googleRows()).toHaveCount(1);
+  expect((await apiJson<{ credentials: unknown[] }>(page, '/auth/me')).body.credentials).toHaveLength(1);
 
   await signOut(page);
   await page.goto('/app');

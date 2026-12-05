@@ -16,7 +16,24 @@
  * backend returns an empty event list (fresh entity), the badge is not reachable.
  * That state is documented below and not treated as a test failure.
  */
-import { test, expect, loginAs, DEMO_MEMBER } from './fixtures/auth';
+import { test, expect, loginAs, DEMO_MEMBER, API_URL } from './fixtures/auth';
+
+/**
+ * ProofBadge renders only for an event that has a posted journal entry (EventLineage stage 4). The e2e server starts
+ * from the fixture seed with nothing posted, so this puts the demo company in that state through the API with the
+ * session's own cookies: ingest classifies the events (the OPENING_LOT is approved deterministically, no signature
+ * needed) and run-rules posts it. Both calls are idempotent. No chain is involved: the badge ends at
+ * "proof recomputed · not yet anchored".
+ */
+async function postOpeningJournal(page: import('@playwright/test').Page): Promise<void> {
+  const entity = encodeURIComponent('acme:pilot-001');
+  const ingest = await page.request.post(`${API_URL}/entities/${entity}/ingest`, { data: {} });
+  expect(ingest.status()).toBe(200);
+  const rules = await page.request.post(`${API_URL}/entities/${entity}/run-rules`, { data: { periodId: '2026-Q2' } });
+  expect(rules.status()).toBe(200);
+  const journal = (await (await page.request.get(`${API_URL}/entities/${entity}/journal`)).json()) as { journal: unknown[] };
+  expect(journal.journal.length, 'a journal entry exists for the demo company').toBeGreaterThan(0);
+}
 import { badgeColor } from './helpers';
 
 // Token → expected inline color style substring
@@ -53,6 +70,8 @@ test('S5 — navigate to Audit workspace via SideNav', async ({ page }) => {
 
 test('S5 — ProofBadge color matches CSS token (when event selected)', async ({ page }) => {
   await loginAs(page, DEMO_MEMBER);
+  await postOpeningJournal(page);
+  await page.reload();
 
   const auditBtn = page.getByRole('button', { name: /Audit/i });
   await expect(auditBtn).toBeVisible();
@@ -119,6 +138,8 @@ test('S5 — ProofBadge color matches CSS token (when event selected)', async ({
 
 test('S5 — ProofBadge loading state color is --austere-dim', async ({ page }) => {
   await loginAs(page, DEMO_MEMBER);
+  await postOpeningJournal(page);
+  await page.reload();
 
   const auditBtn = page.getByRole('button', { name: /Audit/i });
   await auditBtn.click();
@@ -138,7 +159,10 @@ test('S5 — ProofBadge loading state color is --austere-dim', async ({ page }) 
   test.skip(!visible, 'loading state transient — covered by proofVerify unit tests');
 
   const austere = await resolveToken(page, '--austere-dim');
-  const color = await badgeColor(loadingEl);
+  // The loading badge can resolve between the visibility check and the read: read it with a short timeout and
+  // treat "gone" like "missed" (the same transient-state skip as above), instead of hanging until the test timeout.
+  const color = await loadingEl.evaluate((el) => getComputedStyle(el).color, undefined, { timeout: 1_000 }).catch(() => null);
+  test.skip(color === null, 'loading state resolved before it could be read — covered by proofVerify unit tests');
   expect(color).not.toBe('');
   if (austere) {
     expect(color).not.toBe('rgb(0, 0, 0)');

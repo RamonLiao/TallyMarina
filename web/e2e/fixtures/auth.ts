@@ -26,6 +26,13 @@ interface Harness {
 }
 
 const harnesses = new WeakMap<Page, Harness>();
+/** One Ed25519 key per test identity (`sub`) for the whole run: like production, the same Google identity always maps to the same address. */
+const keysBySub = new Map<string, Ed25519Keypair>();
+function keyForSub(sub: string): Ed25519Keypair {
+  let kp = keysBySub.get(sub);
+  if (!kp) { kp = Ed25519Keypair.generate(); keysBySub.set(sub, kp); }
+  return kp;
+}
 let created: Harness[] = [];
 
 async function fetchToken(h: Harness): Promise<string> {
@@ -50,6 +57,34 @@ export async function prepare(page: Page): Promise<void> {
     if (!FONT_HOSTS.test(url)) h.blocked.push(url);
     void route.abort();
   });
+
+  // The page asks the Sui fullnode for SuiNS names of the connected account (Onboarding workspace). No chain in
+  // e2e: answer exactly that call with "no names"; any other chain RPC is unexpected and fails the test.
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
+  await page.route(/^https:\/\/fullnode\.[a-z]+\.sui\.io\//, async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    let call: { id?: unknown; method?: string } = {};
+    try { call = JSON.parse(req.postData() ?? '{}') as typeof call; } catch { /* handled below */ }
+    if (call.method === 'suix_resolveNameServiceNames') {
+      return route.fulfill({
+        status: 200, headers: { ...cors, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { data: [], hasNextPage: false, nextCursor: null } }),
+      });
+    }
+    h.blocked.push(`unexpected chain RPC ${call.method ?? '?'} ${req.url()}`);
+    return route.abort();
+  });
+
+  // dApp Kit's built-in Slush wallet fetches its metadata from api.slush.app at startup. Answer it locally (same shape
+  // as the library's own fallback) so the run never touches the real host and no late network error lands in a test.
+  await page.route('https://api.slush.app/api/wallet/metadata', (route) => route.fulfill({
+    status: 200, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      id: 'com.mystenlabs.suiwallet.web', walletName: 'Slush', enabled: true,
+      icon: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=',
+    }),
+  }));
 
   const keyFor = (name: string): Ed25519Keypair => {
     if (name === TEST_EXTERNAL_WALLET_NAME) return h.external;
@@ -123,7 +158,7 @@ export async function expectTestWalletIsTheAppsGoogleWallet(page: Page): Promise
 export async function loginAs(page: Page, o: { email: string; sub: string }): Promise<void> {
   await prepare(page);
   const h = harness(page);
-  h.google = { kp: Ed25519Keypair.generate(), email: o.email, sub: o.sub };
+  h.google = { kp: keyForSub(o.sub), email: o.email, sub: o.sub };
   await page.goto('/login');
   const signIn = page.getByRole('button', { name: 'Sign in with Google' });
   await expect(signIn).toBeVisible();
@@ -145,7 +180,7 @@ export async function signOut(page: Page): Promise<void> {
   await page.waitForURL('**/login');
 }
 
-/** Requests the page attempted to Google / Enoki hosts (blocked). Must be empty at the end of every test. */
+/** Requests the page attempted to Google / Enoki hosts, or unexpected chain RPCs (blocked). Must be empty at the end of every test. */
 export function blockedRequests(page: Page): string[] {
   return [...harness(page).blocked];
 }
