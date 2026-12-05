@@ -1,0 +1,41 @@
+import type { FastifyInstance } from 'fastify';
+import type { Db } from '../store/db.js';
+import type { AuthDeps } from '../auth/ports.js';
+import { accountAccess, entityAccess, fromParam } from './access.js';
+import { entityDTO } from '../store/entityStore.js';
+import { createEntity, listMembers, removeMember, parseDisplayName } from '../store/tenancyStore.js';
+import { createInvitation, listOpenInvitations, revokeInvitation } from '../store/invitationStore.js';
+
+export interface TenancyRouteDeps { db: Db; auth: AuthDeps }
+
+/** Company creation, membership and invitations. None of these routes is signed; each acts on the session account. */
+export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRouteDeps): void {
+  const { db, auth } = deps;
+  const entityScoped = { config: { access: entityAccess(fromParam('id')) } };
+
+  app.post<{ Body: { displayName?: unknown } }>('/entities', { config: { access: accountAccess } }, async (req, reply) => {
+    const displayName = parseDisplayName(req.body?.displayName);
+    const entity = createEntity(db, displayName, req.auth!, auth.now());
+    return reply.code(201).send({ entity: entityDTO(entity) });
+  });
+
+  app.get<{ Params: { id: string } }>('/entities/:id/members', entityScoped, async (req) => ({
+    members: listMembers(db, req.entityId!),
+    invitations: listOpenInvitations(db, req.entityId!),
+  }));
+
+  app.post<{ Params: { id: string }; Body: { email?: unknown } }>('/entities/:id/invitations', entityScoped, async (req, reply) => {
+    const status = createInvitation(db, req.entityId!, req.body?.email as string, req.auth!.email, auth.now());
+    return reply.code(201).send({ status });
+  });
+
+  app.delete<{ Params: { id: string; invitationId: string } }>('/entities/:id/invitations/:invitationId', entityScoped, async (req, reply) => {
+    revokeInvitation(db, req.entityId!, req.params.invitationId, req.auth!.email, auth.now());
+    return reply.code(204).send();
+  });
+
+  app.delete<{ Params: { id: string; accountId: string } }>('/entities/:id/members/:accountId', entityScoped, async (req, reply) => {
+    removeMember(db, req.entityId!, req.params.accountId, req.auth!.email, auth.now());
+    return reply.code(204).send();
+  });
+}

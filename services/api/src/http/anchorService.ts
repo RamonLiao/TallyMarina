@@ -1,7 +1,7 @@
 import type { Db } from '../store/db.js';
 import type { ApiConfig } from '../config.js';
 import { ApiError } from './errors.js';
-import { getEntity } from '../store/entityStore.js';
+import { getEntity, type EntityRow } from '../store/entityStore.js';
 import { getSnapshot, setSnapshotStatus, getLatestSnapshotSeq } from '../store/snapshotStore.js';
 import { insertAnchor, listAnchors, type AnchorRow } from '../store/anchorStore.js';
 import { deriveEntityRef } from '../deps/anchorSvc.js';
@@ -38,6 +38,14 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+/** A company created through the API has no chain; anchoring it is a conflict, never a crash on a null id. */
+function requireChain(ent: EntityRow): { chainObjectId: string; capObjectId: string } {
+  if (ent.chainObjectId === null || ent.capObjectId === null) {
+    throw new ApiError(409, 'CHAIN_NOT_PROVISIONED', `entity ${ent.id} has no on-chain anchor chain`);
+  }
+  return { chainObjectId: ent.chainObjectId, capObjectId: ent.capObjectId };
+}
+
 export async function prepareAnchor(
   deps: AnchorServiceDeps,
   p: { entityId: string; snapshotId: string; walletAddress: string },
@@ -48,6 +56,7 @@ export async function prepareAnchor(
     const snap = getSnapshot(deps.db, p.snapshotId);
     // A snapshot of another entity is indistinguishable from one that does not exist.
     if (!snap || snap.entityId !== p.entityId) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${p.snapshotId}`);
+    const { chainObjectId, capObjectId } = requireChain(ent);
     if (snap.status !== 'FROZEN') throw new ApiError(409, 'ILLEGAL_TRANSITION', `snapshot ${snap.status}, expected FROZEN`);
     // S-F2: refuse to anchor a superseded FROZEN version — it would make a known-stale
     // root an on-chain fact and create a permanent STALE_ANCHOR.
@@ -58,7 +67,7 @@ export async function prepareAnchor(
 
     let chain;
     try {
-      chain = await deps.adapter.getChainState(ent.chainObjectId);
+      chain = await deps.adapter.getChainState(chainObjectId);
     } catch (e) {
       throw new ApiError(502, 'CHAIN_UNREACHABLE', e instanceof Error ? e.message : String(e));
     }
@@ -68,7 +77,7 @@ export async function prepareAnchor(
     }
     // Cap-owner preflight.
     let owner: string;
-    try { owner = await deps.adapter.getCapOwner(ent.capObjectId); }
+    try { owner = await deps.adapter.getCapOwner(capObjectId); }
     catch (e) { throw new ApiError(502, 'CHAIN_UNREACHABLE', e instanceof Error ? e.message : String(e)); }
     if (owner !== p.walletAddress) {
       throw new ApiError(409, 'CAP_NOT_OWNED_BY_WALLET', `cap owned by ${owner}, not ${p.walletAddress}`);
@@ -77,8 +86,8 @@ export async function prepareAnchor(
     // hashes come from the SERVER snapshot row — never client input (anti-tamper).
     const ptb = buildAnchorPtb({
       packageId: deps.cfg.anchorPackageId,
-      chainObjectId: ent.chainObjectId,
-      capObjectId: ent.capObjectId,
+      chainObjectId,
+      capObjectId,
       prevLink: chain.latestLink,
       walletAddress: p.walletAddress,
       args: {
@@ -86,7 +95,7 @@ export async function prepareAnchor(
         periodId: snap.periodId, supersedesSeq: computeSupersedesChainSeq(deps.db, snap.entityId, snap.periodId),
       },
     });
-    return { txKind: ptb.txKind, expectedSeq, chainId: ent.chainObjectId, capId: ent.capObjectId };
+    return { txKind: ptb.txKind, expectedSeq, chainId: chainObjectId, capId: capObjectId };
   });
 }
 
@@ -100,13 +109,14 @@ export async function confirmAnchor(
     const snap = getSnapshot(deps.db, p.snapshotId);
     // A snapshot of another entity is indistinguishable from one that does not exist.
     if (!snap || snap.entityId !== p.entityId) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${p.snapshotId}`);
+    const { chainObjectId } = requireChain(ent);
     // Fast-fail: only FROZEN snapshots may be anchored.
     if (snap.status !== 'FROZEN') throw new ApiError(409, 'ILLEGAL_TRANSITION', `snapshot status is ${snap.status}, expected FROZEN`);
 
     try { await deps.adapter.waitForTransaction(p.digest); }
     catch (e) { throw new ApiError(502, 'CHAIN_UNREACHABLE', e instanceof Error ? e.message : String(e)); }
 
-    const chain = await deps.adapter.getChainState(ent.chainObjectId);
+    const chain = await deps.adapter.getChainState(chainObjectId);
     // fail-closed: confirmed head seq must equal expectedSeq.
     if (Number(chain.seq) !== p.expectedSeq) {
       throw new ApiError(409, 'SEQ_MISMATCH', `head seq ${chain.seq} != expected ${p.expectedSeq}`);

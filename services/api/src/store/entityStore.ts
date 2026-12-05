@@ -2,7 +2,17 @@ import type { Db } from './db.js';
 import { ensurePolicySeed } from './policyStore.js';
 
 export interface EntityRow {
-  id: string; displayName: string; chainObjectId: string; capObjectId: string; originalPackageId: string;
+  id: string; displayName: string;
+  /** NULL for a company that has no on-chain anchor chain (yet). */
+  chainObjectId: string | null; capObjectId: string | null; originalPackageId: string | null;
+}
+
+/** The company as every entity-returning route shows it. */
+export function entityDTO(e: EntityRow): EntityRow {
+  return {
+    id: e.id, displayName: e.displayName, chainObjectId: e.chainObjectId,
+    capObjectId: e.capObjectId, originalPackageId: e.originalPackageId,
+  };
 }
 
 export function insertEntity(db: Db, e: EntityRow): void {
@@ -18,8 +28,8 @@ export function insertEntity(db: Db, e: EntityRow): void {
 function map(r: Record<string, unknown>): EntityRow {
   return {
     id: r.id as string, displayName: r.display_name as string,
-    chainObjectId: r.chain_object_id as string, capObjectId: r.cap_object_id as string,
-    originalPackageId: r.original_package_id as string,
+    chainObjectId: r.chain_object_id as string | null, capObjectId: r.cap_object_id as string | null,
+    originalPackageId: r.original_package_id as string | null,
   };
 }
 

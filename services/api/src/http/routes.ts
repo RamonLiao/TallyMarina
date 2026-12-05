@@ -8,10 +8,11 @@ import { ApiError, toEnvelope, entityNotFound, eventNotFound, exceptionNotFound,
 import { accountAccess, entityAccess, fromParam, fromQuery, fromBody, fromEventParam, fromExceptionParam, fromProposalParam } from './access.js';
 import type { AuthDeps } from '../auth/ports.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { registerTenancyRoutes } from './tenancyRoutes.js';
 import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
 import { AnchorError } from '../deps/anchorSvc.js';
-import { getEntity } from '../store/entityStore.js';
+import { getEntity, entityDTO } from '../store/entityStore.js';
 import { listEntitiesForAccount } from '../store/tenancyStore.js';
 import {
   listEvents, getEvent, listByStatus, setAiSuggestion, setDecision, markPosted, type EventRow,
@@ -303,6 +304,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
+  registerTenancyRoutes(app, { db, auth: deps.auth });
 
   // GET /policy/active — persisted policy (spec §5). ?entity is required (400 from the access
   // resolver), same as the write endpoints and /policy/history.
@@ -661,10 +663,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // 1. GET /entities
   app.get('/entities', { config: { access: accountAccess } }, async (req) => ({
-    entities: listEntitiesForAccount(db, req.auth!.accountId).map((e) => ({
-      id: e.id, displayName: e.displayName, chainObjectId: e.chainObjectId,
-      capObjectId: e.capObjectId, originalPackageId: e.originalPackageId,
-    })),
+    entities: listEntitiesForAccount(db, req.auth!.accountId).map(entityDTO),
   }));
 
   // Classify one event and persist the suggestion. AI failure never throws

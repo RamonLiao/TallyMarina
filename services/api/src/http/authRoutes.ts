@@ -13,6 +13,7 @@ import {
   findOrCreateAccount, upsertCredential, listCredentials, revokeCredential,
   insertAuthChallenge, getOpenAuthChallenge, consumeAuthChallenge,
 } from '../store/authStore.js';
+import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 
 export interface AuthRouteDeps { db: Db; auth: AuthDeps; cookieSecure: boolean }
 export type SessionInfo = { accountId: string; email: string };
@@ -86,6 +87,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRouteDeps): v
       if (!consumeAuthChallenge(db, ch.nonce, now)) throw invalidChallenge();
       const account = findOrCreateAccount(db, claims, now);
       upsertCredential(db, { accountId: account.id, address, kind: 'zklogin' }, now);
+      acceptInvitationsForEmail(db, account.id, account.email, now);
       return { account, session: createSession(db, account.id, now) };
     })();
     reply.setCookie(SESSION_COOKIE, result.session.token, {

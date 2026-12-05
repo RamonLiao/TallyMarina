@@ -52,6 +52,7 @@ export function openDb(path: string): Db {
       if (!/duplicate column/i.test((err as Error).message)) throw err;
     }
   }
+  ensureEntitiesChainNullable(db);
   ensureSnapshotSeqUnique(db);
   backfillPeriodIds(db);
   ensurePolicySeed(db);
@@ -87,4 +88,37 @@ function ensureSnapshotSeqUnique(db: Db): void {
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_entity_period_seq ' +
       'ON snapshots(entity_id, period_id, seq)',
   );
+}
+
+// Companies may exist without an on-chain anchor chain, so the three chain columns lose NOT NULL.
+// SQLite cannot ALTER a column constraint: follow the documented 12-step table rebuild
+// (https://www.sqlite.org/lang_altertable.html#otheralter). foreign_keys is switched off OUTSIDE the
+// transaction (it is a no-op inside one), the previous value is restored afterwards, and
+// foreign_key_check must come back empty or the whole rebuild is rolled back.
+const CHAIN_COLUMNS = ['chain_object_id', 'cap_object_id', 'original_package_id'];
+
+function ensureEntitiesChainNullable(db: Db): void {
+  const cols = db.prepare('PRAGMA table_info(entities)').all() as { name: string; notnull: number }[];
+  if (!cols.some((c) => CHAIN_COLUMNS.includes(c.name) && c.notnull === 1)) return;
+  const prevFk = db.pragma('foreign_keys', { simple: true }) as number;
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(`CREATE TABLE entities_new (
+        id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        chain_object_id TEXT,
+        cap_object_id TEXT,
+        original_package_id TEXT
+      )`);
+      db.exec(`INSERT INTO entities_new (id, display_name, chain_object_id, cap_object_id, original_package_id)
+               SELECT id, display_name, chain_object_id, cap_object_id, original_package_id FROM entities`);
+      db.exec('DROP TABLE entities');
+      db.exec('ALTER TABLE entities_new RENAME TO entities');
+      const bad = db.pragma('foreign_key_check') as unknown[];
+      if (bad.length > 0) throw new Error(`entities rebuild left ${bad.length} foreign key violation(s); rolled back`);
+    })();
+  } finally {
+    db.pragma(`foreign_keys = ${prevFk ? 'ON' : 'OFF'}`);
+  }
 }

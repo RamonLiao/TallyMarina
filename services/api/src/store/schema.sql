@@ -1,9 +1,9 @@
 CREATE TABLE IF NOT EXISTS entities (
   id TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
-  chain_object_id TEXT NOT NULL,
-  cap_object_id TEXT NOT NULL,
-  original_package_id TEXT NOT NULL
+  chain_object_id TEXT,
+  cap_object_id TEXT,
+  original_package_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -369,3 +369,9 @@ CREATE TABLE IF NOT EXISTS action_signature (id TEXT PRIMARY KEY, entity_id TEXT
   nonce TEXT NOT NULL UNIQUE, verified_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS membership (entity_id TEXT NOT NULL REFERENCES entities(id), account_id TEXT NOT NULL REFERENCES account(id),
   joined_at TEXT NOT NULL, PRIMARY KEY (entity_id, account_id));
+CREATE TABLE IF NOT EXISTS invitation (id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id), email TEXT NOT NULL,
+  invited_by TEXT NOT NULL, created_at TEXT NOT NULL, accepted_at TEXT, revoked_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS invitation_open ON invitation(entity_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS membership_log (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('create','invite','accept','revoke_invite','remove','leave')),
+  actor TEXT NOT NULL, subject_email TEXT NOT NULL, at TEXT NOT NULL);
