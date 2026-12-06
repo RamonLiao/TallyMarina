@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, addTestMember } from './helpers/app.js';
 import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
@@ -41,6 +41,7 @@ function payment(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase). Seed every date used below;
   // the value is irrelevant to the lot-fold assertions this file makes.
@@ -216,6 +217,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
   it('zero-events entity: empty groups, no 500', async () => {
     const app = await freshApp();
     insertEntity(app._db, { id: 'empty', displayName: 'Empty', chainObjectId: '0xe', capObjectId: '0xf', originalPackageId: '0xp' });
+    addTestMember(app._db, 'empty');
     const r = await app.inject({ method: 'GET', url: `/entities/empty/lots` });
     expect(r.statusCode).toBe(200);
     expect((r.json() as { groups: unknown[] }).groups).toEqual([]);

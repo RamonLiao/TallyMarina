@@ -1,15 +1,14 @@
 // services/api/test/recon.routes.test.ts
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEvent } from '../src/store/eventStore.js';
 import { insertJournalEntry } from '../src/store/journalStore.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { buildSessionApp } from './helpers/app.js';
 
 function mkApp(db: Db): FastifyInstance {
-  const app = Fastify();
-  registerRoutes(app, {
+  const app = buildSessionApp({
     db,
     cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x', exceptionLowConfidence: 0.85 } as never,
     classifyClient: {} as never,
@@ -48,19 +47,19 @@ describe('reconciliation routes', () => {
   });
 
   it('POST disposition rejects breakId with multiple pipes (400)', async () => {
-    const res = await app.inject({ method: 'POST', url: `/recon-breaks/${encodeURIComponent('0xa|0x2::sui::SUI|x')}/disposition`, payload: { state: 'resolved', reasonCode: 'error' } });
+    const res = await app.inject({ method: 'POST', url: `/entities/acme:pilot-001/recon-breaks/${encodeURIComponent('0xa|0x2::sui::SUI|x')}/disposition`, payload: { state: 'resolved', reasonCode: 'error' } });
     expect(res.statusCode).toBe(400);
   });
 
   it('POST disposition on a real material break persists with server decidedBy', async () => {
     const breakId = encodeURIComponent('0xacmeTreasury|0x2::sui::SUI');
-    const res = await app.inject({ method: 'POST', url: `/recon-breaks/${breakId}/disposition`, payload: { state: 'resolved', reasonCode: 'error', reasonNote: 'x', decidedBy: 'attacker' } });
+    const res = await app.inject({ method: 'POST', url: `/entities/acme:pilot-001/recon-breaks/${breakId}/disposition`, payload: { state: 'resolved', reasonCode: 'error', reasonNote: 'x', decidedBy: 'attacker' } });
     expect(res.statusCode).toBe(200);
-    expect(res.json().disposition.decidedBy).toBe('demo-controller'); // client value ignored
+    expect(res.json().disposition.decidedBy).toBe('test@example.com'); // client value ignored
   });
 
   it('POST disposition on forged breakId 404', async () => {
-    const res = await app.inject({ method: 'POST', url: `/recon-breaks/${encodeURIComponent('0xnope|0xfake::x::X')}/disposition`, payload: { state: 'resolved', reasonCode: 'error' } });
+    const res = await app.inject({ method: 'POST', url: `/entities/acme:pilot-001/recon-breaks/${encodeURIComponent('0xnope|0xfake::x::X')}/disposition`, payload: { state: 'resolved', reasonCode: 'error' } });
     expect(res.statusCode).toBe(404);
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useEntities, useReviewQueue, useCopilot, useDecide } from '../api/hooks';
+import { describeApprovalError } from '../api/client';
 import { useEntityCtx } from '../app/EntityContext';
 import { CopilotDock } from '../components/chrome/CopilotDock';
 import { DecideForm } from '../components/data/DecideForm';
@@ -69,6 +70,7 @@ export function ReviewStep() {
             decide.mutate({ eventId: current!.id, finalEventType, finalPurpose }, { onSuccess: () => setAdvice(null) })
           }
         />
+        {decide.isError && <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(decide.error)}</p>}
       </div>
       <CopilotDock advice={advice} loading={copilot.isPending} pose={pose} />
     </div>

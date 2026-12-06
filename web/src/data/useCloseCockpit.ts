@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseCockpitResponse } from '../api/types';
-import { API_BASE } from '../api/client';
+import { ApiClientError } from '../api/client';
+import { getCloseCockpit } from '../api/endpoints';
 
 interface FetchedState {
   entityId: string | null;
@@ -28,17 +29,15 @@ export function useCloseCockpit(entityId: string | null, periodId: string) {
     setLoading(true);
     setState(prev => ({ ...prev, error: undefined }));
     try {
-      const res = await fetch(
-        `${API_BASE}/entities/${encodeURIComponent(capturedEntityId)}/close-cockpit?periodId=${encodeURIComponent(capturedPeriodId)}`,
-      );
-      if (!res.ok) throw new Error(`close-cockpit ${res.status}`);
-      const json = await res.json() as CloseCockpitResponse;
+      const json = await getCloseCockpit(capturedEntityId, capturedPeriodId);
       if (gen === genRef.current) {
         setState({ entityId: capturedEntityId, periodId: capturedPeriodId, data: json });
       }
     } catch (e) {
       if (gen === genRef.current) {
-        setState({ entityId: capturedEntityId, periodId: capturedPeriodId, error: (e as Error).message });
+        // Keep the message the raw-fetch version showed for HTTP failures.
+        const msg = e instanceof ApiClientError ? `close-cockpit ${e.status}` : (e as Error).message;
+        setState({ entityId: capturedEntityId, periodId: capturedPeriodId, error: msg });
       }
     } finally {
       if (gen === genRef.current) setLoading(false);

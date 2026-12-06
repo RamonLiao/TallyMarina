@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
 import { openDb } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { loadConfig } from '../src/config.js';
 import { encodeOwnershipMessage } from '../src/onboarding/message.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
+import { buildSessionApp } from './helpers/app.js';
 
 const cfg = loadConfig({
   SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: '0xpkg',
@@ -24,8 +24,7 @@ const E = 'acme:pilot-001';
 beforeEach(async () => {
   const db = openDb(':memory:');
   insertEntity(db, { id: E, displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
-  app = Fastify();
-  registerRoutes(app, {
+  app = buildSessionApp({
     db, cfg, classifyClient: stub, copilotClient: stub,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -46,11 +45,11 @@ describe('onboarding routes', () => {
   it('full challenge → sign → verify round-trip flips ownership to verified', async () => {
     const kp = new Ed25519Keypair();
     const wallet = kp.toSuiAddress();
-    const ch = await app.inject({ method: 'POST', url: '/onboarding/challenge', payload: { wallet } });
+    const ch = await app.inject({ method: 'POST', url: `/entities/${E}/onboarding/challenge`, payload: { wallet } });
     const { nonce, expiresAt } = ch.json();
     const bytes = encodeOwnershipMessage({ entityId: E, wallet, nonce, expiresAt });
     const { signature } = await kp.signPersonalMessage(bytes);
-    const v = await app.inject({ method: 'POST', url: '/onboarding/verify', payload: { wallet, nonce, signature, connectedAccount: wallet } });
+    const v = await app.inject({ method: 'POST', url: `/entities/${E}/onboarding/verify`, payload: { wallet, nonce, signature, connectedAccount: wallet } });
     expect(v.statusCode).toBe(200);
     expect(v.json().verdict).toBe('VERIFIED');
     // wallet not a derived source → shows up as unlistedVerified
@@ -64,12 +63,12 @@ describe('onboarding routes', () => {
     const wallet = kp.toSuiAddress();
     const otherKp = new Ed25519Keypair();
     const otherWallet = otherKp.toSuiAddress();
-    const ch = await app.inject({ method: 'POST', url: '/onboarding/challenge', payload: { wallet } });
+    const ch = await app.inject({ method: 'POST', url: `/entities/${E}/onboarding/challenge`, payload: { wallet } });
     const { nonce, expiresAt } = ch.json();
     const bytes = encodeOwnershipMessage({ entityId: E, wallet, nonce, expiresAt });
     const { signature } = await kp.signPersonalMessage(bytes);
     const v = await app.inject({
-      method: 'POST', url: '/onboarding/verify',
+      method: 'POST', url: `/entities/${E}/onboarding/verify`,
       payload: { wallet, nonce, signature, connectedAccount: otherWallet },
     });
     expect(v.statusCode).toBe(400);

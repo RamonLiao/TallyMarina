@@ -1,11 +1,13 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { openDb, type Db } from '../../src/store/db.js';
 import { seed } from '../../src/store/seed.js';
-import { registerRoutes } from '../../src/http/routes.js';
+import { buildApp as buildApiApp, type AppDeps } from '../../src/app.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
+import { makeFakeAuth } from '../../test/helpers/auth.js';
+import { attachDefaultSession } from '../../test/helpers/app.js';
 import { loadConfig, type ApiConfig } from '../../src/config.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { makeGeminiClient } from '../../src/ai/geminiClient.js';
@@ -46,12 +48,13 @@ export async function buildApp(opts: BuildOpts = {}): Promise<{ app: FastifyInst
   if (opts.realChain) { grpc = makeGrpcAdapter(cfg); anchorAdapter = grpc.adapter; }
 
   const classifyClient = opts.classifyClient ?? stubClassify;
-  const app = Fastify();
-  registerRoutes(app, {
+  // Same wiring as the tests: real auth routes + access guard, a default test session on app.inject.
+  const deps: AppDeps = {
     db, cfg, classifyClient, copilotClient: stubClassify,
     anchorAdapter: anchorAdapter as never, mutex: makeEntityMutex(),
-    memory: new OffMemory(),
-  });
+    memory: new OffMemory(), auth: makeFakeAuth(), webOrigins: ['http://localhost:5173'],
+  };
+  const app = attachDefaultSession(buildApiApp(deps), deps);
   await app.ready();
   return { app, db, cfg, grpc };
 }

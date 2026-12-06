@@ -29,7 +29,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, addTestMember } from './helpers/app.js';
 import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion, markPosted } from '../src/store/eventStore.js';
@@ -62,6 +62,7 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase). Seed every date the tests
   // below use; the value is irrelevant to the tie-out identity assertions.

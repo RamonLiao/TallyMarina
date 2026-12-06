@@ -1,9 +1,9 @@
 CREATE TABLE IF NOT EXISTS entities (
   id TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
-  chain_object_id TEXT NOT NULL,
-  cap_object_id TEXT NOT NULL,
-  original_package_id TEXT NOT NULL
+  chain_object_id TEXT,
+  cap_object_id TEXT,
+  original_package_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -350,3 +350,32 @@ CREATE TABLE IF NOT EXISTS change_log (
   after       TEXT NOT NULL,
   reason      TEXT NOT NULL
 );
+
+-- Identity (1a): accounts, login identities, signing credentials, sessions, auth challenges.
+CREATE TABLE IF NOT EXISTS account (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS login_identity (provider TEXT NOT NULL, subject TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES account(id), created_at TEXT NOT NULL, PRIMARY KEY (provider, subject));
+CREATE TABLE IF NOT EXISTS credential (address TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES account(id),
+  kind TEXT NOT NULL CHECK (kind IN ('zklogin','wallet')), added_at TEXT NOT NULL, revoked_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS credential_active_address ON credential(address) WHERE revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES account(id),
+  created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_challenge (nonce TEXT PRIMARY KEY, purpose TEXT NOT NULL CHECK (purpose IN ('login','bind','action')),
+  account_id TEXT, entity_id TEXT, action TEXT, target TEXT, body_sha256 TEXT, address TEXT,
+  expires_at INTEGER NOT NULL, consumed_at INTEGER, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS action_signature (id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id),
+  account_id TEXT NOT NULL REFERENCES account(id), credential_address TEXT NOT NULL, scheme TEXT NOT NULL,
+  action TEXT NOT NULL, target TEXT NOT NULL, statement TEXT NOT NULL, signature TEXT NOT NULL,
+  nonce TEXT NOT NULL UNIQUE, verified_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS membership (entity_id TEXT NOT NULL REFERENCES entities(id), account_id TEXT NOT NULL REFERENCES account(id),
+  joined_at TEXT NOT NULL, PRIMARY KEY (entity_id, account_id));
+CREATE TABLE IF NOT EXISTS invitation (id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id), email TEXT NOT NULL,
+  invited_by TEXT NOT NULL, created_at TEXT NOT NULL, accepted_at TEXT, revoked_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS invitation_open ON invitation(entity_id, email) WHERE accepted_at IS NULL AND revoked_at IS NULL;
+CREATE TABLE IF NOT EXISTS membership_log (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('create','invite','accept','revoke_invite','remove','leave')),
+  actor TEXT NOT NULL, subject_email TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS entity_address (id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id),
+  chain TEXT NOT NULL CHECK (chain IN ('sui')), address TEXT NOT NULL, label TEXT,
+  added_by TEXT NOT NULL, added_at TEXT NOT NULL, removed_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS entity_address_active ON entity_address(entity_id, chain, address) WHERE removed_at IS NULL;

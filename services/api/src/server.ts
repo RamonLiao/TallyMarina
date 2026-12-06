@@ -1,19 +1,27 @@
-import Fastify from 'fastify';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { loadConfig } from './config.js';
+import { seedDemoAddresses } from './store/addressStore.js';
+import { seedDemoMembers } from './store/invitationStore.js';
 import { openDb } from './store/db.js';
 import { seed } from './store/seed.js';
-import { registerRoutes, DEFAULT_PERIOD } from './http/routes.js';
+import { DEFAULT_PERIOD } from './http/routes.js';
+import { buildApp } from './app.js';
 import { makeGeminiClient } from './ai/geminiClient.js';
 import { makeEntityMutex } from '@subledger/anchor-svc';
 import { makeGrpcAdapter } from './grpcClient.js';
 import type { FixtureBundle } from './deps/ingestion.js';
 import { makeTriageRunner, startTriageScheduler } from './triage/scheduler.js';
 import { createMemoryClient } from './triage/memory/factory.js';
+import { loadAuthConfig } from './auth/config.js';
+import { makeGoogleIdTokenVerifier } from './auth/adapters/idToken.js';
+import { makeEnokiAddressResolver } from './auth/adapters/enokiAddress.js';
+import { makeSuiSignatureVerifier } from './auth/adapters/suiSignature.js';
+import type { AuthDeps } from './auth/ports.js';
 
 const cfg = loadConfig();
+const authCfg = loadAuthConfig();
 const db = openDb(cfg.dbPath);
 const fixturePath = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'acme-pilot-001.events.json');
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as FixtureBundle;
@@ -23,26 +31,26 @@ seed(db, {
   entityCapId: cfg.entityCapId,
   originalPackageId: cfg.anchorOriginalPackageId,
 }, fixture);
+seedDemoMembers(db, cfg.entityId, authCfg.demoMemberEmails, Date.now());
+const seededAddresses = seedDemoAddresses(db, cfg.entityId, Date.now());
+if (seededAddresses.nonCanonical.length > 0) {
+  console.warn(`seed: ${seededAddresses.nonCanonical.length} seed address(es) are not valid Sui addresses and can never be ownership-verified`);
+}
 
 const { grpc, adapter } = makeGrpcAdapter(cfg);
+const auth: AuthDeps = {
+  idToken: makeGoogleIdTokenVerifier(authCfg.googleClientId),
+  zkAddress: makeEnokiAddressResolver(authCfg.enokiSecretKey),
+  signatures: makeSuiSignatureVerifier(grpc),
+  now: () => Date.now(),
+};
 const ai = makeGeminiClient(cfg.geminiApiKey);
 const mutex = makeEntityMutex();
 const memory = createMemoryClient(cfg, db);
 const triageRunner = makeTriageRunner({ db, cfg, client: ai, memory });
 startTriageScheduler(triageRunner, cfg.triageIntervalMs, cfg.entityId, DEFAULT_PERIOD);
 
-const app = Fastify({ logger: true });
-const LOCALHOST_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-app.addHook('onRequest', async (req, reply) => {
-  const origin = req.headers.origin;
-  if (origin && LOCALHOST_ORIGIN.test(origin)) {
-    reply.header('access-control-allow-origin', origin);
-    reply.header('access-control-allow-headers', 'content-type');
-    reply.header('access-control-allow-methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-  }
-});
-app.options('/*', async (_req, reply) => reply.code(204).send());
-registerRoutes(app, { db, cfg, classifyClient: ai, copilotClient: ai, anchorAdapter: adapter, grpc, mutex, triageRunner, memory });
+const app = buildApp({ db, cfg, classifyClient: ai, copilotClient: ai, anchorAdapter: adapter, grpc, mutex, triageRunner, memory, auth, webOrigins: authCfg.webOrigins });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.once(sig, () => { void memory.close().finally(() => process.exit(0)); });

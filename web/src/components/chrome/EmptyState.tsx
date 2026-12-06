@@ -9,12 +9,16 @@ export function EmptyState({
   body,
   cta,
   variant,
+  headingLevel = 2,
 }: {
   title?: string;
   body?: string;
   cta?: React.ReactNode;
   variant?: 'clear-seas' | 'pick-one';
+  /** Level of the title heading; 2 unless the empty state is the whole page (a gate view). */
+  headingLevel?: 1 | 2;
 }) {
+  const Heading = headingLevel === 1 ? 'h1' : 'h2';
   if (variant === 'clear-seas') {
     return (
       <div
@@ -42,9 +46,9 @@ export function EmptyState({
         <span className="es-mascot">
           <Mascot pose="celebrate" size={112} />
         </span>
-        <h2 className="es-title" style={{ margin: 0, fontSize: 'var(--text-2xl)', lineHeight: 'var(--leading-tight)', color: 'var(--ink)' }}>
+        <Heading className="es-title" style={{ margin: 0, fontSize: 'var(--text-2xl)', lineHeight: 'var(--leading-tight)', color: 'var(--ink)' }}>
           {title ?? 'Clear seas · 0 exceptions blocking close'}
-        </h2>
+        </Heading>
         <p
           className="es-body font-body"
           style={{ maxWidth: 460, color: 'var(--ink-soft)', margin: 0 }}
@@ -94,7 +98,7 @@ export function EmptyState({
       }}
     >
       <Mascot pose="sailing" size={96} />
-      <h2 style={{ margin: 0, fontSize: 'var(--text-2xl)', lineHeight: 'var(--leading-tight)' }}>{resolvedTitle}</h2>
+      <Heading style={{ margin: 0, fontSize: 'var(--text-2xl)', lineHeight: 'var(--leading-tight)' }}>{resolvedTitle}</Heading>
       <p className="font-body" style={{ maxWidth: 460, color: 'var(--ink-soft)', margin: 0 }}>
         {resolvedBody}
       </p>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ProposalDTO, ExceptionDTO } from '../../api/types';
+import { describeApprovalError } from '../../api/client';
 import { useAcceptProposal, useRejectProposal } from '../../api/hooks';
 
 export function AgentProposalCard({ proposal, exception, entityId }: {
@@ -14,7 +15,7 @@ export function AgentProposalCard({ proposal, exception, entityId }: {
   if (exception.anchoredReadOnly || terminal || proposal.status !== 'proposed') return null;
 
   const pending = accept.isPending || reject.isPending;
-  const err = (accept.error ?? reject.error) as Error | null;
+  const err = accept.error ?? reject.error;
 
   return (
     <div style={{
@@ -63,7 +64,7 @@ export function AgentProposalCard({ proposal, exception, entityId }: {
           </button>
         </div>
       )}
-      {err && <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{err.message}</p>}
+      {err && <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(err)}</p>}
     </div>
   );
 }

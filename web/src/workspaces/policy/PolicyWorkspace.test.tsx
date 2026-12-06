@@ -96,20 +96,18 @@ it('disables apply until recompute has run, then enables once reason is filled',
   expect(applyBtn).not.toBeDisabled();
 });
 
-it('applies coa mapping with reason + actor and shows the applied badge', async () => {
+it('applies coa mapping with reason and shows the applied badge', async () => {
   render(<PolicyWorkspace />);
   await waitFor(() => expect(screen.getAllByText('demo-ps-1').length).toBeGreaterThan(0));
 
   fireEvent.click(screen.getByText('Recompute preview'));
   const applyBtn = await screen.findByText('Apply to live mapping');
   fireEvent.change(screen.getByLabelText('remap reason'), { target: { value: 'fix mapping' } });
-  fireEvent.change(screen.getByLabelText('remap actor'), { target: { value: 'ops' } });
   fireEvent.click(applyBtn);
 
   await waitFor(() => expect(applyCoaMapping).toHaveBeenCalledWith(
     [{ eventType: 'DIGITAL_ASSET_RECEIPT', leg: 'L1', account: 'DigitalAssets' }],
     'fix mapping',
-    'ops',
   ));
   await waitFor(() => expect(screen.getByText(/Applied — mapping v3 \(rule r\)/)).toBeInTheDocument());
 });
@@ -223,13 +221,12 @@ it('UNKNOWN_ACCOUNT warning disables Apply', async () => {
   expect(applyBtn.title).toMatch(/UNKNOWN_ACCOUNT\/EMPTY_ACCOUNT/);
 });
 
-it('PolicyEditForm Apply calls applyPolicyChanges(changes, reason, actor) on the happy path', async () => {
+it('PolicyEditForm Apply calls applyPolicyChanges(changes, reason) on the happy path', async () => {
   render(<PolicyWorkspace />);
   await waitFor(() => expect(screen.getAllByText('demo-ps-1').length).toBeGreaterThan(0));
 
   fireEvent.change(screen.getByLabelText('accounting standard'), { target: { value: 'IFRS' } });
   fireEvent.change(screen.getByLabelText('policy change reason'), { target: { value: 'switch to IFRS' } });
-  fireEvent.change(screen.getByLabelText('policy change actor'), { target: { value: 'ops' } });
   fireEvent.click(screen.getByText('Apply policy changes'));
 
   await waitFor(() => expect(applyPolicyChanges).toHaveBeenCalledWith(
@@ -242,6 +239,5 @@ it('PolicyEditForm Apply calls applyPolicyChanges(changes, reason, actor) on the
       revaluationPolicy: 'cost',
     },
     'switch to IFRS',
-    'ops',
   ));
 });

@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertJournalEntry } from '../src/store/journalStore.js';
 import { insertEvent } from '../src/store/eventStore.js';
 import { insertAssetIfAbsent } from '../src/assets/store.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
+import { buildSessionApp } from './helpers/app.js';
 
 // GET /entities/:id/journal must join the asset registry onto each JE line as origDecimals /
 // origSource so the export can stamp an exact scaled quantity — and so it can refuse to build
@@ -63,8 +63,7 @@ beforeEach(async () => {
     decidedBy: null, reason: null, createdAt: 't',
   });
   seedJe(db);
-  app = Fastify();
-  registerRoutes(app, {
+  app = buildSessionApp({
     db, cfg, classifyClient: nullClient, copilotClient: nullClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },

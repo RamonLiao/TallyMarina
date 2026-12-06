@@ -3,9 +3,10 @@ import type { PolicyActiveDTO, JournalDTO, EventDTO, CoaRuleDTO } from '../../ap
 import { previewCoaRemap } from '../../lib/policyPreview';
 import type { PreviewResult, LineDiff } from '../../lib/policyPreview';
 import { CoaMappingTable } from './CoaMappingTable';
+import { describeApprovalError } from '../../api/client';
 import './policy.css';
 
-export function PreviewPanel({ policy, journal, events, onApply }: { policy: PolicyActiveDTO; journal: JournalDTO[]; events: EventDTO[]; onApply: (rules: CoaRuleDTO[], reason: string, actor: string) => Promise<void> }) {
+export function PreviewPanel({ policy, journal, events, onApply }: { policy: PolicyActiveDTO; journal: JournalDTO[]; events: EventDTO[]; onApply: (rules: CoaRuleDTO[], reason: string) => Promise<void> }) {
   const baseRules = policy.coaMapping.rules;
   // null = fail-closed backend (no default account); '' routes unmapped legs into the
   // existing EMPTY_ACCOUNT warning path so the preview surfaces them instead of hiding them.
@@ -13,7 +14,6 @@ export function PreviewPanel({ policy, journal, events, onApply }: { policy: Pol
   const [draft, setDraft] = useState<CoaRuleDTO[]>(() => baseRules.map((r) => ({ ...r })));
   const [result, setResult] = useState<PreviewResult | null>(null);
   const [reason, setReason] = useState('');
-  const [actor, setActor] = useState('controller');
   const [applyError, setApplyError] = useState<string>();
   const [applying, setApplying] = useState(false);
   const [applied, setApplied] = useState(false);
@@ -57,11 +57,11 @@ export function PreviewPanel({ policy, journal, events, onApply }: { policy: Pol
     setApplying(true);
     setApplyError(undefined);
     try {
-      await onApply(draft, reason, actor);
+      await onApply(draft, reason);
       setApplied(true);
       setResult(null);
     } catch (e) {
-      setApplyError((e as Error).message);
+      setApplyError(describeApprovalError(e));
     } finally {
       setApplying(false);
     }
@@ -131,13 +131,6 @@ export function PreviewPanel({ policy, journal, events, onApply }: { policy: Pol
               aria-label="remap reason"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-            />
-            <input
-              className="policy-coa-input"
-              placeholder="Actor"
-              aria-label="remap actor"
-              value={actor}
-              onChange={(e) => setActor(e.target.value)}
             />
             <button
               className="export-retry-btn"

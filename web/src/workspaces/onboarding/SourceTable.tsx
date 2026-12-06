@@ -20,7 +20,7 @@ function errMsg(code?: string): string {
 }
 
 export function SourceTable({ data, onVerified }: { data: OnboardingDTO; onVerified(): void }) {
-  const { account, status, errorCode, verify } = usePersonalWalletOwnership();
+  const { account, status, errorCode, verify } = usePersonalWalletOwnership(data.entity.id);
   const [activeWallet, setActiveWallet] = useState<string | null>(null);
 
   // Mirror the backend route guard (connectedAccount must match wallet) client-side so the most

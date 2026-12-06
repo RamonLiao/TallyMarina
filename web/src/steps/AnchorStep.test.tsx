@@ -1,11 +1,21 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { EntityProvider } from '../app/EntityContext';
 import * as endpoints from '../api/endpoints';
 
 const signAndExecute = vi.fn();
-vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet', signAndExecute }) }));
+const connectWallet = vi.fn();
+const SLUSH = { name: 'Slush', isEnoki: false };
+const GOOGLE = { name: 'Google', isEnoki: true };
+// The default is an external wallet, as in every test written before the picker existed.
+let walletState: { address: string | null; walletName: string | null; external: boolean } = { address: '0xwallet', walletName: 'Slush', external: true };
+vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ ...walletState, signAndExecute }) }));
+vi.mock('@mysten/dapp-kit-react', () => ({
+  useDAppKit: () => ({ connectWallet }),
+  useWallets: () => [GOOGLE, SLUSH],
+}));
+vi.mock('@mysten/enoki', () => ({ isEnokiWallet: (w: { isEnoki: boolean }) => w.isEnoki }));
 
 import { AnchorStep } from './AnchorStep';
 
@@ -14,7 +24,11 @@ function wrap(ui: React.ReactNode) {
   return <QueryClientProvider client={qc}><EntityProvider>{ui}</EntityProvider></QueryClientProvider>;
 }
 
-beforeEach(() => { signAndExecute.mockReset(); });
+beforeEach(() => {
+  signAndExecute.mockReset();
+  connectWallet.mockReset();
+  walletState = { address: '0xwallet', walletName: 'Slush', external: true };
+});
 
 it('snapshot → prepare → wallet sign(txKind) → confirm(digest, expectedSeq) in order', async () => {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
@@ -150,4 +164,84 @@ it('stale Freeze CTA reads "Freeze restatement (v{latestSnapshotSeq+1})", using 
 
   render(wrap(<AnchorStep anchorStaleness={{ stale: true, anchoredSeq: 2, anchoredRoot: '0xAR', currentRoot: '0xCR', latestSnapshotSeq: 5 }} />));
   expect(await screen.findByRole('button', { name: /freeze restatement \(v6\)/i })).toBeTruthy();
+});
+
+it('a company without an on-chain anchor chain says so and cannot anchor — never crashes or prints "null"', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'new-co', displayName: 'New Co', chainObjectId: null, capObjectId: null, originalPackageId: null }]);
+  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
+  vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
+  vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
+  const prepare = vi.spyOn(endpoints, 'prepareAnchor');
+
+  const { container } = render(wrap(<AnchorStep />));
+  expect(await screen.findByText('Anchoring is not available for this company yet.')).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole('button', { name: /freeze snapshot/i }));
+  expect(await screen.findByRole('button', { name: /anchor on-chain/i })).toBeDisabled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(container.textContent).not.toMatch(/null/);
+});
+
+const CHAIN_ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+const FROZEN = { id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' as const };
+const NOTE = "Anchoring is signed by the wallet that holds this company's anchor capability. Connect that wallet to anchor.";
+
+async function freeze(entity: Awaited<ReturnType<typeof endpoints.listEntities>>[number] = CHAIN_ENTITY) {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([entity]);
+  vi.spyOn(endpoints, 'snapshot').mockResolvedValue(FROZEN);
+  vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
+  vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
+  const view = render(wrap(<AnchorStep />));
+  await userEvent.click(await screen.findByRole('button', { name: /freeze snapshot/i }));
+  await screen.findByRole('button', { name: /anchor on-chain/i });
+  return view;
+}
+
+it('Google account: says which wallet must sign and offers "Connect external wallet"; the anchor button stays enabled', async () => {
+  walletState = { address: '0xgoogle', walletName: 'Google', external: false };
+  await freeze();
+  expect(screen.getByText(NOTE)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Connect external wallet' })).toBeInTheDocument();
+  expect(screen.getByText('Approvals are then signed with that wallet too — link it under Settings → Signing credentials.')).toBeInTheDocument();
+  expect(screen.queryByText(/Anchoring with/)).not.toBeInTheDocument();
+  expect(screen.queryByText('Connect a wallet to anchor.')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /anchor on-chain/i })).toBeEnabled();
+});
+
+it('no wallet at all: the same note and picker, and the anchor button stays disabled', async () => {
+  walletState = { address: null, walletName: null, external: false };
+  await freeze();
+  expect(screen.getByText(NOTE)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Connect external wallet' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /anchor on-chain/i })).toBeDisabled();
+});
+
+it('external wallet: no note, no picker, one line naming the wallet and its short address', async () => {
+  const address = `0x${'a'.repeat(64)}`;
+  walletState = { address, walletName: 'Slush', external: true };
+  await freeze();
+  expect(screen.getByText(`Anchoring with Slush (${address.slice(0, 6)}…${address.slice(-4)}).`)).toBeInTheDocument();
+  expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Connect external wallet' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/link it under Settings/)).not.toBeInTheDocument();
+});
+
+it('a company without an anchor chain shows neither the note nor the picker', async () => {
+  walletState = { address: '0xgoogle', walletName: 'Google', external: false };
+  await freeze({ id: 'new-co', displayName: 'New Co', chainObjectId: null, capObjectId: null, originalPackageId: null });
+  expect(screen.getByText('Anchoring is not available for this company yet.')).toBeInTheDocument();
+  expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Connect external wallet' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/link it under Settings/)).not.toBeInTheDocument();
+});
+
+it('choosing a wallet in the picker connects exactly that wallet object', async () => {
+  walletState = { address: '0xgoogle', walletName: 'Google', external: false };
+  connectWallet.mockResolvedValue(undefined);
+  await freeze();
+  await userEvent.click(screen.getByRole('button', { name: 'Connect external wallet' }));
+  const picker = screen.getByRole('group', { name: 'External wallets' });
+  expect(within(picker).getAllByRole('button').map((b) => b.textContent)).toEqual(['Slush']);
+  await userEvent.click(within(picker).getByRole('button', { name: 'Slush' }));
+  expect(connectWallet).toHaveBeenCalledTimes(1);
+  expect(connectWallet.mock.calls[0]![0].wallet).toBe(SLUSH);
 });

@@ -1,3 +1,7 @@
+import { useEffect, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEntities } from './api/hooks';
+import { CreateCompany } from './app/CreateCompany';
 import { EntityProvider, useEntityCtx } from './app/EntityContext';
 import { WorkspaceProvider, useWorkspace } from './app/WorkspaceContext';
 import { WORKSPACES } from './app/workspaces';
@@ -22,6 +26,8 @@ import { ExportWorkspace } from './workspaces/export/ExportWorkspace';
 import { PolicyWorkspace } from './workspaces/policy/PolicyWorkspace';
 import { OnboardingWorkspace } from './workspaces/onboarding/OnboardingWorkspace';
 import { ReportsWorkspace } from './workspaces/reports/ReportsWorkspace';
+import { SettingsWorkspace } from './workspaces/settings/SettingsWorkspace';
+import { ActionSignerBridge } from './auth/ActionSignerBridge';
 
 function CloseWorkspace() {
   const { step, entity, periodId } = useEntityCtx();
@@ -57,6 +63,7 @@ function WorkspaceContent() {
   if (activeWorkspace === 'export') return <ExportWorkspace entityId={entity?.id ?? ''} />;
   if (activeWorkspace === 'policy') return <PolicyWorkspace />;
   if (activeWorkspace === 'onboarding') return <OnboardingWorkspace />;
+  if (activeWorkspace === 'settings') return <SettingsWorkspace />;
   if (activeWorkspace === 'reports') return <ReportsWorkspace entityId={entity?.id ?? ''} periodId={periodId} />;
   const meta = WORKSPACES.find((w) => w.id === activeWorkspace);
   return (
@@ -65,6 +72,46 @@ function WorkspaceContent() {
       body="此工作面尚未啟用。目前 demo 的可操作流程在 Close workspace。"
     />
   );
+}
+
+/**
+ * Decides what the signed-in person sees before any workspace: the company list loading, a failed
+ * load, no company yet (create one), several companies and none picked, or the workspace itself.
+ * Selection is only touched on a settled list, so a refetch in flight cannot re-select a company
+ * the user just left or deselect one they just created.
+ */
+function CompanyGate({ children }: { children: ReactNode }) {
+  const { data: entities, isLoading, isFetching, refetch } = useEntities();
+  const { entity, setEntity } = useEntityCtx();
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    if (!entities || isFetching) return;
+    if (entity && !entities.some((e) => e.id === entity.id)) {
+      // Access to the company is gone: drop it and everything cached under its id.
+      setEntity(null);
+      qc.removeQueries({ predicate: (q) => q.queryKey.includes(entity.id) });
+      return;
+    }
+    if (!entity && entities.length === 1) setEntity(entities[0]!);
+  }, [entities, isFetching, entity, setEntity, qc]);
+
+  if (isLoading) return <p className="font-body" role="status">Loading…</p>;
+  if (!entities) {
+    return (
+      <>
+        <h1 className="workspace-title">Your companies</h1>
+        <div role="alert" className="font-body">
+          <p>Could not load your companies.</p>
+          <button type="button" className="btn-primary" onClick={() => { void refetch(); }}>Retry</button>
+        </div>
+      </>
+    );
+  }
+  if (entity) return <><WorkspaceHeader />{children}</>;
+  if (entities.length === 0) return <CreateCompany />;
+  if (entities.length > 1) return <EmptyState title="Select a company" body="Choose a company from the switcher above." headingLevel={1} />;
+  return null; // exactly one company: the effect above is selecting it
 }
 
 function Shell() {
@@ -101,8 +148,7 @@ function Shell() {
           aria-label="TallyMarina"
           style={{ flex: 1, minWidth: 0, padding: 'var(--space-4) clamp(16px, 4vw, 48px) var(--space-10)' }}
         >
-          <WorkspaceHeader />
-          <WorkspaceContent />
+          <CompanyGate><WorkspaceContent /></CompanyGate>
         </main>
       </div>
     </>
@@ -112,6 +158,7 @@ function Shell() {
 export default function App() {
   return (
     <EntityProvider>
+      <ActionSignerBridge />
       {/* NOTE: workspace state is intentionally NON-URL (Context, not routes).
           Browser back from /app returns to the "/" landing and unmounts these
           providers — that's by design, not a bug. */}

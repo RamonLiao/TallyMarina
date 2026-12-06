@@ -61,16 +61,16 @@ export function usePolicyData(entityId: string) {
   // Mutations: throw on API error (caller renders the message — never swallow),
   // and on success await refetch() before resolving so consumers see fresh data.
   const applyPolicyChanges = useCallback(
-    async (changes: Partial<PolicyDocDTO>, reason: string, actor: string) => {
-      await patchPolicySet({ entity: entityId, actor, reason, changes });
+    async (changes: Partial<PolicyDocDTO>, reason: string) => {
+      await patchPolicySet({ entity: entityId, reason, changes });
       await refetch();
     },
     [entityId, refetch],
   );
 
   const applyCoaMapping = useCallback(
-    async (rules: CoaRuleDTO[], reason: string, actor: string) => {
-      await putCoaMapping({ entity: entityId, actor, reason, rules });
+    async (rules: CoaRuleDTO[], reason: string) => {
+      await putCoaMapping({ entity: entityId, reason, rules });
       await refetch();
     },
     [entityId, refetch],

@@ -4,13 +4,13 @@
  * Landing page is already the Close cockpit. No nav needed.
  * Asserts exactly 6 .light-card elements and that each has a valid state class.
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, loginAs, DEMO_MEMBER } from './fixtures/auth';
 import { expectBrassPill } from './helpers';
 
 const VALID_STATE_CLASSES = ['light--green', 'light--red', 'light--derived', 'light--mock'] as const;
 
 test('S4 — exactly 6 light-cards in lights-grid', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
 
   // Wait for the lights grid to appear
   await page.locator('.lights-grid').waitFor({ state: 'visible', timeout: 10_000 });
@@ -20,7 +20,7 @@ test('S4 — exactly 6 light-cards in lights-grid', async ({ page }) => {
 });
 
 test('S4 — every light-card has a valid state class', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
   await page.locator('.lights-grid').waitFor({ state: 'visible', timeout: 10_000 });
 
   const cards = page.locator('.lights-grid .light-card');
@@ -35,7 +35,7 @@ test('S4 — every light-card has a valid state class', async ({ page }) => {
 });
 
 test('S4 — light-card colors are themed (non-default)', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
   await page.locator('.lights-grid').waitFor({ state: 'visible', timeout: 10_000 });
 
   const cards = page.locator('.lights-grid .light-card');
@@ -53,7 +53,7 @@ test('S4 — light-card colors are themed (non-default)', async ({ page }) => {
 });
 
 test('S4 — lock CTA is brass pill (btn-primary)', async ({ page }) => {
-  await page.goto('/');
+  await loginAs(page, DEMO_MEMBER);
   await page.locator('.lock-panel').waitFor({ state: 'visible', timeout: 10_000 });
 
   const lockBtn = page.locator('.lock-panel button.btn-primary');

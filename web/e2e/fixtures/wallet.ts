@@ -160,3 +160,143 @@ export async function installMockWallet(
     { addr: address, sigMode: signResult, auto: autoConnect },
   );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Test wallets for the identity e2e (see fixtures/auth.ts for how they are driven).
+//
+// Two wallet-standard wallets are registered from an init script:
+//   - "E2E Google (test)": carries `enoki:getMetadata` (provider google) and `enoki:getSession`, so the app's REAL
+//     `isEnokiWallet` / `isGoogleWallet` accept it. `enoki:getSession` returns a token the fake IdP signed for this
+//     wallet's address, and only while the wallet is "connected".
+//   - "E2E Wallet": a plain (non-Enoki) wallet, the stand-in for an extension wallet.
+// Private keys never enter the page: signing is delegated to Node through `window.__e2e_sign`.
+// The connected flag is kept in the page's localStorage (address + public key only, no token, no key) so a
+// reload keeps the wallet connected the way Enoki's own stored session does.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const TEST_GOOGLE_WALLET_NAME = 'E2E Google (test)';
+export const TEST_EXTERNAL_WALLET_NAME = 'E2E Wallet';
+
+export interface TestWalletBinding {
+  /** Called by the page at connect time: the identity (address + public key) currently behind this wallet. */
+  identity(name: string): Promise<{ address: string; publicKey: string }>;
+  /** A fresh token from the fake IdP for this wallet's address, or null when the wallet has no token (non-Enoki). */
+  token(name: string): Promise<string | null>;
+  /** Signs a personal message with the wallet's Ed25519 key. `message` is base64. */
+  sign(name: string, address: string, message: string): Promise<{ bytes: string; signature: string }>;
+}
+
+export async function installTestWallets(page: Page, binding: TestWalletBinding): Promise<void> {
+  await page.exposeFunction('__e2e_identity', (name: string) => binding.identity(name));
+  await page.exposeFunction('__e2e_token', (name: string) => binding.token(name));
+  await page.exposeFunction('__e2e_sign', (name: string, address: string, message: string) =>
+    binding.sign(name, address, message));
+
+  await page.addInitScript(
+    ({ googleName, externalName }: { googleName: string; externalName: string }) => {
+      type W = Record<string, (...a: never[]) => unknown>;
+      const w = window as unknown as W & Record<string, unknown>;
+      const ICON = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=';
+      const b64ToBytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+      const bytesToB64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+      const log: string[] = [];
+      (w as Record<string, unknown>)['__e2e_calls'] = log;
+
+      function makeWallet(name: string, enoki: boolean) {
+        const key = `e2e-wallet:${name}`;
+        const listeners: Array<(p: unknown) => void> = [];
+        const read = (): { address: string; publicKey: string } | null => {
+          try { return JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { return null; }
+        };
+        const toAccount = (s: { address: string; publicKey: string }) => ({
+          address: s.address,
+          publicKey: b64ToBytes(s.publicKey),
+          chains: ['sui:testnet', 'sui:mainnet'],
+          features: ['sui:signPersonalMessage', 'sui:signTransaction', 'sui:signAndExecuteTransaction'],
+          label: name,
+          icon: ICON,
+        });
+        const emit = () => { const accounts = wallet.accounts; listeners.forEach((l) => l({ accounts })); };
+        const notSupported = async () => { throw new Error('not supported in e2e'); };
+
+        const features: Record<string, unknown> = {
+          'standard:connect': {
+            version: '1.0.0',
+            connect: async (input?: { silent?: boolean }) => {
+              log.push(`${name}:connect${input?.silent ? ':silent' : ''}`);
+              if (read() === null && !input?.silent) {
+                const id = await (w['__e2e_identity'] as unknown as (n: string) => Promise<{ address: string; publicKey: string }>)(name);
+                localStorage.setItem(key, JSON.stringify(id));
+                emit();
+              }
+              return { accounts: wallet.accounts };
+            },
+          },
+          'standard:disconnect': {
+            version: '1.0.0',
+            disconnect: async () => {
+              log.push(`${name}:disconnect`);
+              localStorage.removeItem(key);
+              emit();
+            },
+          },
+          'standard:events': {
+            version: '1.0.0',
+            on: (event: string, cb: (p: unknown) => void) => {
+              if (event !== 'change') return () => {};
+              listeners.push(cb);
+              return () => { const i = listeners.indexOf(cb); if (i >= 0) listeners.splice(i, 1); };
+            },
+          },
+          'sui:signPersonalMessage': {
+            version: '1.1.0',
+            signPersonalMessage: async ({ message, account }: { message: Uint8Array; account: { address: string } }) => {
+              log.push(`${name}:signPersonalMessage`);
+              const s = read();
+              if (!s) throw new Error('wallet not connected');
+              if (account?.address !== s.address) throw new Error(`account ${account?.address} is not the connected account`);
+              return (w['__e2e_sign'] as unknown as (n: string, a: string, m: string) => Promise<{ bytes: string; signature: string }>)(
+                name, s.address, bytesToB64(message));
+            },
+          },
+          'sui:signTransaction': { version: '2.0.0', signTransaction: notSupported },
+          'sui:signAndExecuteTransaction': { version: '2.0.0', signAndExecuteTransaction: notSupported },
+        };
+        if (enoki) {
+          features['enoki:getMetadata'] = { version: '1.0.0', getMetadata: () => ({ provider: 'google' }) };
+          features['enoki:getSession'] = {
+            version: '1.0.0',
+            getSession: async () => {
+              log.push(`${name}:getSession`);
+              if (read() === null) return null;
+              const jwt = await (w['__e2e_token'] as unknown as (n: string) => Promise<string | null>)(name);
+              return jwt ? { jwt } : null;
+            },
+          };
+        }
+        const wallet = {
+          version: '1.0.0',
+          name,
+          icon: ICON,
+          chains: ['sui:testnet', 'sui:mainnet'],
+          get accounts() { const s = read(); return s ? [toAccount(s)] : []; },
+          features,
+        };
+        return wallet;
+      }
+
+      const wallets = [makeWallet(googleName, true), makeWallet(externalName, false)];
+      const seen = new WeakSet<object>();
+      const registerAll = (api: { register: (w: unknown) => void }) => {
+        if (seen.has(api)) return; // one registration per registry, however many events reach us
+        seen.add(api);
+        wallets.forEach((x) => api.register(x));
+      };
+      window.dispatchEvent(new CustomEvent('wallet-standard:register-wallet', { detail: registerAll }));
+      window.addEventListener('wallet-standard:app-ready', (e: Event) => {
+        registerAll((e as CustomEvent).detail as { register: (w: unknown) => void });
+      });
+    },
+    { googleName: TEST_GOOGLE_WALLET_NAME, externalName: TEST_EXTERNAL_WALLET_NAME },
+  );
+}

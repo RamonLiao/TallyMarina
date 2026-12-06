@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent } from '../src/store/eventStore.js';
+import { bindAddress } from '../src/store/addressStore.js';
 import { deriveSources } from '../src/onboarding/sources.js';
 import { DEMO_OWNED_WALLET } from '../src/onboarding/constants.js';
 
@@ -12,34 +13,41 @@ beforeEach(() => {
   insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
 });
 
+function bind(address: string) {
+  bindAddress(db, E, address.toLowerCase(), null, 'test', 0);
+}
 function addEvent(id: string, wallet: string) {
   insertEvent(db, { id, entityId: E, rawJson: JSON.stringify({ wallet, eventTime: '2026-05-01T00:00:00Z' }) });
 }
 
 describe('deriveSources', () => {
-  it('returns distinct wallets ∪ DEMO_OWNED_WALLET with counts', () => {
-    addEvent('e1', '0xacmeTreasury');
-    addEvent('e2', '0xacmeTreasury');
-    addEvent('e3', '0xcustomerA');
+  it('returns the bound addresses with their event counts (unbound event wallets are not listed)', () => {
+    const treasury = '0x' + 'a1'.repeat(32);
+    const customer = '0x' + 'c2'.repeat(32);
+    bind(treasury); bind(customer); bind(DEMO_OWNED_WALLET);
+    addEvent('e1', treasury);
+    addEvent('e2', treasury);
+    addEvent('e3', customer);
+    addEvent('e4', '0x' + 'd3'.repeat(32));
     const s = deriveSources(db, E);
-    const treasury = s.find((x) => x.wallet === '0xacmeTreasury');
-    expect(treasury?.eventCount).toBe(2);
-    expect(s.some((x) => x.wallet === '0xcustomerA')).toBe(true);
+    expect(s.find((x) => x.wallet === treasury)?.eventCount).toBe(2);
+    expect(s.some((x) => x.wallet === customer)).toBe(true);
+    expect(s).toHaveLength(3);
     const demo = s.find((x) => x.wallet === DEMO_OWNED_WALLET);
     expect(demo?.isDemoOwned).toBe(true);
     expect(demo?.eventCount).toBe(0);
   });
 
   it('returns sorted by wallet', () => {
-    addEvent('e1', '0xZZZ');
-    addEvent('e2', '0xAAA');
+    bind('0x' + 'f'.repeat(64)); bind('0x' + 'a'.repeat(64));
     const s = deriveSources(db, E);
     const wallets = s.map((x) => x.wallet);
     expect(wallets).toEqual([...wallets].sort());
   });
 
-  it('throws when an event has no wallet in rawJson', () => {
+  it('an event without a wallet does not break the list and counts for no address', () => {
+    bind('0x' + 'a'.repeat(64));
     insertEvent(db, { id: 'bad', entityId: E, rawJson: JSON.stringify({ other: 'field', eventTime: '2026-05-01T00:00:00Z' }) });
-    expect(() => deriveSources(db, E)).toThrow('no wallet');
+    expect(deriveSources(db, E)).toEqual([{ wallet: '0x' + 'a'.repeat(64), eventCount: 0, isDemoOwned: false }]);
   });
 });

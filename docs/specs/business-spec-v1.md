@@ -2,6 +2,10 @@
 
 版本：v1.0　日期：2026-07-11　狀態：Draft
 
+> **2026-12-05 方向修訂（rev4）**：定位、ICP、ERP 目標、本位幣範圍、分期已被
+> `docs/superpowers/specs/2026-12-05-product-reaim-stablecoin-design.md` 修訂，
+> 本冊正文尚未改寫；兩者衝突時以該文件為準。
+
 ## §1 產品定位與問題陳述
 
 **一句話定位**：

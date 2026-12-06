@@ -43,7 +43,7 @@ export async function run(): Promise<void> {
   for (const b of openMaterialRows) {
     const rawId = encodeReconBreakId(b.wallet, b.coinType);
     const urlId = encodeURIComponent(rawId);
-    const dr = await inject(app, 'POST', `/recon-breaks/${urlId}/disposition`, {
+    const dr = await inject(app, 'POST', `/entities/${entity}/recon-breaks/${urlId}/disposition`, {
       state: 'resolved',
       reasonCode: 'timing',
       periodId,

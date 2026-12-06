@@ -2,7 +2,8 @@
  * Shared test helpers for route tests.
  * Extends the buildTestApp factory with seed helpers for snapshots and anchors.
  */
-export { buildTestApp, TEST_ENTITY_ID } from './helpers/app.js';
+export { buildTestApp, TEST_ENTITY_ID, addTestMember, testDeps } from './helpers/app.js';
+import { addTestMember } from './helpers/app.js';
 import { insertEntity, type EntityRow } from '../src/store/entityStore.js';
 import { insertSnapshot, type SnapshotRow } from '../src/store/snapshotStore.js';
 import { insertAnchor, type AnchorRow } from '../src/store/anchorStore.js';
@@ -23,6 +24,7 @@ export function seedEntity(
     capObjectId: overrides?.capObjectId ?? '0xcap',
     originalPackageId: overrides?.originalPackageId ?? '0xpkg',
   });
+  addTestMember(db, id);
 }
 
 /**

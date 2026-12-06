@@ -4,7 +4,7 @@ import { postOnboardingChallenge, postOnboardingVerify } from '../api/endpoints'
 
 type Status = 'idle' | 'awaiting-signature' | 'verifying' | 'verified' | 'error';
 
-export function usePersonalWalletOwnership() {
+export function usePersonalWalletOwnership(entityId: string) {
   const dAppKit = useDAppKit();
   const account = useCurrentAccount();
   const [status, setStatus] = useState<Status>('idle');
@@ -14,10 +14,10 @@ export function usePersonalWalletOwnership() {
     setErrorCode(undefined);
     try {
       setStatus('awaiting-signature');
-      const { nonce, message } = await postOnboardingChallenge(wallet);
+      const { nonce, message } = await postOnboardingChallenge(entityId, wallet);
       const { signature } = await dAppKit.signPersonalMessage({ message: new TextEncoder().encode(message) });
       setStatus('verifying');
-      await postOnboardingVerify({ wallet, nonce, signature, connectedAccount: account?.address ?? wallet });
+      await postOnboardingVerify(entityId, { wallet, nonce, signature, connectedAccount: account?.address ?? wallet });
       setStatus('verified');
       return true;
     } catch (e) {
@@ -25,7 +25,7 @@ export function usePersonalWalletOwnership() {
       setStatus('error');
       return false;
     }
-  }, [dAppKit, account]);
+  }, [dAppKit, account, entityId]);
 
   const reset = useCallback(() => { setStatus('idle'); setErrorCode(undefined); }, []);
 

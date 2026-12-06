@@ -4,7 +4,7 @@ import { openDb, type Db } from '../../src/store/db.js';
 import { buildCockpit } from '../../src/periodLock/cockpit.js';
 import { hasAnchoredSnapshotForPeriod } from '../../src/store/snapshotStore.js';
 import { ensurePolicySeed } from '../../src/store/policyStore.js';
-import { buildTestApp } from '../helpers/app.js';
+import { buildTestApp, addTestMember } from '../helpers/app.js';
 import { insertEntity } from '../../src/store/entityStore.js';
 import { registerTestAsset } from '../helpers/registerTestAsset.js';
 import { insertEvent, setAiSuggestion } from '../../src/store/eventStore.js';
@@ -135,6 +135,7 @@ describe('completeness light (Task 5): real via buildRollForward', () => {
   async function freshApp(entityId: string): Promise<FastifyInstance & { _db: Db }> {
     const app = await buildTestApp(false);
     insertEntity(app._db, { id: entityId, displayName: 'X', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, entityId);
     registerTestAsset(app._db, entityId, SUI, 0);
     return app;
   }

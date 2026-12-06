@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { DEMO_COA_RULES } from '../src/http/policyConstants.js';
+import { buildSessionApp } from './helpers/app.js';
 
 const cfg = loadConfig({
   SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: '0xpkg',
@@ -31,8 +31,7 @@ beforeEach(async () => {
   db = openDb(':memory:');
   insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xchain', capObjectId: '0xcap', originalPackageId: '0xpkg' });
   ensurePolicySeed(db);
-  app = Fastify();
-  registerRoutes(app, {
+  app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },

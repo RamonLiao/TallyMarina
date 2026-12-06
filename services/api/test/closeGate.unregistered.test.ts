@@ -17,12 +17,11 @@
 //   4. reconDTO summary tally     — summary.unregistered     (describe 'reconDTO registry tally')
 //   5. cockpit registry light     — lights[key='registry']   (describe 'cockpit registry light')
 import { describe, it, expect, afterEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, type Db } from '../src/store/db.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { unregisteredAssetBlockers } from '../src/reconciliation/collect.js';
 import { applyReconDisposition } from '../src/reconciliation/disposition.js';
@@ -30,6 +29,7 @@ import { loadReconFixture } from '../src/reconciliation/fixture.js';
 import { buildCockpit } from '../src/periodLock/cockpit.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
+import { buildSessionApp } from './helpers/app.js';
 
 const EID = 'acme:pilot-001';
 const PERIOD = '2026-Q2';
@@ -78,8 +78,7 @@ function dismissAllBreaks(db: Db): void {
 }
 
 async function buildApp(db: Db): Promise<FastifyInstance> {
-  const app = Fastify();
-  registerRoutes(app, {
+  const app = buildSessionApp({
     db,
     cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x' } as never,
     classifyClient: {} as never, copilotClient: {} as never,

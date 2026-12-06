@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ConnectButton } from '@mysten/dapp-kit-react/ui';
+import { AccountMenu } from './AccountMenu';
 import { WorkspaceNavList } from './WorkspaceNavList';
 
 const FOCUSABLE = 'button, [href], select, input, textarea, [tabindex]:not([tabindex="-1"])';
@@ -121,9 +121,7 @@ export function NavDrawer() {
             aria-modal="true"
             aria-label="Workspaces"
           >
-            {/* wallet-slot establishes the stacking context dapp-kit's popover
-                needs — see the .wallet-slot comment in base.css. */}
-            <div className="wallet-slot"><ConnectButton /></div>
+            <AccountMenu />
             <hr className="nav-drawer-sep" />
             <WorkspaceNavList onNavigate={close} />
           </div>

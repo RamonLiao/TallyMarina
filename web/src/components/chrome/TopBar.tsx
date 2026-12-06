@@ -1,9 +1,9 @@
 import { Link } from 'react-router-dom';
-import { ConnectButton } from '@mysten/dapp-kit-react/ui';
 import { Mascot } from './Mascot';
 import { EntitySwitcher } from './EntitySwitcher';
 import { PeriodPill } from './PeriodPill';
 import { NavDrawer } from './NavDrawer';
+import { AccountMenu } from './AccountMenu';
 
 // All layout, colour and type live in base.css .topbar* so the mobile reflow
 // is a clean media query rather than an !important fight with inline styles.
@@ -21,7 +21,7 @@ export function TopBar() {
           <PeriodPill />
         </div>
         <div className="wallet-slot topbar-wallet">
-          <ConnectButton />
+          <AccountMenu />
         </div>
       </div>
     </header>

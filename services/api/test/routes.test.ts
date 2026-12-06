@@ -1,10 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
 import { seed } from '../src/store/seed.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { createRequire } from 'node:module';
@@ -17,6 +16,7 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { deriveEntityRef } from '../src/deps/anchorSvc.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { buildSessionApp } from './helpers/app.js';
 
 // Fixture recon breaks that need dismissal before any snapshot can proceed.
 const RECON_BREAKS = [
@@ -73,8 +73,7 @@ beforeEach(async () => {
     priceMinor: '100', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
   });
   registerAcmeFixtureAssets(db, cfg.entityId); // registry close-gate precondition (assets have known scale)
-  app = Fastify();
-  registerRoutes(app, {
+  app = buildSessionApp({
     db, cfg, classifyClient, copilotClient: classifyClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -114,8 +113,7 @@ describe('REST contract', () => {
     const errClient: GeminiClient = {
       async generateJson() { throw new Error('upstream down'); },
     };
-    const app2 = Fastify();
-    registerRoutes(app2, {
+    const app2 = buildSessionApp({
       db, cfg, classifyClient: errClient, copilotClient: errClient,
       anchorAdapter: null as never,
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -350,8 +348,7 @@ describe('REST contract', () => {
         return { eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'X', counterparty: null, confidence: 0.5, reasoning: 'r' } as never;
       },
     };
-    const app3 = Fastify();
-    registerRoutes(app3, {
+    const app3 = buildSessionApp({
       db, cfg, classifyClient: lowClient, copilotClient: lowClient,
       anchorAdapter: null as never,
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -416,8 +413,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
       manifestJson: '{}', manifestHash: VALID_HASH, merkleRoot: VALID_ROOT,
       leafCount: 1, supersedesSeq: 0, seq: 1,
     });
-    anchorApp = Fastify();
-    registerRoutes(anchorApp, {
+    anchorApp = buildSessionApp({
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter(),
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -461,8 +457,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
 
   // I2: confirm with matching seq returns AnchorDTO — adapter must return seq=1 (matching expectedSeq=1)
   it('I2: confirm with matching seq returns {anchor: AnchorDTO}', async () => {
-    const confirmApp = Fastify();
-    registerRoutes(confirmApp, {
+    const confirmApp = buildSessionApp({
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter({ seq: 1n }), // getChainState returns seq=1, expectedSeq=1
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -482,8 +477,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
 
   // I2: confirm with seq mismatch → 409 SEQ_MISMATCH; snapshot stays FROZEN
   it('I2: confirm with seq mismatch → 409 SEQ_MISMATCH; snapshot stays FROZEN', async () => {
-    const mismatchApp = Fastify();
-    registerRoutes(mismatchApp, {
+    const mismatchApp = buildSessionApp({
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter({ seqMismatch: true }),
       mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -505,8 +499,7 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
   // M2: 500 handler sends generic message, not err.message
   it('M2: 500 error envelope has generic "Internal error" message (not raw err.message)', async () => {
     // Cause an unhandled error by making the mutex throw a plain Error (not ApiError/AnchorError/StateError/SnapshotError)
-    const throwingApp = Fastify();
-    registerRoutes(throwingApp, {
+    const throwingApp = buildSessionApp({
       db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
       anchorAdapter: buildFakeAdapter(),
       mutex: {

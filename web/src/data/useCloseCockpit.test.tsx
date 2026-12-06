@@ -16,7 +16,7 @@ const makePayload = (status = 'OPEN') => ({
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true,
-    json: async () => makePayload(),
+    text: async () => JSON.stringify(makePayload()),
   })) as unknown as typeof fetch);
 });
 
@@ -109,7 +109,7 @@ it('in-flight prior-entity fetch resolving after entityId switch never surfaces 
   await act(async () => {
     resolveFetch({
       ok: true,
-      json: async () => makePayload('LOCKED'),
+      text: async () => JSON.stringify(makePayload('LOCKED')),
     });
     // Let microtasks/promises settle.
     await Promise.resolve();
@@ -131,7 +131,7 @@ it('error is also gated — prior entity error does not bleed', async () => {
 
   entityId = 'e2';
   // Replace fetch with a success for e2 before rerender.
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => makePayload() })) as unknown as typeof fetch);
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => JSON.stringify(makePayload()) })) as unknown as typeof fetch);
   rerender();
 
   // Reject the original e1 fetch (out of order).

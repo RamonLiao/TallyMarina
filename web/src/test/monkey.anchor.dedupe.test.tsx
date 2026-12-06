@@ -14,7 +14,7 @@ import { EntityProvider } from '../app/EntityContext';
 import * as endpoints from '../api/endpoints';
 
 vi.mock('../wallet/useWallet', () => ({
-  useWallet: () => ({ address: '0xwallet', signAndExecute: vi.fn().mockResolvedValue({ digest: '0xDIGEST' }) }),
+  useWallet: () => ({ address: '0xwallet', walletName: 'Slush', external: true, signAndExecute: vi.fn().mockResolvedValue({ digest: '0xDIGEST' }) }),
 }));
 
 it('renders a confirmed anchor exactly once even after the refetch returns the same id', async () => {

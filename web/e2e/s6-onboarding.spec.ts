@@ -21,7 +21,7 @@
  * Verify button = <button class="btn-primary">Verify ownership</button> — brass pill.
  */
 
-import { test, expect } from '@playwright/test';
+import { test, expect, loginAs, DEMO_MEMBER } from './fixtures/auth';
 import { installMockWallet } from './fixtures/wallet';
 import { badgeColor, expectBrassPill } from './helpers';
 
@@ -34,8 +34,16 @@ const OTHER_WALLET =
   '0x0000000000000000000000000000000000000000000000000000000000000def';
 
 /** Navigate to the Onboarding workspace via SideNav button. */
-async function goToOnboarding(page: import('@playwright/test').Page): Promise<void> {
-  await page.goto('/');
+async function goToOnboarding(
+  page: import('@playwright/test').Page,
+  opts: { withoutWallet?: boolean } = {},
+): Promise<void> {
+  await loginAs(page, DEMO_MEMBER);
+  if (opts.withoutWallet) {
+    // Signed in (server session intact) but dApp Kit holds no connected account: forget its selection and reload.
+    await page.evaluate(() => localStorage.removeItem('mysten-dapp-kit:selected-wallet-and-address'));
+    await page.reload();
+  }
   const btn = page.getByRole('button', { name: /Onboarding/i });
   await expect(btn).toBeVisible({ timeout: 10_000 });
   await btn.click();
@@ -171,8 +179,8 @@ test('S6 — connected wallet ≠ source row shows .ob-bad error in red', async 
 test('S6 — not-connected shows .ob-hint; Verify button (if visible) is brass pill', async ({
   page,
 }) => {
-  // No installMockWallet -> no wallet in registry -> account = null
-  await goToOnboarding(page);
+  // Signed in, but no wallet account connected -> account = null
+  await goToOnboarding(page, { withoutWallet: true });
 
   // .ob-hint should appear for each UNVERIFIED source when no wallet is connected
   const hint = page.locator('.ob-hint').first();

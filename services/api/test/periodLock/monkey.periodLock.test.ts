@@ -4,11 +4,10 @@
  * and concurrent operations. Each WHY-comment encodes the control intent.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../../src/store/db.js';
 import { registerAcmeFixtureAssets } from '../helpers/registerTestAsset.js';
 import { seed } from '../../src/store/seed.js';
-import { registerRoutes } from '../../src/http/routes.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
 import { createRequire } from 'node:module';
@@ -20,6 +19,7 @@ import { upsertReconDisposition } from '../../src/store/reconBreakStore.js';
 import { getPeriodLock } from '../../src/periodLock/store.js';
 import { makeRevaluationGreen } from '../helpers/revaluation.js';
 import { insertPricePoint } from '../../src/store/pricePointStore.js';
+import { buildSessionApp } from '../helpers/app.js';
 
 const RECON_BREAKS = [
   '0xacmeTreasury|0x2::sui::SUI',
@@ -88,8 +88,7 @@ beforeEach(async () => {
     priceMinor: '100', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
   });
   registerAcmeFixtureAssets(db, cfg.entityId); // registry close-gate precondition (assets have known scale)
-  app = Fastify();
-  registerRoutes(app, {
+  app = buildSessionApp({
     db, cfg, classifyClient, copilotClient: classifyClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },

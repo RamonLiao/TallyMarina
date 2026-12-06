@@ -1,0 +1,99 @@
+import { describe, it, expect } from 'vitest';
+import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDb } from '../src/store/db.js';
+
+// The entities table as it was before chain columns became nullable.
+const LEGACY_ENTITIES = `CREATE TABLE IF NOT EXISTS entities (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  chain_object_id TEXT NOT NULL,
+  cap_object_id TEXT NOT NULL,
+  original_package_id TEXT NOT NULL
+);`;
+
+const schema = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../src/store/schema.sql'), 'utf8');
+
+function tableNames(db: Database.Database): string[] {
+  return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[])
+    .map((r) => r.name);
+}
+function tableHash(db: Database.Database, table: string): string {
+  const rows = db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
+  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+}
+function hashAll(db: Database.Database, tables: string[]): Record<string, string> {
+  return Object.fromEntries(tables.map((t) => [t, tableHash(db, t)]));
+}
+
+function buildLegacyDb(path: string): void {
+  const db = new Database(path);
+  db.pragma('foreign_keys = ON');
+  const replaced = schema.replace(/CREATE TABLE IF NOT EXISTS entities \([\s\S]*?\);/, LEGACY_ENTITIES);
+  db.exec(replaced);
+  expect((db.prepare('PRAGMA table_info(entities)').all() as { notnull: number }[]).filter((c) => c.notnull === 1)).toHaveLength(4);
+  db.prepare('INSERT INTO entities VALUES (?, ?, ?, ?, ?)').run('legacy:1', 'Legacy One', '0xchain1', '0xcap1', '0xpkg1');
+  db.prepare('INSERT INTO entities VALUES (?, ?, ?, ?, ?)').run('legacy:2', 'Legacy Two', '0xchain2', '0xcap2', '0xpkg2');
+  db.prepare("INSERT INTO account (id, email, created_at) VALUES ('acc_l', 'l@x.test', '2026-01-01T00:00:00.000Z')").run();
+  db.prepare("INSERT INTO membership (entity_id, account_id, joined_at) VALUES ('legacy:1', 'acc_l', '2026-01-01T00:00:00.000Z')").run();
+  db.prepare("INSERT INTO events (id, entity_id, raw_json, status, period_id) VALUES ('ev1', 'legacy:1', '{\"a\":1}', 'INGESTED', '2026-06')").run();
+  db.prepare("INSERT INTO events (id, entity_id, raw_json, status, period_id) VALUES ('ev2', 'legacy:2', '{\"a\":2}', 'INGESTED', '2026-06')").run();
+  db.prepare(
+    "INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('je1', 'legacy:1', 'ev1', '{}', 'k1', 'h1', '2026-06')",
+  ).run();
+  db.prepare(
+    "INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq) VALUES ('sn1', 'legacy:1', '2026-06', '{}', 'mh', 'mr', 1, 'FROZEN', 1)",
+  ).run();
+  db.close();
+}
+
+describe('ensureEntitiesChainNullable', () => {
+  it('migrates a legacy DB: every row of every table survives byte-identical, chain columns become nullable, foreign keys stay consistent', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chain-null-'));
+    try {
+      const path = join(dir, 'legacy.db');
+      buildLegacyDb(path);
+      const pre = new Database(path);
+      const populated = tableNames(pre).filter((t) => (pre.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as { n: number }).n > 0);
+      expect(populated).toEqual(expect.arrayContaining(['entities', 'events', 'journal_entries', 'snapshots', 'membership']));
+      const before = hashAll(pre, populated);
+      pre.close();
+
+      const db = openDb(path);
+      const cols = db.prepare('PRAGMA table_info(entities)').all() as { name: string; notnull: number }[];
+      for (const c of ['chain_object_id', 'cap_object_id', 'original_package_id']) {
+        expect(cols.find((x) => x.name === c)!.notnull).toBe(0);
+      }
+      expect(cols.find((x) => x.name === 'display_name')!.notnull).toBe(1);
+      expect(hashAll(db, populated)).toEqual(before);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+      expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+      // a company without a chain can now be stored
+      db.prepare("INSERT INTO entities (id, display_name) VALUES ('ent_new', 'No chain')").run();
+      db.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('is a no-op on a second openDb (and on a fresh DB)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chain-null-'));
+    try {
+      const path = join(dir, 'legacy.db');
+      buildLegacyDb(path);
+      openDb(path).close();
+      const raw = new Database(path);
+      const tables = tableNames(raw);
+      const before = hashAll(raw, tables);
+      const ddl = raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'entities'").get();
+      raw.close();
+      const again = openDb(path);
+      expect(hashAll(again, tables)).toEqual(before);
+      expect(again.prepare("SELECT sql FROM sqlite_master WHERE name = 'entities'").get()).toEqual(ddl);
+      expect(again.pragma('foreign_key_check')).toEqual([]);
+      again.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

@@ -10,9 +10,8 @@
 // about must block. The predicate is an allow-list for exactly that reason: adding a fifth
 // DispositionState should default to blocking close, never to permitting it.
 import { describe, it, expect, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../src/store/db.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { applyDisposition, blocksClose } from '../src/exceptions/disposition.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
@@ -21,6 +20,7 @@ import { applyReconDisposition } from '../src/reconciliation/disposition.js';
 import { loadReconFixture } from '../src/reconciliation/fixture.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
+import { buildSessionApp } from './helpers/app.js';
 
 const EID = 'acme:pilot-001';
 const PERIOD = '2026-Q2';
@@ -130,8 +130,7 @@ describe('freeze gate honours deferred', () => {
   beforeEach(async () => {
     db = openDb(':memory:'); seedEntity(db); lockPeriod(db);
     registerAcmeFixtureAssets(db); // registry close-gate precondition (this suite exercises the freeze/readiness gates)
-    app = Fastify();
-    registerRoutes(app, { db, cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x' } as never, classifyClient: {} as never, copilotClient: {} as never, anchorAdapter: null as never, mutex: { run: (_k: string, fn: () => Promise<never>) => fn() }, memory: new OffMemory() });
+    app = buildSessionApp({ db, cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x' } as never, classifyClient: {} as never, copilotClient: {} as never, anchorAdapter: null as never, mutex: { run: (_k: string, fn: () => Promise<never>) => fn() }, memory: new OffMemory() });
     await app.ready();
   });
 

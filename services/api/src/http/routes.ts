@@ -4,10 +4,18 @@ import type { Db } from '../store/db.js';
 import type { ApiConfig } from '../config.js';
 import type { GeminiClient } from '../ai/geminiClient.js';
 import type { SuiGrpcChainAdapter } from '@subledger/anchor-svc';
-import { ApiError, toEnvelope } from './errors.js';
+import { ApiError, toEnvelope, entityNotFound, eventNotFound, exceptionNotFound, proposalNotFound } from './errors.js';
+import { accountAccess, entityAccess, fromParam, fromQuery, fromBody, fromEventParam, fromExceptionParam, fromProposalParam } from './access.js';
+import type { AuthDeps } from '../auth/ports.js';
+import { registerAuthRoutes } from './authRoutes.js';
+import { acceptInvitationsForEmail } from '../store/invitationStore.js';
+import { registerTenancyRoutes } from './tenancyRoutes.js';
+import { registerAddressRoutes } from './addressRoutes.js';
+import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
 import { AnchorError } from '../deps/anchorSvc.js';
-import { listEntities, getEntity } from '../store/entityStore.js';
+import { getEntity, entityDTO } from '../store/entityStore.js';
+import { listEntitiesForAccount } from '../store/tenancyStore.js';
 import {
   listEvents, getEvent, listByStatus, setAiSuggestion, setDecision, markPosted, type EventRow,
 } from '../store/eventStore.js';
@@ -70,7 +78,6 @@ import {
 import { previewRun, executeRun, basisOf } from '../revaluation/orchestrate.js';
 import { RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis } from '../store/revaluationStore.js';
 
-const ASSET_ACTOR = 'demo-controller';      // server-side constant, never a client value (D13)
 const COIN_INFO_TIMEOUT_MS = 5000;
 
 export interface RouteDeps {
@@ -86,6 +93,9 @@ export interface RouteDeps {
   mutex: { run<T>(key: string, fn: () => Promise<T>): Promise<T> };
   triageRunner?: TriageRunner;
   memory: MemoryClient;
+  auth: AuthDeps;
+  // Session cookie Secure attribute: true iff every web origin is https (computed in buildApp).
+  cookieSecure: boolean;
 }
 
 function eventDTO(e: EventRow) {
@@ -104,6 +114,19 @@ function eventDTO(e: EventRow) {
 }
 
 export const DEFAULT_PERIOD = '2026-Q2';
+
+// Target of the period lock/reopen approvals: the body's periodId, or the default period when reopen omits it.
+/** A body field that must be a string when given (absent or null = not given); anything else is 400 and never reaches a DB bind or a string method. */
+function optStr(v: unknown, name: string): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new ApiError(400, 'VALIDATION', `${name} must be a string`);
+  return v;
+}
+
+const periodTarget = (r: { body?: unknown }): string => {
+  const id = (r.body as { periodId?: unknown } | null | undefined)?.periodId;
+  return `period:${typeof id === 'string' && id.length > 0 ? id : DEFAULT_PERIOD}`;
+};
 
 // Key-canonicalized deep-equal stringify for the policy-set NO_CHANGE guard: a client resending
 // the same asu202308Applies map with reordered keys must compare equal (spec: no-effective-change
@@ -189,7 +212,7 @@ function journalDTO(db: Db, entityId: string) {
 
 function requireEntity(db: Db, id: string) {
   const e = getEntity(db, id);
-  if (!e) throw new ApiError(404, 'ENTITY_NOT_FOUND', `no entity ${id}`);
+  if (!e) throw entityNotFound(id);
   return e;
 }
 
@@ -211,23 +234,8 @@ function parsePriceToMinor(price: string): bigint {
 
 function requireEvent(db: Db, id: string): EventRow {
   const e = getEvent(db, id);
-  if (!e) throw new ApiError(404, 'EVENT_NOT_FOUND', `no event ${id}`);
+  if (!e) throw eventNotFound(id);
   return e;
-}
-
-function requireEntityForWallet(db: Db, wallet: string): string {
-  for (const e of listEntities(db)) {
-    let breaks;
-    try {
-      breaks = collectBreaks(db, e.id, DEFAULT_PERIOD);
-    } catch (err) {
-      // Skip ONLY the known missing-fixture case; re-throw everything else (Rule 12: fail loud).
-      if (err instanceof Error && err.message.startsWith(`no recon fixture for entity`)) continue;
-      throw err;
-    }
-    if (breaks.some((b) => b.wallet === wallet)) return e.id;
-  }
-  throw new ApiError(404, 'RECON_BREAK_NOT_FOUND', `no entity owns wallet ${wallet}`);
 }
 
 function reconDTO(db: Db, entityId: string, periodId: string, liveWallet: string | undefined) {
@@ -258,6 +266,10 @@ function reconDTO(db: Db, entityId: string, periodId: string, liveWallet: string
 }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
+  // Routes are only safe behind the access guard; a bare Fastify instance must fail loudly, not serve openly.
+  if (!app.hasRequestDecorator('auth')) {
+    throw new Error('registerRoutes requires installAccessControl(app, ...) to run first (use buildApp)');
+  }
   const { db, cfg, memory } = deps;
   const triage = deps.triageRunner ?? makeTriageRunner({ db, cfg, client: deps.copilotClient, memory });
 
@@ -296,16 +308,24 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(map[err.code] ?? 409).send(toEnvelope(err.code, err.message));
     }
     if ((err as { validation?: unknown }).validation) return reply.code(400).send(toEnvelope('VALIDATION', err.message));
+    // Fastify's own client errors (malformed or empty JSON, unsupported content type, body too large, bad url): a 4xx the
+    // caller caused, never a server fault.
+    const clientStatus = (err as { statusCode?: unknown }).statusCode;
+    if (typeof clientStatus === 'number' && clientStatus >= 400 && clientStatus < 500) {
+      return reply.code(clientStatus).send(toEnvelope('BAD_REQUEST', err.message));
+    }
     reply.log.error({ err }, 'unhandled error');
     return reply.code(500).send(toEnvelope('INTERNAL', 'Internal error'));
   });
 
-  // GET /policy/active — persisted policy (spec §5). ?entity falls back to the configured
-  // demo entity (mirrors DEFAULT_PERIOD's known laxness — single-entity MVP; the WRITE
-  // endpoints in Tasks 4-5 require an explicit entity, hard 400).
-  app.get<{ Querystring: { entity?: string } }>('/policy/active', async (req) => {
-    const entityId = req.query.entity ?? cfg.entityId;
-    requireEntity(db, entityId);
+  registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
+  registerTenancyRoutes(app, { db, auth: deps.auth });
+  registerAddressRoutes(app, { db, auth: deps.auth });
+
+  // GET /policy/active — persisted policy (spec §5). ?entity is required (400 from the access
+  // resolver), same as the write endpoints and /policy/history.
+  app.get<{ Querystring: { entity?: string } }>('/policy/active', { config: { access: entityAccess(fromQuery('entity')) } }, async (req) => {
+    const entityId = req.entityId!;
     const { version: policyVersion, doc } = getActivePolicy(db, entityId);
     const { version: coaVersion, ruleVersion, rules } = getActiveCoaMapping(db, entityId);
     return {
@@ -320,7 +340,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // §3.4/D19 append-only change_log). Currency fields are USD-locked in MVP (CURRENCY_LOCKED);
   // the 6 version dims are not in the changes schema, so .strict() rejects them outright.
   const PatchPolicyBody = z.object({
-    entity: z.string().min(1), actor: z.string().min(1),
+    entity: z.string().min(1), actor: z.unknown().optional(), // ignored: the actor is the session account
     reason: z.string().trim().min(1),
     changes: z.object({
       accountingStandard: z.enum(['IFRS', 'US_GAAP']).optional(),
@@ -337,10 +357,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }).strict(),
   }).strict();
 
-  app.patch('/policy/policy-set', async (req) => {
+  app.patch('/policy/policy-set', { config: { access: entityAccess(fromBody('entity')), signed: { action: 'policy.patch', target: () => 'policy-set' } } }, async (req) => {
     const p = PatchPolicyBody.safeParse(req.body);
     if (!p.success) throw new ApiError(400, 'VALIDATION', p.error.message);
-    const { entity, actor, reason, changes } = p.data;
+    const { entity, reason, changes } = p.data;
+    const actor = req.auth!.email;
     requireEntity(db, entity);
     if (changes.functionalCurrency !== undefined || changes.reportingCurrency !== undefined) {
       throw new ApiError(400, 'CURRENCY_LOCKED', 'functional/reporting currency is USD-locked in MVP (spec §1.3)');
@@ -390,6 +411,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       merged.policySetVersion = bumpVersion(before.policySetVersion);   // V2 invariant
       let newVersion = 0;
       const txn = db.transaction(() => {
+        commitActionSignature(db, req);
         newVersion = insertPolicyVersion(db, entity, merged, actor);
         appendChange(db, {
           entityId: entity, actor, objectType: 'policy_set',
@@ -409,14 +431,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // re-evaluated event under the new mapping gets a DIFFERENT key instead of colliding with
   // (and corruption-guard-tripping against) the JE it posted under the old mapping.
   const PutCoaBody = z.object({
-    entity: z.string().min(1), actor: z.string().min(1), reason: z.string().trim().min(1),
+    entity: z.string().min(1), actor: z.unknown().optional(), // ignored: the actor is the session account
+    reason: z.string().trim().min(1),
     rules: z.array(z.object({ eventType: z.string().min(1), leg: z.string().min(1), account: z.string().min(1) }).strict()).min(1),
   }).strict();
 
-  app.put('/policy/coa-mapping', async (req) => {
+  app.put('/policy/coa-mapping', { config: { access: entityAccess(fromBody('entity')), signed: { action: 'coa.put', target: () => 'coa-mapping' } } }, async (req) => {
     const p = PutCoaBody.safeParse(req.body);
     if (!p.success) throw new ApiError(400, 'VALIDATION', p.error.message);
-    const { entity, actor, reason, rules } = p.data;
+    const { entity, reason, rules } = p.data;
+    const actor = req.auth!.email;
     requireEntity(db, entity);
     const seen = new Set<string>();
     for (const r of rules) {
@@ -443,6 +467,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const newDoc: PolicyDoc = { ...beforeDoc, ruleVersion: newRuleVersion };
       let coaVersion = 0, policyVersion = 0;
       const txn = db.transaction(() => {
+        commitActionSignature(db, req);
         coaVersion = insertCoaMappingVersion(db, entity, rules, newRuleVersion, actor);
         policyVersion = insertPolicyVersion(db, entity, newDoc, actor);
         appendChange(db, {
@@ -463,9 +488,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // GET /policy/history — append-only change_log (Task 4) + policy/coa version lists.
-  // entity is REQUIRED (hard 400), unlike GET /policy/active's cfg.entityId fallback —
-  // this mirrors the WRITE endpoints' entity requirement, not the read fallback.
-  app.get<{ Querystring: { entity?: string } }>('/policy/history', async (req) => {
+  // entity is REQUIRED (400 from the access resolver), same as GET /policy/active and the write endpoints.
+  app.get<{ Querystring: { entity?: string } }>('/policy/history', { config: { access: entityAccess(fromQuery('entity')) } }, async (req) => {
     if (!req.query.entity) throw new ApiError(400, 'VALIDATION', 'entity query param is required');
     requireEntity(db, req.query.entity);
     const e = req.query.entity;
@@ -477,14 +501,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // GET /onboarding/:id — entity meta + derived sources + ownership attestation state
-  app.get<{ Params: { id: string } }>('/onboarding/:id', async (req) => {
+  app.get<{ Params: { id: string } }>('/onboarding/:id', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     const entity = requireEntity(db, req.params.id);
     const sources = deriveSources(db, req.params.id);
-    const listed = new Set(sources.map((s) => normalizeSuiAddress(s.wallet)));
+    // entity_address rows are already canonical (or a verbatim seed string that must be shown as stored)
+    const listed = new Set(sources.map((s) => s.wallet));
     const sourcesOut = sources.map((s) => {
-      const att = latestAttestation(db, req.params.id, normalizeSuiAddress(s.wallet));
+      const att = latestAttestation(db, req.params.id, s.wallet);
       return {
-        wallet: normalizeSuiAddress(s.wallet), eventCount: s.eventCount, isDemoOwned: s.isDemoOwned,
+        wallet: s.wallet, eventCount: s.eventCount, isDemoOwned: s.isDemoOwned,
         ownership: att ? { verified: true, verifiedAt: att.verifiedAt } : { verified: false },
       };
     });
@@ -502,14 +527,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // POST /onboarding/challenge — issue single-use nonce
-  app.post<{ Body: { wallet?: string } }>('/onboarding/challenge', async (req) => {
+  app.post<{ Params: { id: string }; Body: { wallet?: string } }>('/entities/:id/onboarding/challenge', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     if (!req.body?.wallet) throw new ApiError(400, 'VALIDATION', 'wallet required');
-    return issueChallenge(db, cfg.entityId, req.body.wallet, Date.now());
+    return issueChallenge(db, req.params.id, req.body.wallet, Date.now());
   });
 
   // POST /onboarding/verify — server-side signature verification → attestation
-  app.post<{ Body: { wallet?: string; nonce?: string; signature?: string; connectedAccount?: string } }>(
-    '/onboarding/verify',
+  app.post<{ Params: { id: string }; Body: { wallet?: string; nonce?: string; signature?: string; connectedAccount?: string } }>(
+    '/entities/:id/onboarding/verify', { config: { access: entityAccess(fromParam('id')) } },
     async (req) => {
       const { wallet, nonce, signature, connectedAccount } = req.body ?? {};
       if (!wallet || !nonce || !signature) throw new ApiError(400, 'VALIDATION', 'wallet, nonce, signature required');
@@ -519,7 +544,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       }
       const att = await verifyOwnership(
         db,
-        { entityId: cfg.entityId, wallet: normalizedWallet, nonce, signature, connectedAccount: normalizedWallet },
+        { entityId: req.params.id, wallet: normalizedWallet, nonce, signature, connectedAccount: normalizedWallet, initiatedBy: req.auth!.email },
         Date.now(),
       );
       return { verdict: 'VERIFIED', attestation: { wallet: att.wallet, verifiedAt: att.verifiedAt, verifier: att.verifier, templateVersion: att.templateVersion } };
@@ -528,13 +553,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // Asset registry (Task 5). Chain reads go through stateService.getCoinInfo, never
   // getCoinMetadata — see makeGrpcCoinInfoFetcher for why.
-  app.get<{ Params: { id: string } }>('/entities/:id/assets', async (req) => {
+  app.get<{ Params: { id: string } }>('/entities/:id/assets', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     return { assets: listAssets(db, req.params.id) };
   });
 
   app.post<{ Params: { id: string }; Body: { coinType?: string; decimals?: number; symbol?: string; reason?: string } }>(
-    '/entities/:id/assets', async (req, reply) => {
+    '/entities/:id/assets', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
       requireEntity(db, req.params.id);
       const b = req.body ?? {};
       if (!b.coinType) throw new ApiError(400, 'VALIDATION', 'coinType is required');
@@ -544,7 +569,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const { status, row } = await registerAsset(db, coinInfoFetcher, {
           entityId: req.params.id, coinType: b.coinType,
           decimals: b.decimals, symbol: b.symbol, reason: b.reason,
-          actor: ASSET_ACTOR, now: new Date().toISOString(),
+          actor: req.auth!.email, now: new Date().toISOString(),
         });
         reply.code(status);
         return row;
@@ -554,10 +579,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       }
     });
 
-  app.delete<{ Params: { id: string; coinType: string } }>('/entities/:id/assets/:coinType', async (req) => {
+  app.delete<{ Params: { id: string; coinType: string } }>('/entities/:id/assets/:coinType', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     try {
-      correctAsset(db, req.params.id, decodeURIComponent(req.params.coinType), ASSET_ACTOR, new Date().toISOString());
+      correctAsset(db, req.params.id, decodeURIComponent(req.params.coinType), req.auth!.email, new Date().toISOString());
       return { corrected: true };
     } catch (e) {
       if (e instanceof RegisterError) throw new ApiError(e.status, e.code, e.message);
@@ -577,7 +602,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     price: z.string().min(1),
   });
 
-  app.post<{ Params: { id: string }; Body: unknown }>('/entities/:id/prices', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: unknown }>('/entities/:id/prices', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
     requireEntity(db, req.params.id);
     const parsed = priceBodySchema.safeParse(req.body);
     if (!parsed.success) throw new ApiError(400, 'VALIDATION', parsed.error.issues.map((i) => i.message).join('; '));
@@ -609,7 +634,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return row;
   });
 
-  app.get<{ Params: { id: string }; Querystring: { coinType?: string } }>('/entities/:id/prices', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { coinType?: string } }>('/entities/:id/prices', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     // A malformed filter value can't match any stored (already-canonicalized) coinType —
     // fall back to the raw string rather than 400ing a read-only query param; it simply
@@ -631,7 +656,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // always rolls back) and never 400s on missing prices — it reports them. Run is the write
   // path: all-or-nothing PRICE_MISSING, dual-fingerprint replay gate, reversal rerun.
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>(
-    '/entities/:id/revaluation/preview', async (req) => {
+    '/entities/:id/revaluation/preview', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
       requireEntity(db, req.params.id);
       const periodId = req.query.periodId;
       if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId query param is required');
@@ -639,7 +664,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     });
 
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>(
-    '/entities/:id/revaluation/run', async (req, reply) => {
+    '/entities/:id/revaluation/run', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
       requireEntity(db, req.params.id);
       const periodId = req.body?.periodId;
       if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
@@ -654,11 +679,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     });
 
   // 1. GET /entities
-  app.get('/entities', async () => ({
-    entities: listEntities(db).map((e) => ({
-      id: e.id, displayName: e.displayName, chainObjectId: e.chainObjectId,
-      capObjectId: e.capObjectId, originalPackageId: e.originalPackageId,
-    })),
+  // Pending invitations for this account's email are accepted first, so a company the caller was just invited to is in this response.
+  app.get('/entities', { config: { access: accountAccess } }, async (req) => ({
+    entities: db.transaction(() => {
+      acceptInvitationsForEmail(db, req.auth!.accountId, req.auth!.email, deps.auth.now());
+      return listEntitiesForAccount(db, req.auth!.accountId);
+    })().map(entityDTO),
   }));
 
   // Classify one event and persist the suggestion. AI failure never throws
@@ -682,7 +708,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // 2. POST /entities/:id/ingest — classification runs automatically on ingest;
   // the per-event classify endpoint remains for re-display but is a no-op once classified.
-  app.post<{ Params: { id: string } }>('/entities/:id/ingest', async (req) => {
+  app.post<{ Params: { id: string } }>('/entities/:id/ingest', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     let classified = 0, degraded = 0;
     for (const ev of listByStatus(db, req.params.id, 'INGESTED')) {
@@ -725,19 +751,19 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 3. GET /entities/:id/events
-  app.get<{ Params: { id: string } }>('/entities/:id/events', async (req) => {
+  app.get<{ Params: { id: string } }>('/entities/:id/events', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     return { events: listEvents(db, req.params.id).map(eventDTO) };
   });
 
   // 3a. GET /entities/:id/periods — list periods with lock status (frontend period selector)
-  app.get<{ Params: { id: string } }>('/entities/:id/periods', async (req) => {
+  app.get<{ Params: { id: string } }>('/entities/:id/periods', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     return listPeriods(db, req.params.id);
   });
 
   // 3b. POST /entities/:id/events — ingest gate: refuses+logs events dated into a LOCKED period.
-  app.post<{ Params: { id: string }; Body: { event: unknown } }>('/entities/:id/events', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { event: unknown } }>('/entities/:id/events', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
     requireEntity(db, req.params.id);
     if (req.body?.event === undefined) {
       return reply.code(400).send({ error: { code: 'INVALID_EVENT_TIME', message: 'event body is required' } });
@@ -770,7 +796,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // 4. POST /events/:id/classify — idempotent: already-classified events (auto pass
   // on ingest) return their current state instead of an ILLEGAL_TRANSITION 409.
-  app.post<{ Params: { id: string } }>('/events/:id/classify', async (req) => {
+  app.post<{ Params: { id: string } }>('/events/:id/classify', { config: { access: entityAccess(fromEventParam('id')) } }, async (req) => {
     const ev = requireEvent(db, req.params.id);
     if (ev.status !== 'INGESTED') {
       return { event: eventDTO(ev), degraded: false };
@@ -780,13 +806,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 5. GET /entities/:id/review-queue
-  app.get<{ Params: { id: string } }>('/entities/:id/review-queue', async (req) => {
+  app.get<{ Params: { id: string } }>('/entities/:id/review-queue', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     return { events: listByStatus(db, req.params.id, 'NEEDS_REVIEW').map(eventDTO) };
   });
 
   // 6. POST /reviews/:eventId/copilot
-  app.post<{ Params: { eventId: string } }>('/reviews/:eventId/copilot', async (req) => {
+  app.post<{ Params: { eventId: string } }>('/reviews/:eventId/copilot', { config: { access: entityAccess(fromEventParam('eventId')) } }, async (req) => {
     const ev = requireEvent(db, req.params.eventId);
     const advice = await reviewCopilot(
       { rawJson: ev.rawJson }, {},
@@ -796,9 +822,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 7. POST /reviews/:eventId/decide
-  app.post<{ Params: { eventId: string }; Body: { finalEventType?: string; finalPurpose?: string } }>('/reviews/:eventId/decide', async (req) => {
+  app.post<{ Params: { eventId: string }; Body: { finalEventType?: string; finalPurpose?: string } }>('/reviews/:eventId/decide', { config: { access: entityAccess(fromEventParam('eventId')), signed: { action: 'review.decide', target: (r) => `event:${(r.params as { eventId: string }).eventId}` } } }, async (req) => {
     const ev = requireEvent(db, req.params.eventId);
     const b = req.body ?? {};
+    optStr(b.finalEventType, 'finalEventType'); optStr(b.finalPurpose, 'finalPurpose');
     if (!b.finalEventType || !b.finalPurpose) {
       throw new ApiError(400, 'VALIDATION', 'finalEventType and finalPurpose are required');
     }
@@ -831,12 +858,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           ? 'this event is a negative-net gas rebate (sign encoded by economicPurpose); finalPurpose must keep NETWORK_FEE_REBATE'
           : 'NETWORK_FEE_REBATE encodes a normalization-derived negative net amount and cannot be assigned by a human decision');
     }
-    setDecision(db, ev.id, { finalEventType: b.finalEventType, finalPurpose: b.finalPurpose });
+    db.transaction(() => {
+      setDecision(db, ev.id, { finalEventType: b.finalEventType!, finalPurpose: b.finalPurpose! });
+      commitActionSignature(db, req);
+    })();
     return { event: eventDTO(getEvent(db, ev.id)!) };
   });
 
   // 8. POST /entities/:id/run-rules
-  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/run-rules', async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/run-rules', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.body?.periodId;
     if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
@@ -1055,20 +1085,20 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 9. GET /entities/:id/journal
-  app.get<{ Params: { id: string } }>('/entities/:id/journal', async (req) => {
+  app.get<{ Params: { id: string } }>('/entities/:id/journal', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     return { journal: journalDTO(db, req.params.id) };
   });
 
   // 9a. GET /entities/:id/lots — folded remaining lots with provenance, movement history,
   // and fail-loud drift objects (persisted fold vs recompute-on-read). READ-ONLY.
-  app.get<{ Params: { id: string } }>('/entities/:id/lots', async (req) => {
+  app.get<{ Params: { id: string } }>('/entities/:id/lots', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     return buildLotsDTO(db, req.params.id);
   });
 
   // Exception Queue (Phase 1 A-1)
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/exceptions', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/exceptions', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId ?? DEFAULT_PERIOD;
     const list = exceptionDTO(db, req.params.id, periodId, cfg.exceptionLowConfidence);
@@ -1078,7 +1108,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { exceptions: list, summary: { open: list.filter((e) => isOpen(e.disposition)).length, blocking, byCategory } };
   });
 
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-readiness', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-readiness', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId ?? DEFAULT_PERIOD;
     // Must use the same predicate as the snapshot gate below (routes.ts, POST /snapshot). A
@@ -1103,7 +1133,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // caught — buildTrialBalance/buildRollForward run outside the try so PolicyPersistenceError
   // (503, global handler) and data-corruption throws (500) keep their real contract instead of
   // being flattened into 400 INVALID_PERIOD (review Important finding).
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/trial-balance', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/trial-balance', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId;
     if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
@@ -1118,7 +1148,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { rows: tb.rows, tieOut: tb.tieOut, meta, drift };
   });
 
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/roll-forward', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/roll-forward', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId;
     if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
@@ -1143,18 +1173,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // Period Close Cockpit (Phase 2 B1)
-  const LOCKED_BY = 'demo-controller'; // server-const until auth (spec §9 SoD blocking-for-production)
-
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-cockpit', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-cockpit', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId;
     if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
     return buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
   });
 
-  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/period/lock', async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/period/lock', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.lock', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = (req.body as { periodId?: string } | undefined)?.periodId;
+    // The signed target is built from the same value: a periodId that is not a string must not reach the handler.
+    const periodId = optStr((req.body as { periodId?: unknown } | undefined)?.periodId, 'periodId');
     if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId is required');
     // Recompute server-side — NEVER trust client-sent lights.
     const view = buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
@@ -1163,11 +1192,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw new ApiError(409, 'LIGHTS_NOT_GREEN', `blocking lights not green: ${reds.join(', ')}`);
     }
     try {
-      const row = lockPeriod(db, {
-        entityId: req.params.id, periodId,
-        lightsSnapshot: JSON.stringify(view.lights), lockedBy: LOCKED_BY, now: Date.now(),
-      });
-      markEntityProposalsStale(db, req.params.id, periodId, LOCKED_BY, Date.now());
+      const row = db.transaction(() => {
+        const locked = lockPeriod(db, {
+          entityId: req.params.id, periodId,
+          lightsSnapshot: JSON.stringify(view.lights), lockedBy: req.auth!.email, now: Date.now(),
+        });
+        markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, Date.now());
+        commitActionSignature(db, req);
+        return locked;
+      })();
       return { lock: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
@@ -1175,23 +1208,34 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } }>('/entities/:id/period/reopen', async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } }>('/entities/:id/period/reopen', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.reopen', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
     const b = req.body as { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } | undefined ?? {};
-    const periodId = b.periodId ?? DEFAULT_PERIOD;
-    const reason = (b.restatementReason ?? '').trim();
+    // The signed target says DEFAULT_PERIOD for an absent periodId and for anything that is not a non-empty string;
+    // the handler must act on exactly that period, so an empty or non-string periodId is refused instead of coerced.
+    const givenPeriod = optStr(b.periodId, 'periodId');
+    if (givenPeriod === '') throw new ApiError(400, 'VALIDATION', 'periodId must not be empty');
+    const periodId = givenPeriod ?? DEFAULT_PERIOD;
+    const reason = (optStr(b.restatementReason, 'restatementReason') ?? '').trim();
+    const affectedAmountEstimate = optStr(b.affectedAmountEstimate, 'affectedAmountEstimate') ?? null;
     if (!reason) throw new ApiError(400, 'VALIDATION', 'restatementReason required');
     if (reason.length > 512) throw new ApiError(400, 'VALIDATION', 'restatementReason exceeds 512 chars');
     if (!b.reasonCode || !REOPEN_REASON_CODES.includes(b.reasonCode as ReopenReasonCode)) {
       throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
     }
     try {
-      const row = reopenPeriod(db, {
-        entityId: req.params.id, periodId, restatementReason: reason,
-        reasonCode: b.reasonCode as ReopenReasonCode,
-        affectedAmountEstimate: b.affectedAmountEstimate ?? null,
-        requestedBy: LOCKED_BY, approvedBy: LOCKED_BY, now: Date.now(),
-      });
+      // requested_by and approved_by are currently the same session account (single-person confirmation);
+      // separation of duties is NOT solved here and is planned for a later phase.
+      const row = db.transaction(() => {
+        const reopened = reopenPeriod(db, {
+          entityId: req.params.id, periodId, restatementReason: reason,
+          reasonCode: b.reasonCode as ReopenReasonCode,
+          affectedAmountEstimate,
+          requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
+        });
+        commitActionSignature(db, req);
+        return reopened;
+      })();
       return { lock: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
@@ -1199,21 +1243,23 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  app.post<{ Params: { exceptionId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/exceptions/:exceptionId/disposition', async (req) => {
+  app.post<{ Params: { exceptionId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/exceptions/:exceptionId/disposition', { config: { access: entityAccess(fromExceptionParam('exceptionId')), signed: { action: 'exception.dispose', target: (r) => `exception:${(r.params as { exceptionId: string }).exceptionId}` } } }, async (req) => {
     const decoded = decodeURIComponent(req.params.exceptionId);
     const sep = decoded.indexOf(':');
     if (sep < 0) throw new ApiError(400, 'VALIDATION', 'exceptionId must be category:eventId');
     const category = decoded.slice(0, sep);
     const eventId = decoded.slice(sep + 1);
     const b = req.body ?? {};
+    const reasonNote = optStr(b.reasonNote, 'reasonNote') ?? null;
+    const givenPeriodId = optStr(b.periodId, 'periodId');
     if (!b.state || !b.reasonCode) throw new ApiError(400, 'VALIDATION', 'state and reasonCode are required');
     if (!REASON_CODES.includes(b.reasonCode as never)) throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
-    if (b.reasonCode === 'OTHER' && !b.reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
+    if (b.reasonCode === 'OTHER' && !reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
 
     // Re-validate against live exceptions — reject forged / stale ids.
     const ev = getEvent(db, eventId);
-    if (!ev) throw new ApiError(404, 'EXCEPTION_NOT_FOUND', `no event ${eventId}`);
-    const live = collectExceptions(db, ev.entityId, b.periodId ?? DEFAULT_PERIOD, cfg.exceptionLowConfidence)
+    if (!ev) throw exceptionNotFound(eventId);
+    const live = collectExceptions(db, ev.entityId, givenPeriodId ?? DEFAULT_PERIOD, cfg.exceptionLowConfidence)
       .find((e) => e.category === category && e.eventId === eventId);
     if (!live) throw new ApiError(404, 'EXCEPTION_NOT_FOUND', `no current exception ${decoded}`);
 
@@ -1223,12 +1269,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
 
     try {
-      const row = applyDisposition(db, {
-        entityId: ev.entityId, category, eventId,
-        to: b.state as DispositionState, reasonCode: b.reasonCode as never,
-        reasonNote: b.reasonNote ?? null, decidedBy: 'demo-controller', now: Date.now(),
-        source: 'HUMAN',
-      });
+      const row = db.transaction(() => {
+        const applied = applyDisposition(db, {
+          entityId: ev.entityId, category, eventId,
+          to: b.state as DispositionState, reasonCode: b.reasonCode as never,
+          reasonNote, decidedBy: req.auth!.email, now: Date.now(),
+          source: 'HUMAN',
+        });
+        commitActionSignature(db, req);
+        return applied;
+      })();
       return { disposition: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) {
@@ -1239,7 +1289,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // Triage agent (exception-triage proposals — agent proposes, human accepts)
-  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/triage/run', async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/triage/run', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const rawPeriodId = req.body?.periodId;
     if (rawPeriodId !== undefined && typeof rawPeriodId !== 'string') {
@@ -1262,10 +1312,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  app.get<{ Params: { id: string }; Querystring: { status?: string } }>('/entities/:id/triage/proposals', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { status?: string } }>('/entities/:id/triage/proposals', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     // Lazy stale sweep (I2): anchored entity can never accept — expire open proposals.
-    if (hasAnchoredSnapshot(db, req.params.id)) markEntityProposalsStale(db, req.params.id, null, LOCKED_BY, Date.now());
+    if (hasAnchoredSnapshot(db, req.params.id)) markEntityProposalsStale(db, req.params.id, null, req.auth!.email, Date.now());
     const q = req.query.status ?? 'proposed';
     if (q !== 'all' && !['proposed', 'accepted', 'rejected', 'stale'].includes(q)) {
       throw new ApiError(400, 'VALIDATION', `unknown status ${q}`);
@@ -1276,15 +1326,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return { proposals: rows.map(({ recallContext: _recallContext, ...rest }): Omit<ProposalRow, 'recallContext'> => rest) };
   });
 
-  app.post<{ Params: { id: string } }>('/triage/proposals/:id/accept', async (req) => {
+  app.post<{ Params: { id: string } }>('/triage/proposals/:id/accept', { config: { access: entityAccess(fromProposalParam('id')), signed: { action: 'triage.accept', target: (r) => `proposal:${(r.params as { id: string }).id}` } } }, async (req) => {
     // F5: Number('0x10') === 16, Number(' 12 ') === 12, etc. — only accept plain decimal ids.
     const p = /^\d+$/.test(req.params.id) ? getProposal(db, Number(req.params.id)) : null;
-    if (!p) throw new ApiError(404, 'PROPOSAL_NOT_FOUND', `no proposal ${req.params.id}`);
+    if (!p) throw proposalNotFound(req.params.id);
     if (p.status !== 'proposed') throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${p.status}`);
     // B1: same guard as the manual disposition path — anchored = read-only. NOT period-lock:
     // locked-but-not-anchored proposals were already swept stale at lock time.
     if (hasAnchoredSnapshot(db, p.entityId)) {
-      markEntityProposalsStale(db, p.entityId, null, LOCKED_BY, Date.now());
+      markEntityProposalsStale(db, p.entityId, null, req.auth!.email, Date.now());
       throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, exceptions are informational');
     }
     // F1b defense-in-depth: a lock landing between triage/run's round-start check and this
@@ -1294,14 +1344,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // can still dispose manually up to anchor. See runTriageOnce's per-insert re-check for
     // the write-side half of this fix.
     if (getPeriodLock(db, p.entityId, p.periodId).status === 'LOCKED') {
-      decideProposal(db, p.id, 'stale', LOCKED_BY, 'period locked', Date.now());
+      decideProposal(db, p.id, 'stale', req.auth!.email, 'period locked', Date.now());
       throw new ApiError(409, 'PERIOD_LOCKED', `period ${p.periodId} is locked`);
     }
     // I3: re-validate against the live projection, same as the manual route.
     const live = collectExceptions(db, p.entityId, p.periodId, cfg.exceptionLowConfidence)
       .find((e) => e.exceptionId === p.exceptionId);
     if (!live) {
-      decideProposal(db, p.id, 'stale', LOCKED_BY, 'exception no longer current', Date.now());
+      decideProposal(db, p.id, 'stale', req.auth!.email, 'exception no longer current', Date.now());
       throw new ApiError(409, 'PROPOSAL_STALE', 'exception no longer current — proposal expired');
     }
     // CPA F7: live RULES_FAILED means evaluate() still fails (collectExceptions runs it);
@@ -1309,45 +1359,62 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (p.action === 'resolved' && live.category === 'RULES_FAILED') {
       throw new ApiError(409, 'STILL_FAILING', 'rule still fails for this event — fix the mapping, the exception will clear itself');
     }
-    if (!decideProposal(db, p.id, 'accepted', LOCKED_BY, null, Date.now())) {
-      throw new ApiError(409, 'PROPOSAL_NOT_OPEN', 'proposal was decided concurrently');
-    }
-    try {
-      const row = applyDisposition(db, {
-        entityId: p.entityId, category: live.category, eventId: p.eventId,
-        to: p.action, reasonCode: p.reasonCode, reasonNote: p.reasonNote,
-        decidedBy: LOCKED_BY, now: Date.now(),
-        source: 'AGENT_PROPOSAL', proposalId: p.id,
-      });
-      const accepted = getProposal(db, p.id)!;
-      fireAndForgetRemember(p.entityId, buildRecordFromLive(p.entityId, live, accepted.action, accepted.reasonCode, 'ACCEPTED', null));
-      return { disposition: row, proposal: accepted };
-    } catch (err) {
-      // Any applyDisposition failure — not just ILLEGAL_TRANSITION — must not leave the
-      // proposal 'accepted' with no disposition row (that would misrepresent the audit
-      // trail as an applied AI-assisted decision). revertAcceptedToStale is a no-op if
-      // the row isn't 'accepted'.
-      revertAcceptedToStale(db, p.id, Date.now());
-      if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) {
-        throw new ApiError(409, 'PROPOSAL_STALE', (err as Error).message);
+    // One transaction: accept CAS + disposition + signature evidence. If the disposition is refused, the
+    // proposal is marked stale (and no signature is recorded); if the evidence cannot be recorded
+    // (nonce consumed concurrently) everything rolls back.
+    let refused: Error | null = null;
+    const row = db.transaction(() => {
+      if (!decideProposal(db, p.id, 'accepted', req.auth!.email, null, Date.now())) {
+        throw new ApiError(409, 'PROPOSAL_NOT_OPEN', 'proposal was decided concurrently');
       }
-      throw err;
+      let applied: ReturnType<typeof applyDisposition>;
+      try {
+        applied = applyDisposition(db, {
+          entityId: p.entityId, category: live.category, eventId: p.eventId,
+          to: p.action, reasonCode: p.reasonCode, reasonNote: p.reasonNote,
+          decidedBy: req.auth!.email, now: Date.now(),
+          source: 'AGENT_PROPOSAL', proposalId: p.id,
+        });
+      } catch (err) {
+        // Any applyDisposition failure — not just ILLEGAL_TRANSITION — must not leave the
+        // proposal 'accepted' with no disposition row (that would misrepresent the audit
+        // trail as an applied AI-assisted decision). revertAcceptedToStale is a no-op if
+        // the row isn't 'accepted'.
+        revertAcceptedToStale(db, p.id, Date.now());
+        refused = err as Error;
+        return null;
+      }
+      commitActionSignature(db, req);
+      return applied;
+    })();
+    if (refused !== null || row === null) {
+      const err = refused as Error | null;
+      if (err !== null && err.message.startsWith('ILLEGAL_TRANSITION')) {
+        throw new ApiError(409, 'PROPOSAL_STALE', err.message);
+      }
+      throw err ?? new Error('triage accept produced no disposition');
     }
+    const accepted = getProposal(db, p.id)!;
+    fireAndForgetRemember(p.entityId, buildRecordFromLive(p.entityId, live, accepted.action, accepted.reasonCode, 'ACCEPTED', null));
+    return { disposition: row, proposal: accepted };
   });
 
-  app.post<{ Params: { id: string }; Body: { note?: string } }>('/triage/proposals/:id/reject', async (req) => {
+  app.post<{ Params: { id: string }; Body: { note?: string } }>('/triage/proposals/:id/reject', { config: { access: entityAccess(fromProposalParam('id')), signed: { action: 'triage.reject', target: (r) => `proposal:${(r.params as { id: string }).id}` } } }, async (req) => {
     // F5: reject non-decimal ids (e.g. '0x10') before Number() coercion.
     const p = /^\d+$/.test(req.params.id) ? getProposal(db, Number(req.params.id)) : null;
-    if (!p) throw new ApiError(404, 'PROPOSAL_NOT_FOUND', `no proposal ${req.params.id}`);
+    if (!p) throw proposalNotFound(req.params.id);
     const note = req.body?.note ?? null;
     // F3: a non-string note (e.g. {"note": 123}) has no .length check that can save it —
     // number.length is undefined, undefined>500 is false, so it would reach better-sqlite3's
     // bind and throw a raw 500. Reject the type at the boundary instead.
     if (note !== null && typeof note !== 'string') throw new ApiError(400, 'VALIDATION', 'note must be a string');
     if (note !== null && note.length > 500) throw new ApiError(400, 'VALIDATION', 'note exceeds 500 chars');
-    if (!decideProposal(db, p.id, 'rejected', LOCKED_BY, note, Date.now())) {
-      throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${getProposal(db, p.id)!.status}`);
-    }
+    db.transaction(() => {
+      if (!decideProposal(db, p.id, 'rejected', req.auth!.email, note, Date.now())) {
+        throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${getProposal(db, p.id)!.status}`);
+      }
+      commitActionSignature(db, req);
+    })();
     // write-back: reconstruct the live exception for features; fail-open if it's already gone.
     try {
       const live = collectExceptions(db, p.entityId, p.periodId, cfg.exceptionLowConfidence)
@@ -1360,7 +1427,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 10. POST /entities/:id/snapshot
-  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/snapshot', async (req) => {
+  app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/snapshot', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.body?.periodId;
     if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
@@ -1459,7 +1526,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 11. POST /entities/:id/anchor/prepare
-  app.post<{ Params: { id: string }; Body: { snapshotId?: string; walletAddress?: string; manifestHash?: string; merkleRoot?: string } }>('/entities/:id/anchor/prepare', async (req) => {
+  app.post<{ Params: { id: string }; Body: { snapshotId?: string; walletAddress?: string; manifestHash?: string; merkleRoot?: string } }>('/entities/:id/anchor/prepare', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     const b = req.body ?? {};
     if (!b.snapshotId || !b.walletAddress) {
       throw new ApiError(400, 'VALIDATION', 'snapshotId and walletAddress are required');
@@ -1476,7 +1543,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 12. POST /entities/:id/anchor/confirm
-  app.post<{ Params: { id: string }; Body: { snapshotId?: string; digest?: string; expectedSeq?: number } }>('/entities/:id/anchor/confirm', async (req) => {
+  app.post<{ Params: { id: string }; Body: { snapshotId?: string; digest?: string; expectedSeq?: number } }>('/entities/:id/anchor/confirm', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     const b = req.body ?? {};
     if (!b.snapshotId || !b.digest || typeof b.expectedSeq !== 'number') {
       throw new ApiError(400, 'VALIDATION', 'snapshotId, digest, expectedSeq are required');
@@ -1492,13 +1559,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // Reconciliation Workspace (Phase 1 A-3)
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/reconciliation', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/reconciliation', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = req.query.periodId ?? DEFAULT_PERIOD;
     return reconDTO(db, req.params.id, periodId, cfg.reconLiveWallet);
   });
 
-  app.post<{ Params: { breakId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/recon-breaks/:breakId/disposition', async (req) => {
+  app.post<{ Params: { id: string; breakId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/entities/:id/recon-breaks/:breakId/disposition', { config: { access: entityAccess(fromParam('id')), signed: { action: 'recon.dispose', target: (r) => `recon:${(r.params as { breakId: string }).breakId}` } } }, async (req) => {
     const decoded = decodeURIComponent(req.params.breakId);
     let wallet: string, coinType: string;
     try {
@@ -1512,10 +1579,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const VALID_STATES: string[] = ['open', 'resolved', 'dismissed', 'deferred'];
     if (!VALID_STATES.includes(b.state)) throw new ApiError(400, 'VALIDATION', `unknown state ${b.state}; must be one of ${VALID_STATES.join(', ')}`);
     if (!RECON_REASON_CODES.includes(b.reasonCode as ReconReasonCode)) throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
-    if (b.reasonCode === 'OTHER' && !b.reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
-    const periodId = b.periodId ?? DEFAULT_PERIOD;
+    const reasonNote = optStr(b.reasonNote, 'reasonNote') ?? null;
+    if (b.reasonCode === 'OTHER' && !reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
+    const periodId = optStr(b.periodId, 'periodId') ?? DEFAULT_PERIOD;
 
-    const entityId = requireEntityForWallet(db, wallet);
+    const entityId = req.params.id;
     const liveBreaks = collectBreaks(db, entityId, periodId);
     if (!liveBreaks.find((x) => x.wallet === wallet && x.coinType === coinType)) {
       throw new ApiError(404, 'RECON_BREAK_NOT_FOUND', `no current break ${decoded}`);
@@ -1525,11 +1593,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, reconciliation is informational');
     }
     try {
-      const row = applyReconDisposition(db, {
-        entityId, periodId, wallet, coinType,
-        to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,
-        reasonNote: b.reasonNote ?? null, decidedBy: 'demo-controller', now: Date.now(),
-      });
+      const row = db.transaction(() => {
+        const applied = applyReconDisposition(db, {
+          entityId, periodId, wallet, coinType,
+          to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,
+          reasonNote, decidedBy: req.auth!.email, now: Date.now(),
+        });
+        commitActionSignature(db, req);
+        return applied;
+      })();
       return { disposition: row };
     } catch (err) {
       if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
@@ -1538,7 +1610,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 13. GET /entities/:id/anchors
-  app.get<{ Params: { id: string }; Querystring: { idempotencyKey?: string } }>('/entities/:id/anchors', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { idempotencyKey?: string } }>('/entities/:id/anchors', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const anchors = listAnchors(db, req.params.id).map((r) => {
       const snap = getSnapshot(db, r.snapshotId);

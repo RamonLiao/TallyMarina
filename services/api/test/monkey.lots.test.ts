@@ -20,9 +20,8 @@ import { describe, it, expect } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildTestApp, cfg, stubClassifyClient } from './helpers/app.js';
+import { buildTestApp, buildSessionApp, cfg, stubClassifyClient, addTestMember } from './helpers/app.js';
 import { openDb, type Db } from '../src/store/db.js';
-import { registerRoutes } from '../src/http/routes.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
@@ -61,6 +60,7 @@ function seedAuto(db: Db, id: string, raw: RawOver): void {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase).
   for (const asOf of ['2026-04-01', '2026-04-20']) {
@@ -102,9 +102,7 @@ function sumRemainingCost(body: LotsBody, filter?: (o: string) => boolean): bigi
 
 /** Same wiring as buildTestApp but over an already-open (file-backed) Db — for the reopen test. */
 function appOnDb(db: Db): FastifyInstance & { _db: Db } {
-  const app = Fastify() as unknown as FastifyInstance & { _db: Db };
-  app._db = db;
-  registerRoutes(app, {
+  const app = buildSessionApp({
     db, cfg, classifyClient: stubClassifyClient, copilotClient: stubClassifyClient,
     anchorAdapter: null as never,
     mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
@@ -210,6 +208,7 @@ describe('monkey: lot ledger integrity under garbage, concurrency, restart (C4 T
       // First process lifetime: post, capture the persisted count.
       let db = openDb(dbPath);
       insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+      addTestMember(db, E);
       // D14: RECEIPT/PAYMENT need a price on their event date (this test builds its own db,
       // bypassing freshApp's seeding above).
       for (const asOf of ['2026-04-01', '2026-04-20']) {

@@ -15,5 +15,9 @@
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm exec --workspaces -- tsc --noEmit",
     "build": "npm run build --workspaces --if-present"
+  },
+  "overrides": {
+    "@mysten/wallet-standard": "0.21.1",
+    "@mysten/webcrypto-signer": "0.2.1"
   }
 }

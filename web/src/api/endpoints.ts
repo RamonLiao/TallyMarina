@@ -1,4 +1,4 @@
-import { fetchJson } from './client';
+import { ApiClientError, fetchJson, signedFetchJson } from './client';
 import type {
   EntityDTO, EventDTO, JournalDTO, AnchorDTO, CopilotAdvice,
   SnapshotDTO, PrepareDTO, InclusionProof, PolicyActiveDTO,
@@ -7,13 +7,46 @@ import type {
   PricePointDTO, RevaluationPreviewDTO, RevaluationRunResultDTO,
   EntityAssetDTO,
   TrialBalanceResponseDTO, RollForwardResponseDTO,
+  AccountDTO, MeDTO, LoginChallengeDTO,
+  MembersResponse, AddressRowDTO,
+  ReconciliationResponse, CloseCockpitResponse,
 } from './types';
 
 const enc = encodeURIComponent;
 
+// ---- Reading the identity/tenancy answers ----
+// These answers feed rendering code that reads fields without checking them. An answer of the wrong shape (a proxy
+// error page parsed as `null`, a half-written row) must surface as an ordinary failed request with a message, never
+// as a render crash or a session that is "authenticated" without an account.
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isStr = (x: unknown): x is string => typeof x === 'string';
+const isStrOrNull = (x: unknown): x is string | null => x === null || typeof x === 'string';
+const isList = (x: unknown): x is unknown[] => Array.isArray(x);
+function unreadable(): never {
+  throw new ApiClientError('BAD_RESPONSE', 'The server sent an answer this app cannot read. Try again.', 0);
+}
+function need(ok: boolean): asserts ok { if (!ok) unreadable(); }
+
+function readAccount(x: unknown): AccountDTO {
+  need(isObj(x) && isStr(x['id']) && isStr(x['email']));
+  return x as unknown as AccountDTO;
+}
+function readAddress(x: unknown): AddressRowDTO {
+  need(isObj(x) && isStr(x['id']) && isStr(x['address']) && isStrOrNull(x['label']) && isStr(x['addedBy'])
+    && isObj(x['ownership']) && typeof x['ownership']['verified'] === 'boolean');
+  return x as unknown as AddressRowDTO;
+}
+function readEntity(x: unknown): EntityDTO {
+  need(isObj(x) && isStr(x['id']) && isStr(x['displayName'])
+    && isStrOrNull(x['chainObjectId']) && isStrOrNull(x['capObjectId']) && isStrOrNull(x['originalPackageId']));
+  return x as unknown as EntityDTO;
+}
+
 // 1. GET /entities
 export async function listEntities(): Promise<EntityDTO[]> {
-  return (await fetchJson<{ entities: EntityDTO[] }>('/entities')).entities;
+  const body = await fetchJson<unknown>('/entities');
+  need(isObj(body) && isList(body['entities']));
+  return (body['entities'] as unknown[]).map(readEntity);
 }
 
 // 2. POST /entities/:id/ingest
@@ -46,7 +79,7 @@ export async function decide(
   eventId: string,
   body: { finalEventType: string; finalPurpose: string },
 ): Promise<EventDTO> {
-  return (await fetchJson<{ event: EventDTO }>(`/reviews/${enc(eventId)}/decide`, {
+  return (await signedFetchJson<{ event: EventDTO }>(`/reviews/${enc(eventId)}/decide`, {
     method: 'POST', body: JSON.stringify(body),
   })).event;
 }
@@ -103,22 +136,22 @@ export async function getAnchors(
 }
 
 // 14. GET /policy/active
-export async function getPolicyActive(entityId?: string): Promise<PolicyActiveDTO> {
-  return fetchJson<PolicyActiveDTO>(`/policy/active${entityId ? `?entity=${enc(entityId)}` : ''}`);
+export async function getPolicyActive(entityId: string): Promise<PolicyActiveDTO> {
+  return fetchJson<PolicyActiveDTO>(`/policy/active?entity=${enc(entityId)}`);
 }
 
 // 14a. PATCH /policy/policy-set
 export async function patchPolicySet(body: {
-  entity: string; actor: string; reason: string; changes: Partial<PolicyDocDTO>;
+  entity: string; reason: string; changes: Partial<PolicyDocDTO>;
 }): Promise<{ policyVersion: number; policyDoc: PolicyDocDTO }> {
-  return fetchJson('/policy/policy-set', { method: 'PATCH', body: JSON.stringify(body) });
+  return signedFetchJson('/policy/policy-set', { method: 'PATCH', body: JSON.stringify(body) });
 }
 
 // 14b. PUT /policy/coa-mapping
 export async function putCoaMapping(body: {
-  entity: string; actor: string; reason: string; rules: CoaRuleDTO[];
+  entity: string; reason: string; rules: CoaRuleDTO[];
 }): Promise<{ coaVersion: number; ruleVersion: string; policyVersion: number; rules: CoaRuleDTO[] }> {
-  return fetchJson('/policy/coa-mapping', { method: 'PUT', body: JSON.stringify(body) });
+  return signedFetchJson('/policy/coa-mapping', { method: 'PUT', body: JSON.stringify(body) });
 }
 
 // 14c. GET /policy/history
@@ -131,14 +164,17 @@ export function getOnboarding(entityId: string): Promise<OnboardingDTO> {
   return fetchJson<OnboardingDTO>(`/onboarding/${enc(entityId)}`);
 }
 
-// 16. POST /onboarding/challenge
-export function postOnboardingChallenge(wallet: string): Promise<ChallengeDTO> {
-  return fetchJson<ChallengeDTO>('/onboarding/challenge', { method: 'POST', body: JSON.stringify({ wallet }) });
+// 16. POST /entities/:id/onboarding/challenge
+export function postOnboardingChallenge(entityId: string, wallet: string): Promise<ChallengeDTO> {
+  return fetchJson<ChallengeDTO>(`/entities/${enc(entityId)}/onboarding/challenge`, { method: 'POST', body: JSON.stringify({ wallet }) });
 }
 
-// 17. POST /onboarding/verify
-export function postOnboardingVerify(body: { wallet: string; nonce: string; signature: string; connectedAccount: string }): Promise<VerifyResultDTO> {
-  return fetchJson<VerifyResultDTO>('/onboarding/verify', { method: 'POST', body: JSON.stringify(body) });
+// 17. POST /entities/:id/onboarding/verify
+export function postOnboardingVerify(
+  entityId: string,
+  body: { wallet: string; nonce: string; signature: string; connectedAccount: string },
+): Promise<VerifyResultDTO> {
+  return fetchJson<VerifyResultDTO>(`/entities/${enc(entityId)}/onboarding/verify`, { method: 'POST', body: JSON.stringify(body) });
 }
 
 // ---- Period-end revaluation (Task 6/11) ----
@@ -192,4 +228,155 @@ export function getRollForward(entityId: string, periodId: string): Promise<Roll
   return fetchJson<RollForwardResponseDTO>(
     `/entities/${enc(entityId)}/roll-forward?periodId=${enc(periodId)}`,
   );
+}
+
+// ── Auth: session cookie is set/cleared by the API; the web app never stores it ──
+export function postLoginChallenge(): Promise<LoginChallengeDTO> {
+  return fetchJson<LoginChallengeDTO>('/auth/login-challenge', { method: 'POST', body: '{}' });
+}
+
+export async function postLogin(body: { jwt: string; nonce: string; signature: string }): Promise<AccountDTO> {
+  const res = await fetchJson<unknown>('/auth/login', { method: 'POST', body: JSON.stringify(body) });
+  need(isObj(res));
+  return readAccount(res['account']);
+}
+
+export async function getMe(): Promise<MeDTO> {
+  const body = await fetchJson<unknown>('/auth/me');
+  need(isObj(body) && isList(body['credentials']));
+  const credentials = (body['credentials'] as unknown[]).map((c) => {
+    need(isObj(c) && isStr(c['address']) && (c['kind'] === 'zklogin' || c['kind'] === 'wallet') && isStr(c['addedAt']));
+    return c as unknown as MeDTO['credentials'][number];
+  });
+  return { account: readAccount(body['account']), credentials };
+}
+
+export async function postLogout(): Promise<void> {
+  await fetchJson<null>('/auth/logout', { method: 'POST', body: '{}' });
+}
+
+// GET /entities/:id/reconciliation
+export function getReconciliation(entityId: string): Promise<ReconciliationResponse> {
+  return fetchJson<ReconciliationResponse>(`/entities/${enc(entityId)}/reconciliation`);
+}
+
+// GET /entities/:id/close-cockpit?periodId=
+export function getCloseCockpit(entityId: string, periodId: string): Promise<CloseCockpitResponse> {
+  return fetchJson<CloseCockpitResponse>(
+    `/entities/${enc(entityId)}/close-cockpit?periodId=${enc(periodId)}`,
+  );
+}
+
+// ---- Signed approvals (two-phase, see signedFetchJson) ----
+
+// POST /entities/:id/period/lock
+export function lockPeriod(entityId: string, periodId: string): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/lock`, {
+    method: 'POST', body: JSON.stringify({ periodId }),
+  });
+}
+
+// POST /entities/:id/period/reopen
+export function reopenPeriod(
+  entityId: string,
+  body: { periodId: string; restatementReason: string; reasonCode: string; affectedAmountEstimate?: string },
+): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/reopen`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /exceptions/:exceptionId/disposition
+export function disposeException(
+  exceptionId: string,
+  body: { state: string; reasonCode: string; reasonNote?: string; periodId?: string },
+): Promise<unknown> {
+  return signedFetchJson(`/exceptions/${enc(exceptionId)}/disposition`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /entities/:id/recon-breaks/:breakId/disposition
+export function disposeReconBreak(
+  entityId: string,
+  breakId: string,
+  body: { state: string; reasonCode: string; reasonNote: string | null },
+): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/recon-breaks/${enc(breakId)}/disposition`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /triage/proposals/:id/accept
+export function acceptProposal(proposalId: number): Promise<unknown> {
+  return signedFetchJson(`/triage/proposals/${proposalId}/accept`, { method: 'POST', body: JSON.stringify({}) });
+}
+
+// POST /triage/proposals/:id/reject
+export function rejectProposal(proposalId: number, note?: string): Promise<unknown> {
+  return signedFetchJson(`/triage/proposals/${proposalId}/reject`, {
+    method: 'POST', body: JSON.stringify({ note }),
+  });
+}
+
+// ---- Tenancy: company creation, members, invitations (none of these are signed approvals) ----
+
+export async function createEntity(displayName: string): Promise<EntityDTO> {
+  const res = await fetchJson<unknown>('/entities', { method: 'POST', body: JSON.stringify({ displayName }) });
+  need(isObj(res));
+  return readEntity(res['entity']);
+}
+
+export async function listMembers(entityId: string): Promise<MembersResponse> {
+  const body = await fetchJson<unknown>(`/entities/${enc(entityId)}/members`);
+  need(isObj(body) && isList(body['members']) && isList(body['invitations']));
+  for (const m of body['members'] as unknown[]) need(isObj(m) && isStr(m['accountId']) && isStr(m['email']) && isStr(m['joinedAt']));
+  for (const i of body['invitations'] as unknown[]) {
+    need(isObj(i) && isStr(i['id']) && isStr(i['email']) && isStr(i['invitedBy']) && isStr(i['createdAt']));
+  }
+  return body as unknown as MembersResponse;
+}
+
+export function inviteMember(entityId: string, email: string): Promise<{ status: 'invited' }> {
+  return fetchJson(`/entities/${enc(entityId)}/invitations`, { method: 'POST', body: JSON.stringify({ email }) });
+}
+
+export async function revokeInvitation(entityId: string, invitationId: string): Promise<void> {
+  await fetchJson(`/entities/${enc(entityId)}/invitations/${enc(invitationId)}`, { method: 'DELETE' });
+}
+
+export async function removeMember(entityId: string, accountId: string): Promise<void> {
+  await fetchJson(`/entities/${enc(entityId)}/members/${enc(accountId)}`, { method: 'DELETE' });
+}
+
+// ---- Bookkeeping addresses ----
+
+export async function listAddresses(entityId: string): Promise<AddressRowDTO[]> {
+  const body = await fetchJson<unknown>(`/entities/${enc(entityId)}/addresses`);
+  need(isObj(body) && isList(body['addresses']));
+  return (body['addresses'] as unknown[]).map(readAddress);
+}
+
+export async function bindAddress(entityId: string, body: { address: string; label?: string }): Promise<AddressRowDTO> {
+  const res = await fetchJson<unknown>(`/entities/${enc(entityId)}/addresses`, { method: 'POST', body: JSON.stringify(body) });
+  need(isObj(res));
+  return readAddress(res['address']);
+}
+
+export async function unbindAddress(entityId: string, addressId: string): Promise<void> {
+  await fetchJson(`/entities/${enc(entityId)}/addresses/${enc(addressId)}`, { method: 'DELETE' });
+}
+
+// ---- Signing credentials of the signed-in account ----
+
+export function postCredentialChallenge(address: string): Promise<LoginChallengeDTO> {
+  return fetchJson<LoginChallengeDTO>('/auth/credentials/challenge', { method: 'POST', body: JSON.stringify({ address }) });
+}
+
+export function bindCredential(body: { address: string; nonce: string; signature: string }): Promise<{ address: string; kind: 'wallet' }> {
+  return fetchJson('/auth/credentials', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function revokeCredential(address: string): Promise<void> {
+  await fetchJson(`/auth/credentials/${enc(address)}`, { method: 'DELETE' });
 }

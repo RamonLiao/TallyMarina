@@ -71,7 +71,7 @@ export async function run(): Promise<void> {
     if (b.disposition !== null && b.disposition.state !== 'open') continue;
     const rawId = encodeReconBreakId(b.wallet, b.coinType);
     const urlId = encodeURIComponent(rawId);
-    const dr = await inject(app, 'POST', `/recon-breaks/${urlId}/disposition`, {
+    const dr = await inject(app, 'POST', `/entities/${entity}/recon-breaks/${urlId}/disposition`, {
       state: 'dismissed',
       reasonCode: 'timing',
       periodId,

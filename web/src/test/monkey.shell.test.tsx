@@ -1,9 +1,11 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { AppProviders } from '../providers/AppProviders';
 import App from '../App';
+import * as endpoints from '../api/endpoints';
+import { appQueryClient } from '../api/queryClient';
 
 vi.mock('@mysten/dapp-kit-react/ui', () => ({
   ConnectButton: () => <button type="button">Connect Wallet</button>,
@@ -28,17 +30,24 @@ vi.mock('../app/workspaces', () => ({
     ['close','exceptions','reconciliation','audit','policy','export','onboarding','soon-test'].includes(v),
 }));
 
-function renderApp() {
-  return render(<AppProviders><MemoryRouter><App /></MemoryRouter></AppProviders>);
+// The company gate hides every workspace until the account has a selected company, so the shell needs one.
+async function renderApp() {
+  appQueryClient.clear();
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
+    { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null },
+  ]);
+  const view = render(<AppProviders><MemoryRouter><App /></MemoryRouter></AppProviders>);
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
+  return view;
 }
 
-it('starts in the Close workspace showing the step rail', () => {
-  renderApp();
+it('starts in the Close workspace showing the step rail', async () => {
+  await renderApp();
   expect(screen.getByLabelText('Close-the-period progress')).toBeInTheDocument();
 });
 
 it('switching to a soon workspace shows EmptyState and HIDES the close step rail', async () => {
-  renderApp();
+  await renderApp();
   // The test injects a synthetic 'soon-test' workspace; all real workspaces are now 'ready'.
   // 'soon-test' has no branch in WorkspaceContent so it falls through to EmptyState.
   await userEvent.click(screen.getByRole('button', { name: /SoonTest/ }));
@@ -48,14 +57,14 @@ it('switching to a soon workspace shows EmptyState and HIDES the close step rail
 });
 
 it('switching back to Close restores the step rail', async () => {
-  renderApp();
+  await renderApp();
   await userEvent.click(screen.getByRole('button', { name: /Audit/ }));
   await userEvent.click(screen.getByRole('button', { name: /Close/ }));
   expect(screen.getByLabelText('Close-the-period progress')).toBeInTheDocument();
 });
 
 it('GuardrailBanner persists across workspaces (AI-no-posting governance always visible)', async () => {
-  renderApp();
+  await renderApp();
   await userEvent.click(screen.getByRole('button', { name: /Policy/ }));
   // GuardrailBanner is a role="note" element; scope the assertion to it (not any /AI/ text
   // on the page) so this proves the banner itself persists, not an incidental match.
@@ -64,7 +73,7 @@ it('GuardrailBanner persists across workspaces (AI-no-posting governance always 
 });
 
 it('rapid workspace switching leaves no stale content', async () => {
-  renderApp();
+  await renderApp();
   for (const name of [/Exceptions/, /Export/, /Onboarding/, /Close/]) {
     await userEvent.click(screen.getByRole('button', { name }));
   }

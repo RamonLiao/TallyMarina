@@ -17,7 +17,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, addTestMember } from './helpers/app.js';
 import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
@@ -45,6 +45,7 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 9);
   registerTestAsset(app._db, E, USDC, 6);
   return app;
@@ -222,6 +223,7 @@ describe('revaluation preview/run orchestration (Task 6)', () => {
   it('run: registry missing decimals counts as PRICE_MISSING (fail-closed)', async () => {
     const app = await buildTestApp(false);
     insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 9); // USDC NOT registered
     seedAuto(app._db, 'open-sui', opening({ eventId: 'open-sui' }));
     seedAuto(app._db, 'open-usdc', opening({

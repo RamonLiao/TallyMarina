@@ -27,7 +27,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp } from './helpers/app.js';
+import { buildTestApp, addTestMember } from './helpers/app.js';
 import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
@@ -100,6 +100,7 @@ describe('realized/unrealized split survives a rerun after a partial disposal (l
   it('second 50% disposal after [reval → 50% disposal → rerun] reclassifies HALF the true P&L bucket (10000), not the ratio-misattributed 9000', async () => {
     const app = await buildTestApp(false);
     insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
     registerTestAsset(app._db, E, USDC, 0);
 
