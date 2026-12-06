@@ -11,7 +11,7 @@ function describe(e: unknown): string {
     if (e.code === 'NO_GOOGLE_WALLET') return 'Google sign-in is not available in this build.';
     if (e.code === 'NO_ID_TOKEN') return 'Google did not return an ID token. Try signing in again.';
   }
-  return e instanceof Error ? e.message : 'Sign-in failed.';
+  return (e instanceof Error && e.message) || 'Sign-in failed.';
 }
 
 export function LoginPage() {

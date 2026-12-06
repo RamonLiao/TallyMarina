@@ -1,4 +1,4 @@
-import { fetchJson, signedFetchJson } from './client';
+import { ApiClientError, fetchJson, signedFetchJson } from './client';
 import type {
   EntityDTO, EventDTO, JournalDTO, AnchorDTO, CopilotAdvice,
   SnapshotDTO, PrepareDTO, InclusionProof, PolicyActiveDTO,
@@ -14,9 +14,39 @@ import type {
 
 const enc = encodeURIComponent;
 
+// ---- Reading the identity/tenancy answers ----
+// These answers feed rendering code that reads fields without checking them. An answer of the wrong shape (a proxy
+// error page parsed as `null`, a half-written row) must surface as an ordinary failed request with a message, never
+// as a render crash or a session that is "authenticated" without an account.
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isStr = (x: unknown): x is string => typeof x === 'string';
+const isStrOrNull = (x: unknown): x is string | null => x === null || typeof x === 'string';
+const isList = (x: unknown): x is unknown[] => Array.isArray(x);
+function unreadable(): never {
+  throw new ApiClientError('BAD_RESPONSE', 'The server sent an answer this app cannot read. Try again.', 0);
+}
+function need(ok: boolean): asserts ok { if (!ok) unreadable(); }
+
+function readAccount(x: unknown): AccountDTO {
+  need(isObj(x) && isStr(x['id']) && isStr(x['email']));
+  return x as unknown as AccountDTO;
+}
+function readAddress(x: unknown): AddressRowDTO {
+  need(isObj(x) && isStr(x['id']) && isStr(x['address']) && isStrOrNull(x['label']) && isStr(x['addedBy'])
+    && isObj(x['ownership']) && typeof x['ownership']['verified'] === 'boolean');
+  return x as unknown as AddressRowDTO;
+}
+function readEntity(x: unknown): EntityDTO {
+  need(isObj(x) && isStr(x['id']) && isStr(x['displayName'])
+    && isStrOrNull(x['chainObjectId']) && isStrOrNull(x['capObjectId']) && isStrOrNull(x['originalPackageId']));
+  return x as unknown as EntityDTO;
+}
+
 // 1. GET /entities
 export async function listEntities(): Promise<EntityDTO[]> {
-  return (await fetchJson<{ entities: EntityDTO[] }>('/entities')).entities;
+  const body = await fetchJson<unknown>('/entities');
+  need(isObj(body) && isList(body['entities']));
+  return (body['entities'] as unknown[]).map(readEntity);
 }
 
 // 2. POST /entities/:id/ingest
@@ -206,13 +236,19 @@ export function postLoginChallenge(): Promise<LoginChallengeDTO> {
 }
 
 export async function postLogin(body: { jwt: string; nonce: string; signature: string }): Promise<AccountDTO> {
-  return (await fetchJson<{ account: AccountDTO }>('/auth/login', {
-    method: 'POST', body: JSON.stringify(body),
-  })).account;
+  const res = await fetchJson<unknown>('/auth/login', { method: 'POST', body: JSON.stringify(body) });
+  need(isObj(res));
+  return readAccount(res['account']);
 }
 
-export function getMe(): Promise<MeDTO> {
-  return fetchJson<MeDTO>('/auth/me');
+export async function getMe(): Promise<MeDTO> {
+  const body = await fetchJson<unknown>('/auth/me');
+  need(isObj(body) && isList(body['credentials']));
+  const credentials = (body['credentials'] as unknown[]).map((c) => {
+    need(isObj(c) && isStr(c['address']) && (c['kind'] === 'zklogin' || c['kind'] === 'wallet') && isStr(c['addedAt']));
+    return c as unknown as MeDTO['credentials'][number];
+  });
+  return { account: readAccount(body['account']), credentials };
 }
 
 export async function postLogout(): Promise<void> {
@@ -286,13 +322,19 @@ export function rejectProposal(proposalId: number, note?: string): Promise<unkno
 // ---- Tenancy: company creation, members, invitations (none of these are signed approvals) ----
 
 export async function createEntity(displayName: string): Promise<EntityDTO> {
-  return (await fetchJson<{ entity: EntityDTO }>('/entities', {
-    method: 'POST', body: JSON.stringify({ displayName }),
-  })).entity;
+  const res = await fetchJson<unknown>('/entities', { method: 'POST', body: JSON.stringify({ displayName }) });
+  need(isObj(res));
+  return readEntity(res['entity']);
 }
 
-export function listMembers(entityId: string): Promise<MembersResponse> {
-  return fetchJson<MembersResponse>(`/entities/${enc(entityId)}/members`);
+export async function listMembers(entityId: string): Promise<MembersResponse> {
+  const body = await fetchJson<unknown>(`/entities/${enc(entityId)}/members`);
+  need(isObj(body) && isList(body['members']) && isList(body['invitations']));
+  for (const m of body['members'] as unknown[]) need(isObj(m) && isStr(m['accountId']) && isStr(m['email']) && isStr(m['joinedAt']));
+  for (const i of body['invitations'] as unknown[]) {
+    need(isObj(i) && isStr(i['id']) && isStr(i['email']) && isStr(i['invitedBy']) && isStr(i['createdAt']));
+  }
+  return body as unknown as MembersResponse;
 }
 
 export function inviteMember(entityId: string, email: string): Promise<{ status: 'invited' }> {
@@ -310,13 +352,15 @@ export async function removeMember(entityId: string, accountId: string): Promise
 // ---- Bookkeeping addresses ----
 
 export async function listAddresses(entityId: string): Promise<AddressRowDTO[]> {
-  return (await fetchJson<{ addresses: AddressRowDTO[] }>(`/entities/${enc(entityId)}/addresses`)).addresses;
+  const body = await fetchJson<unknown>(`/entities/${enc(entityId)}/addresses`);
+  need(isObj(body) && isList(body['addresses']));
+  return (body['addresses'] as unknown[]).map(readAddress);
 }
 
 export async function bindAddress(entityId: string, body: { address: string; label?: string }): Promise<AddressRowDTO> {
-  return (await fetchJson<{ address: AddressRowDTO }>(`/entities/${enc(entityId)}/addresses`, {
-    method: 'POST', body: JSON.stringify(body),
-  })).address;
+  const res = await fetchJson<unknown>(`/entities/${enc(entityId)}/addresses`, { method: 'POST', body: JSON.stringify(body) });
+  need(isObj(res));
+  return readAddress(res['address']);
 }
 
 export async function unbindAddress(entityId: string, addressId: string): Promise<void> {

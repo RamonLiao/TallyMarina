@@ -120,6 +120,10 @@ export async function signedFetchJson<T>(path: string, init: RequestInit): Promi
   let signed: { signature: string; address: string };
   try {
     signed = await signer(prepared.statement);
+    // A wallet answering with anything but two non-empty strings must not reach the headers as "undefined".
+    if (typeof signed?.signature !== 'string' || signed.signature === '' || typeof signed.address !== 'string' || signed.address === '') {
+      throw new TypeError('The signer returned no usable signature');
+    }
   } catch (cause) {
     throw classifySignerFailure(cause);
   }
@@ -148,5 +152,5 @@ const APPROVAL_MESSAGES: Record<string, string> = {
 /** The one place approval failures are turned into UI copy. */
 export function describeApprovalError(e: unknown): string {
   if (e instanceof ApiClientError && Object.hasOwn(APPROVAL_MESSAGES, e.code)) return APPROVAL_MESSAGES[e.code]!;
-  return e instanceof Error ? e.message : String(e);
+  return (e instanceof Error && e.message) || 'The approval failed. Try again.';
 }
