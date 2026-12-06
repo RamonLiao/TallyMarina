@@ -15,6 +15,9 @@ rev2：經 sui-architect、執業會計師視角、frontend-design 三路獨立 
 
 ## 已定案決策（含使用者裁定）
 
+> rev4（2026-12-05）：D6、D8、D10、D15、D18 與分期表已被修訂，見文末修訂紀錄與
+> `2026-12-05-product-reaim-stablecoin-design.md`。下表保留原文供對照。
+
 | # | 決策 | 裁定 |
 |---|---|---|
 | D1 | 路線：重對準（re-aim），不重寫 | 使用者 |
@@ -135,6 +138,20 @@ rev2：經 sui-architect、執業會計師視角、frontend-design 三路獨立 
 - 2026-07-11 rev3：~~D15 待使用者確認~~ → 使用者確認：MVP USD-only，但 FX
   換算走可插拔接口、functional_currency 集中於 PolicySet（禁止硬編碼散落），
   為 P1 多幣別（台灣/日本/香港/韓國市場）預留擴充。
+- 2026-12-05 rev4（使用者逐題裁決，權威版見
+  `2026-12-05-product-reaim-stablecoin-design.md` §3、§6）：
+  - ~~D6 Ingestion MVP：Sui 鏈上 + 通用 CSV~~ → 增列 EVM、Tron，順序 Sui → EVM → Tron。
+  - ~~D8 ERP export：Xero + QBO；NetSuite P1；SAP 不做~~ → 世界常用 ERP 可選清單
+    加通用 CSV（清單於該子專案定案）。
+  - ~~D15 MVP 限單一 functional currency = USD~~ → 本位幣每家公司可選，USD 先做，
+    再依序 TWD、JPY、EUR、GBP、CNY。
+  - ~~D18 staking 三態整包留 P1~~ → 併入 Sui DeFi 事件子專案，拉進本輪。
+  - D10 ICP 補充：早期對象為 Sui DeFi 團隊，主客戶為較大團隊與一般公司。
+  - 分期表：~~zkLogin 列 P2~~ → 拉進本輪；RBAC 與多人核准維持下一期。
+  - Why：對標 StableBook 與台灣 2026-05-29 兩份指引後，定位改為穩定幣收付主打、
+    全資產引擎為底，並以「完整產品」為對外洽談前提。
+  - 未同步：`docs/specs/business-spec-v1.md` 與 `accounting-spec-v1.md` 的正文尚未
+    依 rev4 改寫，兩冊開頭已加註記。
 
 ## 下一步
 

@@ -87,3 +87,54 @@ spec v2 path 同上；待使用者 review 後進 writing-plans。
 - **Task 1 lock 意外**：`--legacy-peer-deps` 全樹 re-resolve 把 `@testing-library/dom` peer tree 從 root lock 剝掉（`npm ci` 會炸 web render 測試）→ 改 pin `@mysten/seal`+`walrus` 到 exact 1.2.1（peer 接受 ^2.19.0）、restore lock、plain `npm install`（零 ERESOLVE）。順帶消掉 seal/walrus 想要 ^2.20.1 vs 專案 pin 2.19.0 的潛在漂移，且**不需 bump sui**。
 - **已知 deferred**：npm audit 11 vulns（memwal beta 依賴樹，4mod/6high/1crit）——beta SDK 現況，記錄待賽後評估。
 - **⚠️ 流程誠實記**：SDD ledger（`.superpowers/sdd/progress.md`）對 triage-memory 只寫到 Task 1 complete，Task 2–9 逐 task review + 最終 whole-branch/dual-review **無留痕**。git 有全部 task commit + 3 個 review-caught fix commit（`b98c40f`/`1cffe9e`/`ea6f080`）+ monkey suite（`4c2e40e`），且 2026-07-04 於 merged main 補跑 fresh-context verifier PASS（api 311、web 415、tsc 0、build 0，read-back 證 propose-only+fail-open）——但 merge 前逐 task gate 無從追認。
+
+## 2026-12-05 產品方向重對準 v2 關鍵決策（why）
+權威：`docs/superpowers/specs/2026-12-05-product-reaim-stablecoin-design.md`；可判定摘要：`tasks/spec.md`。
+- **觸發**：使用者點名對標 StableBook（橙星，https://orgstar.tech/zh/）。查證後修正前提：法規不是空白而是成形中（台灣 2026-05-29「穩定幣交易會計處理之指引」+「持有加密貨幣內部控制制度指引」已讀證交所新聞稿、指引全文未讀；FASB 約當現金 ED 2026-08-18 未定案）。
+- **定位 = 穩定幣收付主打、全資產引擎為底**（使用者）：切入點跟市場正在發生的事，已建的 FIFO/重估/TB 當 StableBook 沒有的延伸；不拆任何已建功能。
+- **全球而非台灣優先**（使用者的鏈/幣別/ERP 答案推得，已唸回確認）：鏈 Sui → EVM → Tron；本位幣每家公司可選、USD 先做再 TWD/JPY/EUR/GBP/CNY；ERP 可選清單 + CSV。台灣指引四案例只當第一組 golden test。
+- **本位幣可選（非固定 USD）的 why**：USD 本位下 USDC ≈ USD、無兌換損益，穩定幣會計價值很薄；非美國公司持有 USDC 時「外幣金融資產 vs 無形資產」的差別才顯現在帳上。
+- **證據層先輕量（對象/事由/附件 + 現有 Review 單人確認）**：多人核准需要帳號/角色/權限 = 把 RBAC 拉進主線，排下一期。付款前核准其實發生在託管/多簽系統，之後可匯入多簽簽署人當核准證據。
+- **入口改 Google/email + zkLogin、記帳地址唯讀綁定**：財務人員沒有 Sui 錢包；簽名機制與錨定故事不變；登入身分與記帳地址分開後 EVM/Tron 地址可直接加。
+- **路線 = 先做完整產品（十個子專案，含 DeFi、EVM、Tron）再去談**（使用者，推翻助理建議的「影子月結先行」）：Bucket/Scallop/LiquidLink 是早期對象與投資合作對象，主客戶是較大團隊與一般公司。「真實公司跑完一次月結」降為合作階段目標。
+- **三大表 = 只加「報表影響」頁**（數位資產相關報表列；現金流量表只做現金及約當現金調節）：回應使用者原始痛點（入三大表、科目比對），又不變成 ERP。
+- **未決**：時程與人手；是否先做一次不展示產品的需求訪談（助理建議做）；LiquidLink 持倉資料能否當子專案 2 的資料來源。
+- **未同步**：`docs/specs/business-spec-v1.md`、`accounting-spec-v1.md` 正文尚未依 rev4 改寫，只加了開頭註記。
+- **spec 挑戰審閱（fresh-context，一輪）= REVISE**：主要發現已併入 `tasks/spec.md` rev2——助理提議被掛在「使用者已確認」下（改加出處標記）、N4 與 G2/G4 衝突（改為「綁定地址持有的資產與部位」+ 所有權未驗證標示）、S3 與未登入驗證頁矛盾（驗證頁只驗貼上的分錄與 proof）、五條 goal 無驗收覆蓋（補 A9/A10）、grep 型驗收太粗（改行為測試）。rev2 未再送第二輪審閱；使用者 2026-12-05 確認 rev2。
+
+## 2026-12-05 子專案 1 brainstorm 裁決（進行中，設計文件未寫）
+- **現況盤點（scout ×3）**：寫入 API 零身分檢查、actor 寫死 `demo-controller`、GET 知道 entityId 就能讀；無使用者表、無建立公司 API、無地址表（地址清單由事件推導）；期間只有季、無期間表。上方 12-05 節「簽名機制不變」對不上 code——確認與鎖帳現在沒有簽名，G1/S1/S3 是新建一層。
+- **成員模型 = 多人、權限相同、email 邀請**（使用者選 B）。助理自定可推翻：受邀者以已驗證 email 比對入會；任一成員可邀請與移除，最後一位不可移除；成員異動留紀錄。
+- **錨定權 = 根治版：鏈上簽署人名單取代單人 AnchorCap**（使用者問根治後核可）。Why：病根是合約把錨定權做成單人持有的憑證，但權力屬於一群會變動的人；「服務代簽」把權力交給我們、「指定簽署人」假裝公司只有一人，都是繞路。含：名單與異動上鏈、錨定事件記簽署者、帳號遺失可由其他簽署人救、gas 代付。成員地址要首次登入後才算得出 → 入會與鏈上授權是兩段。
+- **拆成 1a／1b**（使用者核可）：1a 登入、授權、公司與成員、貼地址、期間切換；1b 合約改動、代付 gas、登入身分錨定。1b 完成前錨定保留現有錢包路徑。
+- 未驗證、已排除：1-of-n 多簽地址持 cap 的不改合約變體（zkLogin 能否當多簽成員、代付是否支援未查；成員異動地址就變、上限 10 人）。
+- **1a 貼地址 = 只登記**（使用者選 A）；一般代幣收付的自動抓取明寫為子專案 2 的第一段（使用者確認）。現況：ingestion 寫 Postgres、API 事件表在 SQLite，兩者沒接上；API 資料只來自 seed fixture 與 `POST /entities/:id/events`。節點歷史約 25 天，更早的來源留給子專案 2 定案。G13 所稱「通用 CSV import」在 API 路由裡沒找到入口（只粗查，未確認不存在）。
+- **期間 = 根治版**（使用者「選根治」）。病根：期間不是資料而是散在各處的公式（季別由時間戳即時算 `rules-engine/src/core/period.ts:17`、重估截止寫死四個季末 `pricePointStore.ts:30`、`DEFAULT_PERIOD` 靜默 fallback `routes.ts:1181/1216/1516`）。根治：期間表為唯一權威，事件歸期、重估截止、鎖帳、快照、報表全部查表；月為基本粒度，季與年是彙總。助理所定可推翻：獨立成 1c、期間切換（G3）自 1a 移入 1c（避免 1a 先蓋一個季切換器之後重做、也避免「表」與「公式」兩個來源並存）、順序 1a → 1c → 1b；會計年度起始月與公司時區留到 1c 的 brainstorm。
+- **登入與簽名分離 = 根治版**（使用者核可）。病根：zkLogin 把「你是誰」與「用什麼金鑰簽」綁成一件事，而可用的登入方式由 Sui 協議層白名單決定（官方文件 2026-12-05 查：testnet 與 mainnet 可用 Google、Apple、Facebook、Twitch、AWS 租戶〔逐租戶開通〕；Microsoft、Slack、Kakao 僅 devnet；Auth0、Okta 審核中；無原生 email）。根治：帳號（以已驗證 email 識別）對多個登入方式、對多個簽名憑證（zkLogin／passkey／錢包，皆為 Sui 原生地址）。已驗證：已安裝的 `@mysten/sui` 2.19.0 `verifyPersonalMessageSignature` 單一函式涵蓋 ED25519、Secp256k1、Secp256r1、MultiSig、ZkLogin、Passkey，後端驗證只有一條路。附帶好處：帳號遺失可由第二憑證救、1b 的鏈上名單只存地址不受憑證種類影響、Playwright 可用虛擬驗證器跑真的 passkey 簽名驗證。助理所定可推翻：1a 交付 Google 加 zkLogin 與既有錢包憑證，email 驗證碼加 passkey 獨立成 1d。已否決的反向想法：全員一律 passkey 簽名（更簡單，但 R6 定了 zkLogin，且 Google 使用者無感簽名是實際好處）。
+- **1a 做法 = Enoki 錢包整合**（助理所定；使用者表示其他專案用 Enoki 無問題，未直接點選）。原推薦「自己掌握 OAuth、Enoki 當後端」的理由是拿不到 JWT，查 `@mysten/enoki` 1.1.1 型別後不成立：錢包有 `enoki:getSession`，`ZkLoginSession` 含 `jwt?`；`EnokiClient.getZkLogin({jwt})` 回傳 `salt`（可搬離）。全自管在 testnet 不可行：證明服務只收白名單用戶端 ID（使用者 BUSHIDO 專案 lessons）。使用者其他七個 Enoki 專案皆走 `registerEnokiWallets`／`enokiWalletsInitializer`，**無一在後端驗 zkLogin 簽名、無一有繞過 Google 的測試** → 列為 1a 實作第一步的待驗證項（設計文件 §8 V1–V5）。沿用的坑：`redirectUrl` 要釘死、autoConnect 會跳過登入頁、埠號漂移造成 redirect 不符。
+- 1a 設計文件：`docs/superpowers/specs/2026-12-05-identity-tenancy-1a-design.md`（草案，待 builder check 與使用者核可）。助理修正自己的兩個提案：示範公司不做私有複本（`events.id` 全域唯一會撞號、複本無鏈上錨定鏈），改由環境設定的 email 清單當成員；整批簽名延到 1d。
+- **示範公司只有被邀請的人看得到**（使用者選 A）：不設公開唯讀的公司類別，授權規則無例外。builder check 一輪：抽查的程式碼引用全屬實；最重要的發現是 Enoki 錢包預設只要 `openid` 範圍，JWT 不含 email，須加 `extraParams.scope`。
+
+## 2026-12-05 子專案 1a 實作期裁決（SDD，controller 所定；完整軌跡在 `.superpowers/sdd/2026-12-05-identity-tenancy-1a/progress.md`）
+- **email 後備比對收緊**（Task 2 審閱）：只有帳號尚無同一提供者的登入身分時才掛上，否則 409 `IDENTITY_CONFLICT`。Why：不同 Google sub 帶同一已驗證 email 可接管帳號；挑戰簽名擋不住。設計 §5.1 已修訂。
+- **錨定路由跨公司漏洞**（Task 4 審閱 Critical）：`anchor/prepare|confirm` 用 body 的 `snapshotId` 全域取快照、未比對公司 → EA 成員可把 EB 的快照標成已錨定。修法：別家公司的快照視同不存在。教訓：授權層只驗路徑上的公司，處理函式用到的每個次要代號都要在查詢裡用公司限定；跨公司測試要有「自己的路徑＋別人的物件代號」這一型。
+- **邀請不再直接加入已有帳號的人**（Task 7 審閱）：一律建立邀請、回應不區分；於對方下次登入或下次 `GET /entities` 生效。Why：回應差異可探測帳號存在。設計 §5.4 已修訂。**未決（使用者）**：受邀即自動加入 vs 需明確接受。
+- **示範公司 seed 只做一次**（Task 7、8）：成員邀請與地址登記對每個 email／地址一生只做一次，被移除後不因重啟復活。示範 fixture 的事件地址 `0xacmeTreasury` 非合法 Sui 地址，seed 原樣登記並於啟動警告；不改 fixture（會連動已錨定的 merkle root）。
+- **每次登入都經過 Google**（Task 9 審閱 Critical）：Enoki 錢包留有帳號時 `connect` 會直接回傳、`getSession` 回舊 JWT → 共用瀏覽器第二人會以第一人身分登入。修法：登入前先用該錢包自己的 `standard:disconnect` 斷開、登出也斷開、加 `prompt=select_account`。
+- **設定頁的錢包選擇不用 dApp Kit 的 `ConnectModal`**（Task 11 兩輪）：dapp-kit-react 2.1.5 的包裝元件沒有 `forwardRef`，React 18 下 ref 為 null，按鈕是空的；測試用 forwardRef 的替身遮住了。改用 `useWallets()` 自己列非 Enoki 錢包。
+- **簽名失敗分三類**（Task 10）：使用者拒絕／沒有簽名者／其餘（附 cause，提示重新登入）。dApp Kit 的未連線錯誤是未匯出的匿名類別，正式打包後只能靠訊息比對。
+- **UI 文字用英文**、不跑完整 frontend-design-rule 流程（視覺屬子專案 8）、Enoki 釘在 1.1.1 不升 `@mysten/sui`（前端 2.20.1、後端 2.19.0 並存）。
+- **仍未驗證（要真金鑰）**：Google＋Enoki 真實登入、後端驗 zkLogin 簽名、真的錢包擴充功能、Safari 彈出視窗、鏈上錨定。E2E 用假身分服務＋Ed25519 測試錢包。
+
+- **環境變數掃描改用語法樹**（Task 12，使用者 2026-12-06 裁決「C」）：文字比對版連續兩輪被複審找到漏網寫法（三元運算式、轉傳、別名），屬結構性問題；改用 TypeScript compiler API 以符號追蹤別名，範圍擴到 `services/*/src`、`web/src`、`vite.config.ts` 的 `define`。這是 1a 唯一超過「每 task 兩輪修復」上限的項目，第三輪由使用者授權。複審留 2 個擱置項（被排除目錄的檔案若被正式程式 import 不會被掃；白名單是名稱層級）。
+- **教訓（流程）**：計畫漏掉設計 §5 的一句話（外部錢包入口要同時放在錨定步驟），十二個 task 的逐項審閱都沒發現，因為每個審閱者只拿到自己那個 task 的 brief；是外部輪審閱者從「畫面上那句提示指向一個已經不存在的按鈕」反推出來的。寫計畫時設計文件的每一句「改到哪裡」都要對到一個 task。
+
+## 2026-12-06 子專案 1a dual-review verdict：Ship with B-nits
+- **範圍**：branch `feat/identity-tenancy-1a`，base `dd2964f` → head `e83b82e`（29 commits）。未 push、未 merge。
+- **計數**：int（SDD 逐 task 審閱）Critical 3（錨定路由跨公司、共用瀏覽器沿用前人登入、加外部錢包按鈕無作用）＋ Important 多項，全數修復，2 項擱置待使用者；security-review C0；ext（三位 fresh-context 審閱者，只給 diff 與規則）審閱者自評 C0／should-fix 22／nit 約 20，**controller 改判 C2**（缺 monkey 測試＝違反專案規則；錨定步驟缺外部錢包入口＝偏離已核可設計）；修復輪 1 後 scoped re-review：C0／B7。
+- **外部輪的產出**：審閱者自己沒有評出 blocker，但兩個 C 都是從他們的 finding 來的；補做 monkey 測試後又打出 10 個真缺陷（後端 5、前端 5），其中兩個（`1e999` 與 `null` 同雜湊、空字串 `periodId` 讓簽名對象與實際作用的期間不同）正是外部審閱者標成 nit 的項目。Why 記下來：審閱者的嚴重度自評偏低，判 C/B 不能照抄；「規則說一定要做」的測試缺漏要當 C。
+- **流程偏離（已向使用者揭露）**：外部輪用三個 general-purpose 審閱者而非 `/code-review`；實作時未先跑 `frontend-design-rule`／`taste-skill`；E2E 新增一個條件式 skip（`s5-audit.spec.ts:165`）。
+- **未驗證**：真的 Google＋Enoki 登入、後端驗 zkLogin 簽名、真錢包擴充功能、Safari 彈出視窗、鏈上錨定、從鎖帳走到錨定的完整流程（E2E 伺服器裡鎖不了帳）。畫面最終驗收保留給使用者。
+- **測試（controller 實跑，`e83b82e`）**：api 1616/1616（136 檔）、web 927/927（110 檔）、rules-engine 156/156、typecheck 0、web build 0、E2E `s7-identity` 8/8。
+- **2026-12-06 使用者核可（「照你的建議吧」）**：(1) 子專案順序改為 1a → 1b → 1c → 1d。Why：1a 之後「用 Google 登入、不用裝錢包」只對了一半，錨定仍要外部錢包；1b 補上這一半，1d 只是多一種登入方式。(2) 「簽核用當下連著的錢包」的根治不在 1a 修，併入 1b 的設計（1b 本來就要重做錨定由誰簽，現在修一次之後又要改）。(3) 1a 先做 A 批（設定頁版面、切換器用詞、未選公司時的標題、掃描的兩個小洞），走 Light track；同時由使用者用真金鑰走查；兩件都過了再改寫兩個 commit 訊息、commit 文件、push、merge。
+- **2026-12-06 A 批完成（Light track）**：`ed1b4d3`（設定頁表格、切換器用詞、未選公司時的標題）、`d77b58a`／`53b5a8c`／`95969ba`（掃描的兩個小洞）、`1a60daf`（舊式地址提示、標題位置）。計數：草案審閱 必改 7；`/code-review high` blocking 0、我判要修 3；scoped re-review C0／B2，其中 1 個 B 是我的規格造成的退步，已修。Why 記下來：(1) 表格要不要改成直排應該看「表格自己的寬度」而不是視窗寬度——視窗 769px 時側欄還在，表格只有約 415px，比 768px 時還窄；這是獨立審草案的人算出來的，我的第一版草案沒看到。(2) 用名稱樣式判斷「像不像模式旗標」時，方向要選「寧可多列管」：整詞比對看起來比較準，卻讓 `TESTMODE` 這種黏在一起的寫法漏掉。
