@@ -18,12 +18,14 @@
  * Aliases are computed to a fixpoint before any occurrence is classified.
  */
 import { realpathSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, posix } from 'node:path';
 import ts from 'typescript';
 
 export interface Occurrence { file: string; line: number; text: string }
 export interface NameRead extends Occurrence { name: string }
-export interface EnvScan { files: string[]; names: NameRead[]; dynamic: Occurrence[]; whole: Occurrence[] }
+/** A relative module specifier (`./x`, `../y.js`) written in a scanned file: import, re-export, `import('…')`, `require('…')`. */
+export interface ImportRef { file: string; line: number; spec: string }
+export interface EnvScan { files: string[]; names: NameRead[]; dynamic: Occurrence[]; whole: Occurrence[]; imports: ImportRef[] }
 
 const ENV_TYPES = new Set(['NodeJS.ProcessEnv', 'ProcessEnv', 'ImportMetaEnv']);
 const PROCESS_MODULES = new Set(['process', 'node:process']);
@@ -342,7 +344,7 @@ export function scanProgram(program: ts.Program, fileNames: string[], relOf: (ab
   };
 
   // ---- 4. classification of every occurrence ----
-  const out: EnvScan = { files: sources.map((s) => relOf(s.fileName)), names: [], dynamic: [], whole: [] };
+  const out: EnvScan = { files: sources.map((s) => relOf(s.fileName)), names: [], dynamic: [], whole: [], imports: [] };
   for (const sf of sources) {
     const file = relOf(sf.fileName);
     const at = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
@@ -351,6 +353,8 @@ export function scanProgram(program: ts.Program, fileNames: string[], relOf: (ab
     const whole = (n: ts.Node) => out.whole.push({ file, line: at(n), text: norm(contextOf(n)) });
 
     for (const n of nodesByFile.get(sf)!) {
+      const spec = relativeSpecifier(n);
+      if (spec !== undefined) out.imports.push({ file, line: at(n), spec });
       // `import process from 'process'`, `import * as p from 'node:process'`, `import { env } from 'process'`: a flow
       // out of the root at its source (any binding other than a plain named member import)
       if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && PROCESS_MODULES.has(n.moduleSpecifier.text) && n.importClause) {
@@ -481,6 +485,40 @@ function contextOf(n: ts.Node): ts.Node {
       || ts.isLabeledStatement(p) || ts.isWithStatement(p) || (isFnLike(p) && !ts.isArrowFunction(p))) return cur;
     cur = p;
   }
+}
+
+/**
+ * The relative module specifier a node writes, if it is one: `import … from './x'`, `export … from './x'`,
+ * `import x = require('./x')`, `import('./x')`, `require('./x')` (string or no-substitution template literal only).
+ */
+function relativeSpecifier(n: ts.Node): string | undefined {
+  let arg: ts.Expression | undefined;
+  if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier) arg = n.moduleSpecifier;
+  else if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) arg = n.moduleReference.expression;
+  else if (ts.isCallExpression(n) && n.arguments.length >= 1
+    && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) arg = n.arguments[0];
+  if (!arg) return undefined;
+  const a = strip(arg);
+  if (!ts.isStringLiteral(a) && !ts.isNoSubstitutionTemplateLiteral(a)) return undefined;
+  return /^\.\.?(\/|$)/.test(a.text) ? a.text : undefined;
+}
+
+const SRC_EXT = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+/** `./x.js` is written for the source `./x.ts` (ESM), likewise `.mjs`/`.cjs`/`.jsx`. */
+const JS_TO_TS: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
+
+/**
+ * Repo-relative files a relative specifier written in `fromRel` can mean (extension omitted, `index`, `.js` for `.ts`),
+ * those for which `exists` holds. Empty when it points at nothing (or outside the repo).
+ */
+export function resolveRelative(fromRel: string, spec: string, exists: (rel: string) => boolean): string[] {
+  const base = posix.normalize(posix.join(posix.dirname(fromRel), spec));
+  if (base.startsWith('../') || base === '..') return [];
+  const candidates = [base];
+  const ext = posix.extname(base);
+  for (const e of JS_TO_TS[ext] ?? []) candidates.push(base.slice(0, -ext.length) + e);
+  for (const e of SRC_EXT) candidates.push(base + e, `${base}/index${e}`);
+  return [...new Set(candidates)].filter(exists);
 }
 
 /** Scans in-memory sources (self-tests): keys are the paths used in reports, e.g. 'probe.ts' or 'services/api/src/x.ts'. */

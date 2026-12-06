@@ -33,6 +33,19 @@
  * Guarantee: every occurrence of a root, and of a tracked alias, is classified, and every flow of an env object out
  * of a root or tracked alias other than a named read or such an accessor call is reported where it leaves.
  *
+ * Mode flags (VITEST, NODE_ENV, DEV, PROD, MODE, SSR, and any name containing TEST / E2E / DEBUG / MOCK / BYPASS / SKIP /
+ * DISABLE / INSECURE, case-insensitive): never accepted by NAME. The scan must equal MODE_FLAG_REVIEWED exactly, per
+ * file + name + number of reads (an extra read in another file or in the same file, a moved or removed read: all fail).
+ * Each listed read says why it is not an auth switch. This is a count, not a proof: a reviewed read can still grow
+ * new meaning if the code around it changes, and `TRIAGE_MEMORY_MODE`-style names that merely end in a word are not
+ * mode flags by this rule.
+ *
+ * Excluded files: a test-path file is not scanned, so a production file that imports one would hide its env reads.
+ * Every relative specifier of a scanned file (`import`/`export … from`, `import x = require()`, `import('…')`,
+ * `require('…')`, string or plain template literal) is resolved (extension omitted, `index`, `./x.js` for `x.ts`) and
+ * must not land on a test-path file, other than EXCLUDED_IMPORT_REVIEWED (file + target; empty today). The failure
+ * names the file, the line and the excluded target.
+ *
  * NOT seen (no claim is made about these):
  *   - a holder reached in a way the syntax does not show: `globalThis['pro' + 'cess']`, `Reflect.get(globalThis,
  *     'process')`, `eval` / `new Function`, `require(variable)`, `createRequire`, `await import('node:process')`;
@@ -41,6 +54,12 @@
  *     `[env]`), through `.call/.apply/.bind`, callbacks or promises, or into an untyped property: the entry is the
  *     review point and must say where the object goes;
  *   - type tracking is by the written type name (a `type E = NodeJS.ProcessEnv` alias is not followed);
+ *   - imports that are not a literal relative specifier: `import(variable)`, `require(a + b)`, `import.meta.glob`,
+ *     `new URL('./e2e/x', import.meta.url)`, path aliases and package names (an excluded file reached through a
+ *     workspace package or an alias is not seen); an import of an excluded file that is itself imported only from
+ *     another excluded file is fine by design (excluded files are not scanned);
+ *   - a mode flag read that is reached through an alias the scan does not follow (same limits as above), and a flag
+ *     whose name carries none of the marker words;
  *   - code outside the listed trees: dependencies in node_modules, `scripts/` folders, test code, `index.html`, and
  *     build-time injection other than `web/vite.config.ts`'s `define` (e.g. Vite plugins, `envPrefix`, other configs);
  *   - native addons and anything not written in JS/TS.
@@ -50,7 +69,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { createScanProgram, real, scanProgram, scanSources, type EnvScan } from './helpers/envScan.js';
+import { createScanProgram, real, resolveRelative, scanProgram, scanSources, type EnvScan } from './helpers/envScan.js';
 
 const repoRoot = real(join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'));
 const toRel = (abs: string) => relative(repoRoot, abs).split(sep).join('/');
@@ -99,8 +118,6 @@ function realScan(): EnvScan {
  * Adding a name here is a security review decision.
  */
 const API_ENV: Record<string, string> = {
-  // process-level
-  VITEST: 'app.ts: turns the Fastify request logger off under vitest. Logging only.',
   // loadConfig (config.ts): deployment configuration
   PORT: 'listen port',
   DB_PATH: 'sqlite file path',
@@ -140,7 +157,6 @@ const API_ENV: Record<string, string> = {
 };
 
 const WEB_ENV: Record<string, string> = {
-  DEV: 'import.meta.env.DEV (Vite built-in): shows a demo-constant notice in the Export workspace',
   VITE_API_BASE_URL: 'API base URL',
   VITE_EXPLORER_BASE: 'block explorer link base URL',
   VITE_SUI_NETWORK: 'default chain network',
@@ -168,6 +184,32 @@ const ALLOW: Record<string, Record<string, string>> = {
 interface Reviewed { file: string; text: string; count?: number; why: string }
 
 /**
+ * Mode flags: the names that say "this is a test / dev / debug build". They are the usual way to hide a bypass, so their
+ * reading is reviewed per FILE + NAME + number of reads (not by name): a second read of an already-listed flag anywhere
+ * else, or one more read in the same file, fails. A mode flag never passes through the name allowlists above.
+ */
+const MODE_FLAG_NAMES = new Set(['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR']);
+const MODE_FLAG_PATTERN = /TEST|E2E|DEBUG|MOCK|BYPASS|SKIP|DISABLE|INSECURE/i;
+const isModeFlag = (name: string) => MODE_FLAG_NAMES.has(name.toUpperCase()) || MODE_FLAG_PATTERN.test(name);
+
+interface ModeRead { file: string; name: string; count?: number; why: string }
+/**
+ * Reviewed mode-flag reads. Each is NOT an auth / session / membership / signature switch: it only changes what is
+ * logged or shown. A read that touches those checks must not be listed here: it is a defect to remove.
+ */
+const MODE_FLAG_REVIEWED: ModeRead[] = [
+  { file: 'services/api/src/app.ts', name: 'VITEST', why: 'Fastify({ logger: process.env.VITEST === undefined }): turns the request logger off under vitest. Logging only; the access and signature hooks are installed on the next lines unconditionally.' },
+  { file: 'web/src/workspaces/export/ExportWorkspace.tsx', name: 'DEV', why: 'import.meta.env.DEV (Vite built-in) shows a demo-constant notice in the Export workspace. Rendering only; no sign-in, session or signing code is behind it.' },
+];
+
+/**
+ * Reviewed imports of an excluded (test) file from a production file: file + the excluded file it reaches. Empty on
+ * purpose: production code must not import test code (a flag read there would be invisible to this scan).
+ */
+interface ReviewedImport { file: string; to: string; why: string }
+const EXCLUDED_IMPORT_REVIEWED: ReviewedImport[] = [];
+
+/**
  * Reviewed dynamic reads (file + expression). The `req(env, key)` helpers index their env parameter with their key
  * parameter; every call site passes a literal, which the scan resolves to a named read (a non-literal key would be a
  * dynamic read at the call site, which is not listed and fails).
@@ -189,9 +231,9 @@ const WHOLE_REVIEWED: Reviewed[] = [
 /** Keys of `define` in web/vite.config.ts (compile-time constants injected into the bundle). None today. */
 const VITE_DEFINE_REVIEWED: Record<string, string> = {};
 
-interface Lists { allowFor: (rel: string) => Record<string, string> | undefined; dynamic: Reviewed[]; whole: Reviewed[] }
-const LISTS: Lists = { allowFor: (rel) => ALLOW[treeOf(rel) ?? ''], dynamic: DYNAMIC_REVIEWED, whole: WHOLE_REVIEWED };
-type Kind = 'name' | 'dynamic' | 'whole' | 'stale';
+interface Lists { allowFor: (rel: string) => Record<string, string> | undefined; dynamic: Reviewed[]; whole: Reviewed[]; modes: ModeRead[] }
+const LISTS: Lists = { allowFor: (rel) => ALLOW[treeOf(rel) ?? ''], dynamic: DYNAMIC_REVIEWED, whole: WHOLE_REVIEWED, modes: MODE_FLAG_REVIEWED };
+type Kind = 'name' | 'dynamic' | 'whole' | 'stale' | 'import';
 interface Problem { kind: Kind; msg: string }
 
 /**
@@ -201,18 +243,29 @@ interface Problem { kind: Kind; msg: string }
 function compare(scan: EnvScan, lists: Lists, opts: { stale: boolean; files?: string[] }): Problem[] {
   const problems: Problem[] = [];
   const unlisted = new Map<string, string[]>();
+  const modeSeen = new Map<string, number[]>();
   for (const r of scan.names) {
+    if (isModeFlag(r.name)) { modeSeen.set(`${r.file} :: ${r.name}`, [...(modeSeen.get(`${r.file} :: ${r.name}`) ?? []), r.line]); continue; }
     const allow = lists.allowFor(r.file);
     if (!allow || !Object.hasOwn(allow, r.name)) unlisted.set(r.name, [...(unlisted.get(r.name) ?? []), `${r.file}:${r.line}`]);
   }
   for (const [n, at] of unlisted) problems.push({ kind: 'name', msg: `${n} is not on the reviewed allowlist; read at ${at.join(', ')}` });
   if (opts.stale && !opts.files) {
     for (const tree of TREES) {
-      const seen = new Set(scan.names.filter((r) => treeOf(r.file) === tree).map((r) => r.name));
+      const seen = new Set(scan.names.filter((r) => treeOf(r.file) === tree && !isModeFlag(r.name)).map((r) => r.name));
       for (const n of Object.keys(lists.allowFor(`${tree}/x`) ?? {})) if (!seen.has(n)) problems.push({ kind: 'stale', msg: `${n} is allowlisted for ${tree} but no production code reads it any more` });
     }
   }
   const inScope = (file: string) => !opts.files || opts.files.includes(file);
+  // mode flags: file + name + number of reads, both directions (kind 'name': they are name-level violations)
+  const modeWant = new Map<string, number>();
+  for (const e of lists.modes) if (inScope(e.file)) modeWant.set(`${e.file} :: ${e.name}`, (modeWant.get(`${e.file} :: ${e.name}`) ?? 0) + (e.count ?? 1));
+  for (const [key, lines] of modeSeen) {
+    const want = modeWant.get(key) ?? 0;
+    if (lines.length > want) problems.push({ kind: 'name', msg: `mode flag read not reviewed (${lines.length} seen, ${want} reviewed) at lines ${lines.join(', ')}: ${key}` });
+    else if (opts.stale && lines.length < want) problems.push({ kind: 'stale', msg: `reviewed mode flag is read ${lines.length} times, ${want} reviewed: ${key}` });
+  }
+  if (opts.stale) for (const [key, want] of modeWant) if (!modeSeen.has(key)) problems.push({ kind: 'stale', msg: `reviewed mode flag read (x${want}) no longer exists: ${key}` });
   for (const [kind, seen, reviewed] of [['dynamic', scan.dynamic, lists.dynamic], ['whole', scan.whole, lists.whole]] as const) {
     const observed = new Map<string, number[]>();
     for (const o of seen) observed.set(`${o.file} :: ${o.text}`, [...(observed.get(`${o.file} :: ${o.text}`) ?? []), o.line]);
@@ -226,6 +279,30 @@ function compare(scan: EnvScan, lists: Lists, opts: { stale: boolean; files?: st
     if (opts.stale) for (const [key, want] of expected) if (!observed.has(key)) problems.push({ kind: 'stale', msg: `reviewed ${kind} entry (x${want}) no longer exists: ${key}` });
   }
   return problems;
+}
+
+/** Paths scanned code must not import: the test-path rule applied to the file an import resolves to. */
+function excludedImports(scan: EnvScan, exists: (rel: string) => boolean): Array<{ file: string; line: number; to: string }> {
+  const hits: Array<{ file: string; line: number; to: string }> = [];
+  for (const i of scan.imports) for (const to of resolveRelative(i.file, i.spec, exists)) if (isTestPath(to)) hits.push({ file: i.file, line: i.line, to });
+  return hits;
+}
+/** Both directions: an import of an excluded file that is not reviewed fails (with file, line, target), a reviewed one that is gone fails. */
+function compareImports(scan: EnvScan, exists: (rel: string) => boolean, reviewed: ReviewedImport[]): Problem[] {
+  const problems: Problem[] = [];
+  const hits = excludedImports(scan, exists);
+  const keyOf = (file: string, to: string) => `${file} -> ${to}`;
+  const want = new Set(reviewed.map((r) => keyOf(r.file, r.to)));
+  for (const h of hits) if (!want.has(keyOf(h.file, h.to))) problems.push({ kind: 'import', msg: `${h.file}:${h.line} imports the excluded (test) file ${h.to}; its env reads are not scanned` });
+  const got = new Set(hits.map((h) => keyOf(h.file, h.to)));
+  for (const k of want) if (!got.has(k)) problems.push({ kind: 'stale', msg: `reviewed import of an excluded file no longer exists: ${k}` });
+  return problems;
+}
+const realExists = (rel: string) => statSync(join(repoRoot, rel), { throwIfNoEntry: false })?.isFile() === true;
+/** In-memory version of the real run: excluded files exist for resolution but are not scanned, like realScan(). */
+function importProblems(sources: Record<string, string>, reviewed: ReviewedImport[] = []): Problem[] {
+  const scanned = Object.fromEntries(Object.entries(sources).filter(([rel]) => !isTestPath(rel)));
+  return compareImports(scanSources(scanned), (rel) => Object.hasOwn(sources, rel), reviewed);
 }
 const msgs = (ps: Problem[]) => ps.map((p) => `[${p.kind}] ${p.msg}`);
 
@@ -262,7 +339,7 @@ describe('no env-gated auth bypass', () => {
     const scan = realScan();
     const own = (r: { file: string }) => treeOf(r.file) === tree;
     const problems = compare({ ...scan, names: scan.names.filter(own), dynamic: [], whole: [] }, LISTS, { stale: false });
-    const seen = new Set(scan.names.filter(own).map((r) => r.name));
+    const seen = new Set(scan.names.filter((r) => own(r) && !isModeFlag(r.name)).map((r) => r.name));
     expect(msgs(problems)).toEqual([]);
     expect([...seen].sort(), `names read in ${tree} vs its allowlist`).toEqual(Object.keys(ALLOW[tree]!).sort());
   });
@@ -283,11 +360,28 @@ describe('no env-gated auth bypass', () => {
       [{ ...LISTS, dynamic: [...DYNAMIC_REVIEWED, { file: 'services/api/src/config.ts', text: 'env[other]', why: 'planted' }] }, 'stale', 'env[other]'],
       [{ ...LISTS, whole: [...WHOLE_REVIEWED, { file: 'services/api/src/config.ts', text: 'return env;', why: 'planted' }] }, 'stale', 'return env;'],
       [{ ...LISTS, whole: [...WHOLE_REVIEWED, { ...WHOLE_REVIEWED[0]! }] }, 'stale', 'occurs 1 times, 2 reviewed'],
+      [{ ...LISTS, modes: MODE_FLAG_REVIEWED.slice(1) }, 'name', 'services/api/src/app.ts :: VITEST'],
+      [{ ...LISTS, modes: [...MODE_FLAG_REVIEWED, { file: 'services/api/src/app.ts', name: 'NODE_ENV', why: 'planted' }] }, 'stale', 'services/api/src/app.ts :: NODE_ENV'],
+      [{ ...LISTS, modes: [{ ...MODE_FLAG_REVIEWED[0]!, count: 2 }, ...MODE_FLAG_REVIEWED.slice(1)] }, 'stale', 'is read 1 times, 2 reviewed'],
     ];
     for (const [lists, kind, text] of cases) {
       const hits = compare(scan, lists, { stale: true }).filter((p) => p.kind === kind && p.msg.includes(text));
       expect(hits.length, `${kind}: ${text}`).toBeGreaterThan(0);
     }
+  });
+
+  it('mode flags are read exactly where the reviewed list says (file + name + number of reads, both directions)', () => {
+    const seen = new Map<string, number>();
+    for (const r of realScan().names) if (isModeFlag(r.name)) seen.set(`${r.file} :: ${r.name}`, (seen.get(`${r.file} :: ${r.name}`) ?? 0) + 1);
+    const want = new Map<string, number>();
+    for (const e of MODE_FLAG_REVIEWED) want.set(`${e.file} :: ${e.name}`, (want.get(`${e.file} :: ${e.name}`) ?? 0) + (e.count ?? 1));
+    expect([...seen].sort()).toEqual([...want].sort());
+    for (const e of MODE_FLAG_REVIEWED) expect(isModeFlag(e.name), `${e.name} is a mode flag`).toBe(true);
+  });
+
+  it('no production file imports an excluded (test) file, other than the reviewed list', () => {
+    expect(msgs(compareImports(realScan(), realExists, EXCLUDED_IMPORT_REVIEWED))).toEqual([]);
+    expect(realScan().imports.length, 'the import collector sees the real trees').toBeGreaterThan(100);
   });
 
   it('web/vite.config.ts injects no unreviewed `define` constant', () => {
@@ -336,6 +430,7 @@ describe('no env-gated auth bypass', () => {
       allowFor: () => ({ GOOGLE_CLIENT_ID: 'probe' }),
       dynamic: [{ file: 'probe.ts', text: 'env[key]', why: 'probe accessor' }],
       whole: [{ file: 'probe.ts', text: DECL, why: 'probe loader default' }],
+      modes: [],
     };
     const kinds = (src: string, file = 'probe.ts') => [...new Set(compare(scanSources({ [file]: src }), PROBE_LISTS, { stale: false }).map((p) => p.kind))].sort();
     /** Inside a loader like the real ones (plus the reviewed accessor); async generator so `await` / `yield` parse. */
@@ -446,6 +541,90 @@ describe('no env-gated auth bypass', () => {
 
     it('does not report JSX attributes named env', () => {
       expect(kinds('const j = <Foo env={x} />;', 'probe.tsx')).toEqual([]);
+    });
+  });
+  describe('mode flags on planted source', () => {
+    const APP = 'services/api/src/app.ts';
+    const lists = (allow: Record<string, string> = {}): Lists => ({
+      allowFor: () => allow, dynamic: [], whole: [], modes: [{ file: APP, name: 'VITEST', why: 'probe' }],
+    });
+    const run = (sources: Record<string, string>, allow?: Record<string, string>) => msgs(compare(scanSources(sources), lists(allow), { stale: true }));
+    const READ = 'export const logger = process.env.VITEST === undefined;';
+
+    it('the reviewed read alone is clean', () => { expect(run({ [APP]: READ })).toEqual([]); });
+    it.each([
+      ['the same flag read in a second file', { [APP]: READ, 'services/api/src/hook.ts': 'export const ok = () => { if (process.env.VITEST) return true; return false; };' }, 'hook.ts :: VITEST'],
+      ['one more read of the flag in the same file', { [APP]: `${READ}\nexport const again = process.env.VITEST;` }, '2 seen, 1 reviewed'],
+      ['import.meta.env.DEV used to skip sign-in', { [APP]: READ, 'web/src/auth.ts': 'export function gate() { if (import.meta.env.DEV) skipSignIn(); }' }, 'web/src/auth.ts :: DEV'],
+      ['a flag whose name only contains a marker word', { [APP]: READ, 'services/api/src/x.ts': 'export const d = process.env.AUTH_DISABLE_CHECK;' }, 'x.ts :: AUTH_DISABLE_CHECK'],
+      ['NODE_ENV read', { [APP]: READ, 'services/api/src/x.ts': "export const p = process.env['NODE_ENV'] === 'production';" }, 'x.ts :: NODE_ENV'],
+    ] as const)('%s is reported', (_label, sources, needle) => {
+      expect(run({ ...sources }).filter((m) => m.startsWith('[name]') && m.includes(needle)).length).toBeGreaterThan(0);
+    });
+    it('the name allowlist does not launder a mode flag', () => {
+      const out = run({ [APP]: READ, 'services/api/src/x.ts': 'export const d = process.env.AUTH_DISABLE_CHECK;' }, { AUTH_DISABLE_CHECK: 'listed by name' });
+      expect(out.filter((m) => m.includes('x.ts :: AUTH_DISABLE_CHECK')).length).toBeGreaterThan(0);
+    });
+    it('a reviewed read that disappeared is stale', () => {
+      expect(run({ [APP]: 'export const logger = true;' }).filter((m) => m.startsWith('[stale]') && m.includes('VITEST'))).toHaveLength(1);
+    });
+    it('names that only look like mode flags are not reported', () => {
+      const allow = { PORT: 'x', TRIAGE_MEMORY_MODE: 'x', PRODUCT_NAME: 'x', DEVICE: 'x', VITE_API_BASE_URL: 'x' };
+      const src = 'export const a = [process.env.PORT, process.env.TRIAGE_MEMORY_MODE, process.env.PRODUCT_NAME, process.env.DEVICE, import.meta.env.VITE_API_BASE_URL];';
+      expect(msgs(compare(scanSources({ [APP]: READ, 'services/api/src/x.ts': src }), lists(allow), { stale: false }))).toEqual([]);
+    });
+    it('mode flag classification', () => {
+      for (const n of ['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR', 'VITE_E2E', 'x_test', 'DEBUG', 'USE_MOCK_AUTH', 'BYPASS', 'SKIP_AUTH', 'DISABLE_X', 'ALLOW_INSECURE']) expect(isModeFlag(n), n).toBe(true);
+      for (const n of ['PORT', 'TRIAGE_MEMORY_MODE', 'PRODUCT_NAME', 'DEVICE', 'SSRF_GUARD_URL']) expect(isModeFlag(n), n).toBe(false);
+    });
+  });
+
+  describe('imports of excluded files on planted source', () => {
+    const A = 'services/api/src/a.ts';
+    const EXCLUDED = 'services/api/src/e2e/mode.ts';
+    const MODE_SRC = 'export const e2e = process.env.VITE_E2E;';
+    it('a production file importing a file under e2e/ is reported with file, line and target', () => {
+      const out = msgs(importProblems({ [A]: "import { x } from './y.js';\nimport { e2e } from './e2e/mode';", [EXCLUDED]: MODE_SRC }));
+      expect(out).toEqual([`[import] ${A}:2 imports the excluded (test) file ${EXCLUDED}; its env reads are not scanned`]);
+    });
+    it('a specifier ending in .js that is really an excluded .ts is reported', () => {
+      const out = msgs(importProblems({ [A]: "import { f } from './__tests__/fx.js';", 'services/api/src/__tests__/fx.ts': MODE_SRC }));
+      expect(out.join('\n')).toContain('services/api/src/__tests__/fx.ts');
+    });
+    it.each([
+      ['dynamic import', "export async function g() { return import('./e2e/mode'); }"],
+      ['dynamic import of a template literal', 'export async function g() { return import(`./e2e/mode.js`); }'],
+      ['require', "const m = require('./e2e/mode');"],
+      ['re-export all', "export * from './e2e/mode.js';"],
+      ['named re-export', "export { e2e } from './e2e/mode';"],
+      ['import-equals', "import m = require('./e2e/mode');"],
+      ['side-effect import', "import './e2e/mode';"],
+      ['type-only import', "import type { T } from './e2e/mode';"],
+      ['directory with an index file', "import './e2e';"],
+      ['a *.test.* file', "import './helper.test.js';"],
+      ['a parent directory', "import '../test/helpers/x.js';"],
+    ] as const)('%s is reported', (_label, line) => {
+      const sources: Record<string, string> = {
+        [A]: line, [EXCLUDED]: MODE_SRC, 'services/api/src/e2e/index.ts': MODE_SRC,
+        'services/api/src/helper.test.ts': MODE_SRC, 'services/api/test/helpers/x.ts': MODE_SRC,
+      };
+      expect(importProblems(sources).filter((p) => p.kind === 'import')).toHaveLength(1);
+    });
+    it('look-alikes are not reported: test files importing each other, test-ish names that are not excluded, packages', () => {
+      const out = importProblems({
+        [A]: "import './contest.js';\nimport './testimony';\nimport './latest/index.js';\nimport { it } from 'vitest';\nimport e from 'e2e-lib';\nimport './missing.js';\nimport './util';",
+        'services/api/src/contest.ts': 'export {};', 'services/api/src/testimony.ts': 'export {};', 'services/api/src/latest/index.ts': 'export {};',
+        'services/api/src/util.ts': 'export {};',
+        'services/api/src/a.test.ts': "import './e2e/mode';\nimport './b.test.js';", 'services/api/src/b.test.ts': "import './e2e/mode';",
+        [EXCLUDED]: "import './e2e/other';", 'services/api/src/e2e/other.ts': MODE_SRC,
+      });
+      expect(msgs(out)).toEqual([]);
+    });
+    it('a reviewed import is accepted; a reviewed import that no longer exists is stale', () => {
+      const reviewed = [{ file: A, to: EXCLUDED, why: 'probe' }];
+      expect(importProblems({ [A]: "import './e2e/mode';", [EXCLUDED]: MODE_SRC }, reviewed)).toEqual([]);
+      const stale = importProblems({ [A]: 'export {};', [EXCLUDED]: MODE_SRC }, reviewed);
+      expect(stale.map((p) => p.kind)).toEqual(['stale']);
     });
   });
 });
