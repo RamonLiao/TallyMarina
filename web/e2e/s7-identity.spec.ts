@@ -523,3 +523,27 @@ test('Settings tables: every control stays inside its card at every width, nothi
   await cdp.detach();
   expect(await page.evaluate(() => document.querySelectorAll('thead').length)).toBe(4);
 });
+
+test('the legacy-address note is fully visible under its address in the demo company, in table and stacked layouts', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await loginAs(page, DEMO_MEMBER);
+  await openWorkspace(page, 'Settings');
+  const note = page.getByRole('table', { name: 'Bookkeeping addresses' }).locator('.st-legacy');
+  await expect(note.first()).toBeVisible();
+  const failures: string[] = [];
+  for (const width of [1280, 1100, 769, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settle(page);
+    const m = await note.first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const c = el.closest('.st-panel')!.getBoundingClientRect();
+      const a = el.parentElement!.querySelector('[title]')!.getBoundingClientRect();
+      return { scroll: el.scrollWidth - el.clientWidth, text: el.textContent, r: { x: r.x, y: r.y, width: r.width, height: r.height }, c: { x: c.x, y: c.y, width: c.width, height: c.height }, belowAddress: r.top >= a.bottom - 0.5 };
+    });
+    if (m.scroll > 0) failures.push(`${width}px: the note is cut off (scrollWidth exceeds its width by ${m.scroll}px)`);
+    if (!inside(m.r, m.c)) failures.push(`${width}px: the note ${fmt(m.r)} is outside its card ${fmt(m.c)}`);
+    if (!m.belowAddress) failures.push(`${width}px: the note is not under the address`);
+    if (width === 1280) await shot(page, 'settings-demo-legacy-1280', 1280);
+  }
+  expect(failures, failures.join('\n')).toEqual([]);
+});

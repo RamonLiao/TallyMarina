@@ -14,7 +14,7 @@
 .st-input--mono { font-family: var(--font-mono); font-size: var(--text-sm); }
 .st-error { margin: 0; color: var(--debit); font-size: var(--text-sm); }
 .st-ok { margin: 0; color: var(--credit); font-size: var(--text-sm); }
-.st-legacy { display: block; color: var(--ink-soft); font-size: var(--text-xs); }
+.st-legacy { display: block; color: var(--ink-soft); font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
 .st-confirm { display: inline-grid; justify-items: end; }
 .st-confirm > * { grid-area: 1 / 1; }
 .st-confirm__reserve, .st-confirm__live { display: inline-flex; gap: var(--space-1); }

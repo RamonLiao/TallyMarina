@@ -99,11 +99,13 @@ function CompanyGate({ children }: { children: ReactNode }) {
   if (isLoading) return <p className="font-body" role="status">Loading…</p>;
   if (!entities) {
     return (
-      <div role="alert" className="font-body">
+      <>
         <h1 className="workspace-title">Your companies</h1>
-        <p>Could not load your companies.</p>
-        <button type="button" className="btn-primary" onClick={() => { void refetch(); }}>Retry</button>
-      </div>
+        <div role="alert" className="font-body">
+          <p>Could not load your companies.</p>
+          <button type="button" className="btn-primary" onClick={() => { void refetch(); }}>Retry</button>
+        </div>
+      </>
     );
   }
   if (entity) return <><WorkspaceHeader />{children}</>;

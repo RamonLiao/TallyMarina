@@ -174,6 +174,8 @@ it('a failed company list has the one h1 "Your companies" above its alert, and n
   await renderApp();
   expect(await screen.findByRole('alert', {}, { timeout: 4000 })).toHaveTextContent('Could not load your companies');
   expect(h1s()).toEqual(['Your companies']);
+  // the heading is above the alert, not read out as part of it
+  expect(screen.getByRole('alert')).not.toContainElement(screen.getByRole('heading', { level: 1 }));
 });
 
 it('the loading line carries no heading at all', async () => {
