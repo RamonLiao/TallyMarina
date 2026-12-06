@@ -1,8 +1,7 @@
 /** Test doubles for the auth ports + login helpers. Signatures are verified with the real @mysten/sui verifier. */
 import type { FastifyInstance, InjectOptions } from 'fastify';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
-import { parseSerializedSignature } from '@mysten/sui/cryptography';
-import { isValidPersonalMessageSignature } from '@mysten/sui/verify';
+import { makeSuiSignatureVerifier } from '../../src/auth/adapters/suiSignature.js';
 import type { AuthDeps, IdentityClaims } from '../../src/auth/ports.js';
 import { ApiError } from '../../src/http/errors.js';
 
@@ -36,6 +35,7 @@ function parseFake(jwt: string): FakeJwt {
 }
 
 export function makeFakeAuth(): FakeAuth {
+  const realVerifier = makeSuiSignatureVerifier();
   let now = Date.UTC(2026, 11, 5, 12, 0, 0);
   let failSig = false;
   return {
@@ -47,11 +47,12 @@ export function makeFakeAuth(): FakeAuth {
     },
     zkAddress: { async resolve(jwt) { return decodeFake(jwt).address; } },
     signatures: {
+      // The production adapter, so tests see exactly how real signatures (including hostile ones) are judged.
       async isValid(message, signature, address) {
         if (failSig) throw new Error('verifier unavailable');
-        return isValidPersonalMessageSignature(message, signature, { address });
+        return realVerifier.isValid(message, signature, address);
       },
-      schemeOf(signature) { return parseSerializedSignature(signature).signatureScheme; },
+      schemeOf(signature) { return realVerifier.schemeOf(signature); },
     },
     now: () => now,
     issueJwt(c) {

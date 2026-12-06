@@ -30,6 +30,28 @@ const proofs = new WeakMap<FastifyRequest, Proof>();
 const prepared = new WeakSet<FastifyRequest>();
 const committed = new WeakSet<FastifyRequest>();
 
+const MAX_BODY_DEPTH = 64;
+
+/**
+ * The body hash is taken over canonicalJson(parsed body). JSON.stringify turns a number that JSON cannot carry (1e999
+ * parses to Infinity) into null, so such a body would hash like one that says null while the handler would see Infinity;
+ * and a very deep body would overflow the recursive canonicaliser. Both are refused before anything is hashed or stored.
+ * Iterative on purpose: the check itself must survive the input it guards against.
+ */
+function assertSignableBody(body: unknown): void {
+  const stack: Array<[unknown, number]> = [[body, 0]];
+  while (stack.length > 0) {
+    const [v, depth] = stack.pop()!;
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) throw new ApiError(400, 'VALIDATION', 'body contains a number that cannot be signed');
+      continue;
+    }
+    if (v === null || typeof v !== 'object') continue;
+    if (depth >= MAX_BODY_DEPTH) throw new ApiError(400, 'VALIDATION', 'body is nested too deeply to sign');
+    for (const child of Object.values(v)) stack.push([child, depth + 1]);
+  }
+}
+
 function header(req: FastifyRequest, name: string): string | null {
   const v = req.headers[name];
   return typeof v === 'string' && v.length > 0 ? v : null;
@@ -78,6 +100,7 @@ export function installActionSignatures(app: FastifyInstance, deps: { db: Db; au
     const accountId = req.auth.accountId;
     const action = spec.action;
     const target = spec.target(req);
+    assertSignableBody(req.body);
     const bodySha256 = sha256Hex(canonicalJson(req.body ?? {}));
     const now = auth.now();
 

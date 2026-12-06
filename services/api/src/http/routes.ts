@@ -116,6 +116,13 @@ function eventDTO(e: EventRow) {
 export const DEFAULT_PERIOD = '2026-Q2';
 
 // Target of the period lock/reopen approvals: the body's periodId, or the default period when reopen omits it.
+/** A body field that must be a string when given (absent or null = not given); anything else is 400 and never reaches a DB bind or a string method. */
+function optStr(v: unknown, name: string): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new ApiError(400, 'VALIDATION', `${name} must be a string`);
+  return v;
+}
+
 const periodTarget = (r: { body?: unknown }): string => {
   const id = (r.body as { periodId?: unknown } | null | undefined)?.periodId;
   return `period:${typeof id === 'string' && id.length > 0 ? id : DEFAULT_PERIOD}`;
@@ -301,6 +308,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       return reply.code(map[err.code] ?? 409).send(toEnvelope(err.code, err.message));
     }
     if ((err as { validation?: unknown }).validation) return reply.code(400).send(toEnvelope('VALIDATION', err.message));
+    // Fastify's own client errors (malformed or empty JSON, unsupported content type, body too large, bad url): a 4xx the
+    // caller caused, never a server fault.
+    const clientStatus = (err as { statusCode?: unknown }).statusCode;
+    if (typeof clientStatus === 'number' && clientStatus >= 400 && clientStatus < 500) {
+      return reply.code(clientStatus).send(toEnvelope('BAD_REQUEST', err.message));
+    }
     reply.log.error({ err }, 'unhandled error');
     return reply.code(500).send(toEnvelope('INTERNAL', 'Internal error'));
   });
@@ -812,6 +825,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post<{ Params: { eventId: string }; Body: { finalEventType?: string; finalPurpose?: string } }>('/reviews/:eventId/decide', { config: { access: entityAccess(fromEventParam('eventId')), signed: { action: 'review.decide', target: (r) => `event:${(r.params as { eventId: string }).eventId}` } } }, async (req) => {
     const ev = requireEvent(db, req.params.eventId);
     const b = req.body ?? {};
+    optStr(b.finalEventType, 'finalEventType'); optStr(b.finalPurpose, 'finalPurpose');
     if (!b.finalEventType || !b.finalPurpose) {
       throw new ApiError(400, 'VALIDATION', 'finalEventType and finalPurpose are required');
     }
@@ -1168,7 +1182,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/period/lock', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.lock', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = (req.body as { periodId?: string } | undefined)?.periodId;
+    // The signed target is built from the same value: a periodId that is not a string must not reach the handler.
+    const periodId = optStr((req.body as { periodId?: unknown } | undefined)?.periodId, 'periodId');
     if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId is required');
     // Recompute server-side — NEVER trust client-sent lights.
     const view = buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
@@ -1196,8 +1211,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post<{ Params: { id: string }; Body: { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } }>('/entities/:id/period/reopen', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.reopen', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
     const b = req.body as { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } | undefined ?? {};
-    const periodId = b.periodId ?? DEFAULT_PERIOD;
-    const reason = (b.restatementReason ?? '').trim();
+    // The signed target says DEFAULT_PERIOD for an absent periodId and for anything that is not a non-empty string;
+    // the handler must act on exactly that period, so an empty or non-string periodId is refused instead of coerced.
+    const givenPeriod = optStr(b.periodId, 'periodId');
+    if (givenPeriod === '') throw new ApiError(400, 'VALIDATION', 'periodId must not be empty');
+    const periodId = givenPeriod ?? DEFAULT_PERIOD;
+    const reason = (optStr(b.restatementReason, 'restatementReason') ?? '').trim();
+    const affectedAmountEstimate = optStr(b.affectedAmountEstimate, 'affectedAmountEstimate') ?? null;
     if (!reason) throw new ApiError(400, 'VALIDATION', 'restatementReason required');
     if (reason.length > 512) throw new ApiError(400, 'VALIDATION', 'restatementReason exceeds 512 chars');
     if (!b.reasonCode || !REOPEN_REASON_CODES.includes(b.reasonCode as ReopenReasonCode)) {
@@ -1210,7 +1230,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const reopened = reopenPeriod(db, {
           entityId: req.params.id, periodId, restatementReason: reason,
           reasonCode: b.reasonCode as ReopenReasonCode,
-          affectedAmountEstimate: b.affectedAmountEstimate ?? null,
+          affectedAmountEstimate,
           requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
         });
         commitActionSignature(db, req);
@@ -1230,14 +1250,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const category = decoded.slice(0, sep);
     const eventId = decoded.slice(sep + 1);
     const b = req.body ?? {};
+    const reasonNote = optStr(b.reasonNote, 'reasonNote') ?? null;
+    const givenPeriodId = optStr(b.periodId, 'periodId');
     if (!b.state || !b.reasonCode) throw new ApiError(400, 'VALIDATION', 'state and reasonCode are required');
     if (!REASON_CODES.includes(b.reasonCode as never)) throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
-    if (b.reasonCode === 'OTHER' && !b.reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
+    if (b.reasonCode === 'OTHER' && !reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
 
     // Re-validate against live exceptions — reject forged / stale ids.
     const ev = getEvent(db, eventId);
     if (!ev) throw exceptionNotFound(eventId);
-    const live = collectExceptions(db, ev.entityId, b.periodId ?? DEFAULT_PERIOD, cfg.exceptionLowConfidence)
+    const live = collectExceptions(db, ev.entityId, givenPeriodId ?? DEFAULT_PERIOD, cfg.exceptionLowConfidence)
       .find((e) => e.category === category && e.eventId === eventId);
     if (!live) throw new ApiError(404, 'EXCEPTION_NOT_FOUND', `no current exception ${decoded}`);
 
@@ -1251,7 +1273,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const applied = applyDisposition(db, {
           entityId: ev.entityId, category, eventId,
           to: b.state as DispositionState, reasonCode: b.reasonCode as never,
-          reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
+          reasonNote, decidedBy: req.auth!.email, now: Date.now(),
           source: 'HUMAN',
         });
         commitActionSignature(db, req);
@@ -1557,8 +1579,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const VALID_STATES: string[] = ['open', 'resolved', 'dismissed', 'deferred'];
     if (!VALID_STATES.includes(b.state)) throw new ApiError(400, 'VALIDATION', `unknown state ${b.state}; must be one of ${VALID_STATES.join(', ')}`);
     if (!RECON_REASON_CODES.includes(b.reasonCode as ReconReasonCode)) throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
-    if (b.reasonCode === 'OTHER' && !b.reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
-    const periodId = b.periodId ?? DEFAULT_PERIOD;
+    const reasonNote = optStr(b.reasonNote, 'reasonNote') ?? null;
+    if (b.reasonCode === 'OTHER' && !reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
+    const periodId = optStr(b.periodId, 'periodId') ?? DEFAULT_PERIOD;
 
     const entityId = req.params.id;
     const liveBreaks = collectBreaks(db, entityId, periodId);
@@ -1574,7 +1597,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const applied = applyReconDisposition(db, {
           entityId, periodId, wallet, coinType,
           to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,
-          reasonNote: b.reasonNote ?? null, decidedBy: req.auth!.email, now: Date.now(),
+          reasonNote, decidedBy: req.auth!.email, now: Date.now(),
         });
         commitActionSignature(db, req);
         return applied;
