@@ -33,8 +33,9 @@
  * Guarantee: every occurrence of a root, and of a tracked alias, is classified, and every flow of an env object out
  * of a root or tracked alias other than a named read or such an accessor call is reported where it leaves.
  *
- * Mode flags (VITEST, NODE_ENV, DEV, PROD, MODE, SSR, and any name containing TEST / E2E / DEBUG / MOCK / BYPASS / SKIP /
- * DISABLE / INSECURE, case-insensitive): never accepted by NAME. The scan must equal MODE_FLAG_REVIEWED exactly, per
+ * Mode flags (exact names VITEST, NODE_ENV, DEV, PROD, MODE, SSR; any `_`-separated WORD DEV / DEVELOPMENT / TEST / TESTS /
+ * TESTING, so VITE_DEV_LOGIN and IS_DEV count but DEVICE and LATEST_BLOCK do not; any name containing the substring
+ * E2E / DEBUG / MOCK / BYPASS / SKIP / DISABLE / INSECURE; all case-insensitive): never accepted by NAME. The scan must equal MODE_FLAG_REVIEWED exactly, per
  * file + name + number of reads (an extra read in another file or in the same file, a moved or removed read: all fail).
  * Each listed read says why it is not an auth switch. This is a count, not a proof: a reviewed read can still grow
  * new meaning if the code around it changes, and `TRIAGE_MEMORY_MODE`-style names that merely end in a word are not
@@ -189,8 +190,12 @@ interface Reviewed { file: string; text: string; count?: number; why: string }
  * else, or one more read in the same file, fails. A mode flag never passes through the name allowlists above.
  */
 const MODE_FLAG_NAMES = new Set(['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR']);
-const MODE_FLAG_PATTERN = /TEST|E2E|DEBUG|MOCK|BYPASS|SKIP|DISABLE|INSECURE/i;
-const isModeFlag = (name: string) => MODE_FLAG_NAMES.has(name.toUpperCase()) || MODE_FLAG_PATTERN.test(name);
+/** Whole `_`-separated words (a substring would flag LATEST_BLOCK / ATTESTATION_TTL and miss nothing, but DEVICE must not match DEV). */
+const MODE_FLAG_WORDS = new Set(['DEV', 'DEVELOPMENT', 'TEST', 'TESTS', 'TESTING']);
+/** Substrings: better to review one too many than to miss one. */
+const MODE_FLAG_PATTERN = /E2E|DEBUG|MOCK|BYPASS|SKIP|DISABLE|INSECURE/i;
+const isModeFlag = (name: string) => MODE_FLAG_NAMES.has(name.toUpperCase()) || MODE_FLAG_PATTERN.test(name)
+  || name.toUpperCase().split('_').some((w) => MODE_FLAG_WORDS.has(w));
 
 interface ModeRead { file: string; name: string; count?: number; why: string }
 /**
@@ -573,9 +578,18 @@ describe('no env-gated auth bypass', () => {
       const src = 'export const a = [process.env.PORT, process.env.TRIAGE_MEMORY_MODE, process.env.PRODUCT_NAME, process.env.DEVICE, import.meta.env.VITE_API_BASE_URL];';
       expect(msgs(compare(scanSources({ [APP]: READ, 'services/api/src/x.ts': src }), lists(allow), { stale: false }))).toEqual([]);
     });
+    it('a compound DEV name listed by name once and read again in another file is reported', () => {
+      const out = run({
+        [APP]: READ,
+        'web/src/a.ts': 'export const a = import.meta.env.VITE_DEV_LOGIN;',
+        'web/src/auth/b.ts': 'export const b = import.meta.env.VITE_DEV_LOGIN;',
+      }, { VITE_DEV_LOGIN: 'listed by name' });
+      expect(out.filter((m) => m.startsWith('[name]') && m.includes('web/src/auth/b.ts :: VITE_DEV_LOGIN')).length).toBeGreaterThan(0);
+    });
     it('mode flag classification', () => {
-      for (const n of ['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR', 'VITE_E2E', 'x_test', 'DEBUG', 'USE_MOCK_AUTH', 'BYPASS', 'SKIP_AUTH', 'DISABLE_X', 'ALLOW_INSECURE']) expect(isModeFlag(n), n).toBe(true);
-      for (const n of ['PORT', 'TRIAGE_MEMORY_MODE', 'PRODUCT_NAME', 'DEVICE', 'SSRF_GUARD_URL']) expect(isModeFlag(n), n).toBe(false);
+      for (const n of ['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR', 'VITE_E2E', 'x_test', 'DEBUG', 'USE_MOCK_AUTH', 'BYPASS', 'SKIP_AUTH', 'DISABLE_X', 'ALLOW_INSECURE',
+        'VITE_DEV_LOGIN', 'DEV_AUTH', 'IS_DEV', 'VITE_TEST_MODE', 'NODE_DEVELOPMENT', 'RUN_TESTS', 'IS_TESTING']) expect(isModeFlag(n), n).toBe(true);
+      for (const n of ['PORT', 'TRIAGE_MEMORY_MODE', 'PRODUCT_NAME', 'DEVICE', 'SSRF_GUARD_URL', 'DEVELOPER_PORTAL_URL', 'ATTESTATION_TTL', 'LATEST_BLOCK', 'CONTEST_ID']) expect(isModeFlag(n), n).toBe(false);
     });
   });
 
