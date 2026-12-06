@@ -15,7 +15,7 @@ import App from '../App';
 import * as endpoints from '../api/endpoints';
 
 const signAndExecute = vi.fn().mockResolvedValue({ digest: '0xDIGEST' });
-vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet', signAndExecute }) }));
+vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet', walletName: 'Slush', external: true, signAndExecute }) }));
 // Stub dapp-kit to inert nodes — jsdom has no real wallet extension
 vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectButton: () => <button>Connect</button> }));
 // AppProviders wraps with DAppKitProvider — stub it to a pass-through so no real gRPC client

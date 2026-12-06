@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import { useEntities, useSnapshot, usePrepareAnchor, useConfirmAnchor, useAnchors, useJournal } from '../api/hooks';
 import { useEntityCtx } from '../app/EntityContext';
 import { useWallet } from '../wallet/useWallet';
+import { ExternalWalletPicker } from '../wallet/ExternalWalletPicker';
 import { HashChain } from '../components/data/HashChain';
 import { Celebration } from '../components/chrome/Celebration';
 import { Mascot } from '../components/chrome/Mascot';
 import type { AnchorDTO, AnchorStaleness } from '../api/types';
+
+const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStaleness | null } = {}) {
   const { data: entities } = useEntities();
@@ -89,7 +92,22 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
             <p className="mono" style={{ fontSize: 'var(--text-base)' }}>
               merkleRoot {snap.data.merkleRoot.slice(0, 14)}… · {snap.data.leafCount} leaves · FROZEN
             </p>
-            {!wallet.address && <p className="font-body" style={{ color: 'var(--warn)' }}>Connect a wallet to anchor.</p>}
+            {!noChain && !wallet.external && (
+              <>
+                <p className="font-body" style={{ color: 'var(--warn)', margin: 0 }}>
+                  Anchoring is signed by the wallet that holds this company's anchor capability. Connect that wallet to anchor.
+                </p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--s-2)' }}>
+                  <ExternalWalletPicker label="Connect external wallet" />
+                </div>
+                <p className="font-body st-note">Approvals are then signed with that wallet too — link it under Settings → Signing credentials.</p>
+              </>
+            )}
+            {!noChain && wallet.external && wallet.address && (
+              <p className="font-body" style={{ margin: 0 }}>
+                Anchoring with {wallet.walletName ?? 'external wallet'} ({shortAddress(wallet.address)}).
+              </p>
+            )}
             <button className="btn-primary" disabled={noChain || !wallet.address || signing} onClick={anchorNow}>
               {signing ? 'Awaiting signature…' : 'Anchor on-chain'}
             </button>

@@ -14,7 +14,7 @@ import { EntityProvider } from '../app/EntityContext';
 import * as endpoints from '../api/endpoints';
 
 const rejectSign = vi.fn().mockRejectedValue(new Error('user rejected'));
-vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet', signAndExecute: rejectSign }) }));
+vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet', walletName: 'Slush', external: true, signAndExecute: rejectSign }) }));
 
 it('wallet rejection mid-flow surfaces the error and never calls confirmAnchor', async () => {
   const { AnchorStep } = await import('../steps/AnchorStep');
