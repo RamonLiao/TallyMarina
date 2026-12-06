@@ -33,13 +33,15 @@
  * Guarantee: every occurrence of a root, and of a tracked alias, is classified, and every flow of an env object out
  * of a root or tracked alias other than a named read or such an accessor call is reported where it leaves.
  *
- * Mode flags (exact names VITEST, NODE_ENV, DEV, PROD, MODE, SSR; any `_`-separated WORD DEV / DEVELOPMENT / TEST / TESTS /
- * TESTING, so VITE_DEV_LOGIN and IS_DEV count but DEVICE and LATEST_BLOCK do not; any name containing the substring
- * E2E / DEBUG / MOCK / BYPASS / SKIP / DISABLE / INSECURE; all case-insensitive): never accepted by NAME. The scan must equal MODE_FLAG_REVIEWED exactly, per
- * file + name + number of reads (an extra read in another file or in the same file, a moved or removed read: all fail).
- * Each listed read says why it is not an auth switch. This is a count, not a proof: a reviewed read can still grow
- * new meaning if the code around it changes, and `TRIAGE_MEMORY_MODE`-style names that merely end in a word are not
- * mode flags by this rule.
+ * Mode-flag-looking names (exact names VITEST, NODE_ENV, DEV, PROD, MODE, SSR; plus any name CONTAINING, anywhere and in
+ * any case, DEV / TEST / E2E / DEBUG / MOCK / BYPASS / SKIP / DISABLE / INSECURE): never accepted by NAME. Every read of
+ * such a name is reviewed per file + name + number of reads, and the scan must equal MODE_FLAG_REVIEWED exactly (an
+ * extra read in another file or in the same file, a moved or removed read: all fail). Each entry says what that read
+ * actually does. The rule is deliberately over-inclusive: an innocent name (DEVICE, LATEST_BLOCK, ATTESTATION_TTL) lands
+ * on the list too, which only means "looks like a mode flag, so each read is reviewed one by one", not that it is a
+ * switch; the price is extra entries, never a missed flag. It is a count, not a proof: a reviewed read can still grow
+ * new meaning if the code around it changes. A name that merely ends in a word, such as `TRIAGE_MEMORY_MODE`, does not
+ * look like one by this rule (only the exact name MODE does).
  *
  * Excluded files: a test-path file is not scanned, so a production file that imports one would hide its env reads.
  * Every relative specifier of a scanned file (`import`/`export … from`, `import x = require()`, `import('…')`,
@@ -185,22 +187,22 @@ const ALLOW: Record<string, Record<string, string>> = {
 interface Reviewed { file: string; text: string; count?: number; why: string }
 
 /**
- * Mode flags: the names that say "this is a test / dev / debug build". They are the usual way to hide a bypass, so their
- * reading is reviewed per FILE + NAME + number of reads (not by name): a second read of an already-listed flag anywhere
- * else, or one more read in the same file, fails. A mode flag never passes through the name allowlists above.
+ * Names that look like "this is a test / dev / debug build" flags. They are the usual way to hide a bypass, so every
+ * read is reviewed per FILE + NAME + number of reads (not by name): a second read of an already-listed name anywhere
+ * else, or one more read in the same file, fails. Such a name never passes through the name allowlists above.
  */
 const MODE_FLAG_NAMES = new Set(['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR']);
-/** Whole `_`-separated words (a substring would flag LATEST_BLOCK / ATTESTATION_TTL and miss nothing, but DEVICE must not match DEV). */
-const MODE_FLAG_WORDS = new Set(['DEV', 'DEVELOPMENT', 'TEST', 'TESTS', 'TESTING']);
-/** Substrings: better to review one too many than to miss one. */
-const MODE_FLAG_PATTERN = /E2E|DEBUG|MOCK|BYPASS|SKIP|DISABLE|INSECURE/i;
-const isModeFlag = (name: string) => MODE_FLAG_NAMES.has(name.toUpperCase()) || MODE_FLAG_PATTERN.test(name)
-  || name.toUpperCase().split('_').some((w) => MODE_FLAG_WORDS.has(w));
+/**
+ * Substring, any position, any case. Over-inclusive on purpose (DEVICE, LATEST_BLOCK match): the cost is a few extra
+ * reviewed entries, whereas a word-boundary rule misses TESTMODE / ISTEST / DEV2_LOGIN.
+ */
+const MODE_FLAG_PATTERN = /DEV|TEST|E2E|DEBUG|MOCK|BYPASS|SKIP|DISABLE|INSECURE/i;
+const isModeFlag = (name: string) => MODE_FLAG_NAMES.has(name.toUpperCase()) || MODE_FLAG_PATTERN.test(name);
 
 interface ModeRead { file: string; name: string; count?: number; why: string }
 /**
- * Reviewed mode-flag reads. Each is NOT an auth / session / membership / signature switch: it only changes what is
- * logged or shown. A read that touches those checks must not be listed here: it is a defect to remove.
+ * Reviewed reads of mode-flag-looking names, one entry per file + name (+ count). `why` must say what the read actually
+ * does. A read that can affect login, session, membership or signature checking is a defect to remove, not an entry.
  */
 const MODE_FLAG_REVIEWED: ModeRead[] = [
   { file: 'services/api/src/app.ts', name: 'VITEST', why: 'Fastify({ logger: process.env.VITEST === undefined }): turns the request logger off under vitest. Logging only; the access and signature hooks are installed on the next lines unconditionally.' },
@@ -573,9 +575,9 @@ describe('no env-gated auth bypass', () => {
     it('a reviewed read that disappeared is stale', () => {
       expect(run({ [APP]: 'export const logger = true;' }).filter((m) => m.startsWith('[stale]') && m.includes('VITEST'))).toHaveLength(1);
     });
-    it('names that only look like mode flags are not reported', () => {
-      const allow = { PORT: 'x', TRIAGE_MEMORY_MODE: 'x', PRODUCT_NAME: 'x', DEVICE: 'x', VITE_API_BASE_URL: 'x' };
-      const src = 'export const a = [process.env.PORT, process.env.TRIAGE_MEMORY_MODE, process.env.PRODUCT_NAME, process.env.DEVICE, import.meta.env.VITE_API_BASE_URL];';
+    it('names that do not look like mode flags are not reported', () => {
+      const allow = { PORT: 'x', TRIAGE_MEMORY_MODE: 'x', PRODUCT_NAME: 'x', DB_PATH: 'x', VITE_API_BASE_URL: 'x' };
+      const src = 'export const a = [process.env.PORT, process.env.TRIAGE_MEMORY_MODE, process.env.PRODUCT_NAME, process.env.DB_PATH, import.meta.env.VITE_API_BASE_URL];';
       expect(msgs(compare(scanSources({ [APP]: READ, 'services/api/src/x.ts': src }), lists(allow), { stale: false }))).toEqual([]);
     });
     it('a compound DEV name listed by name once and read again in another file is reported', () => {
@@ -586,10 +588,19 @@ describe('no env-gated auth bypass', () => {
       }, { VITE_DEV_LOGIN: 'listed by name' });
       expect(out.filter((m) => m.startsWith('[name]') && m.includes('web/src/auth/b.ts :: VITE_DEV_LOGIN')).length).toBeGreaterThan(0);
     });
+    it('TESTMODE listed by name once and read again in another file is reported', () => {
+      const out = run({
+        [APP]: READ,
+        'services/api/src/a.ts': 'export const a = process.env.TESTMODE;',
+        'services/api/src/auth/b.ts': 'export const b = process.env.TESTMODE;',
+      }, { TESTMODE: 'listed by name' });
+      expect(out.filter((m) => m.startsWith('[name]') && m.includes('services/api/src/auth/b.ts :: TESTMODE')).length).toBeGreaterThan(0);
+    });
     it('mode flag classification', () => {
       for (const n of ['VITEST', 'NODE_ENV', 'DEV', 'PROD', 'MODE', 'SSR', 'VITE_E2E', 'x_test', 'DEBUG', 'USE_MOCK_AUTH', 'BYPASS', 'SKIP_AUTH', 'DISABLE_X', 'ALLOW_INSECURE',
-        'VITE_DEV_LOGIN', 'DEV_AUTH', 'IS_DEV', 'VITE_TEST_MODE', 'NODE_DEVELOPMENT', 'RUN_TESTS', 'IS_TESTING']) expect(isModeFlag(n), n).toBe(true);
-      for (const n of ['PORT', 'TRIAGE_MEMORY_MODE', 'PRODUCT_NAME', 'DEVICE', 'SSRF_GUARD_URL', 'DEVELOPER_PORTAL_URL', 'ATTESTATION_TTL', 'LATEST_BLOCK', 'CONTEST_ID']) expect(isModeFlag(n), n).toBe(false);
+        'VITE_DEV_LOGIN', 'DEV_AUTH', 'IS_DEV', 'VITE_TEST_MODE', 'TESTMODE', 'ISTEST', 'AUTHTEST', 'TEST1', 'DEV2_LOGIN', 'VITE_DEVLOGIN', 'devLogin', 'skipAuth',
+        'ATTESTATION_TTL', 'LATEST_BLOCK', 'DEVICE', 'CONTEST_ID', 'DEVELOPER_PORTAL_URL']) expect(isModeFlag(n), n).toBe(true);
+      for (const n of ['PORT', 'TRIAGE_MEMORY_MODE', 'PRODUCT_NAME', 'SSRF_GUARD_URL', 'DB_PATH']) expect(isModeFlag(n), n).toBe(false);
     });
   });
 
