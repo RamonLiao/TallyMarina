@@ -133,7 +133,7 @@ it('/auth/me flapping 200 -> 401 -> 200: lost session shows login; signing in ag
   const { login } = await import('./identityHarness');
   login.loginWithGoogle.mockResolvedValue(ACCOUNT);
   await click('Sign in with Google');
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe(COMPANY.id));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe(COMPANY.id));
   expect(crashed()).toBeNull();
 });
 
@@ -317,7 +317,7 @@ it('hostile company name typed into the create form is sent as plain JSON text a
   on('POST', /^\/entities$/, () => { on('GET', /^\/entities$/, json({ entities: [{ ...COMPANY, id: 'new', displayName: evil }] })); return json({ entity: { ...COMPANY, id: 'new', displayName: evil } }, 201)(); });
   await userEvent.type(input, evil);
   await click('Create company');
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).textContent).toContain(evil));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).textContent).toContain(evil));
   expect(document.querySelector('[onerror]')).toBeNull();
   expect((window as unknown as { __pwned?: unknown }).__pwned).toBeUndefined();
 });

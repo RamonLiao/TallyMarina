@@ -4,7 +4,7 @@ import { isEnokiWallet } from '@mysten/enoki';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
 import { useLinkWallet, useMe, useRevokeCredential } from '../../api/hooks';
 import type { CredentialDTO } from '../../api/types';
-import { Button, Card, Table } from '../../components/ui';
+import { AddressText, Button, Card, Table } from '../../components/ui';
 import { ExternalWalletPicker } from '../../wallet/ExternalWalletPicker';
 import { ConfirmAction } from './ConfirmAction';
 import { describeSettingsError } from './settingsErrors';
@@ -57,13 +57,14 @@ export function CredentialsPanel() {
 
       <Table<CredentialDTO>
         label="Signing credentials"
+        stack="sm"
         rows={credentials}
         getKey={(c) => c.address}
         columns={[
-          { key: 'kind', header: 'Kind', render: (c) => <span>{KIND_LABEL[c.kind]}</span> },
-          { key: 'address', header: 'Address', type: 'mono', render: (c) => <span>{c.address}</span> },
+          { key: 'kind', header: 'Kind', label: 'Kind', nowrap: true, render: (c) => <span>{KIND_LABEL[c.kind]}</span> },
+          { key: 'address', header: 'Address', label: 'Address', type: 'mono', clip: 'wide', render: (c) => <AddressText address={c.address} /> },
           {
-            key: 'action', header: '',
+            key: 'action', header: '', action: true,
             render: (c) => c.kind === 'wallet'
               ? <ConfirmAction label="Remove" ariaLabel={`Remove ${c.address}`} busy={revoke.isPending}
                   onConfirm={() => { void run(() => revoke.mutateAsync(c.address)); }} />

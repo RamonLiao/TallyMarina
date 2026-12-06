@@ -30,7 +30,7 @@ export function CreateCompany() {
 
   return (
     <Card className="st-panel st-create">
-      <h2 className="st-title">Create your company</h2>
+      <h1 className="st-title">Create your company</h1>
       <form className="st-form" onSubmit={(ev) => { void onSubmit(ev); }}>
         <label className="st-field st-field--grow">
           <span>Company name</span>

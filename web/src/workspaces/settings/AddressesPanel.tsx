@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useAddresses, useBindAddress, useUnbindAddress } from '../../api/hooks';
 import type { AddressRowDTO } from '../../api/types';
-import { Badge, Button, Card, Table } from '../../components/ui';
+import { AddressText, Badge, Button, Card, Table } from '../../components/ui';
 import { ConfirmAction } from './ConfirmAction';
 import { describeSettingsError, isCompanyGone } from './settingsErrors';
 import './settings.css';
@@ -42,28 +42,29 @@ export function AddressesPanel({ entityId }: { entityId: string }) {
       <h2 className="st-title">Bookkeeping addresses</h2>
       <Table<AddressRowDTO>
         label="Bookkeeping addresses"
+        stack="lg"
         rows={data ?? []}
         getKey={(a) => a.id}
         columns={[
           {
-            key: 'address', header: 'Address', type: 'mono',
+            key: 'address', header: 'Address', label: 'Address', type: 'mono', clip: 'wide',
             render: (a) => (
-              <>
-                <span>{a.address}</span>
+              <div>
+                <AddressText address={a.address} />
                 {!CANONICAL.test(a.address) && <small className="st-legacy">Legacy demo address — cannot be verified.</small>}
-              </>
+              </div>
             ),
           },
-          { key: 'label', header: 'Label', render: (a) => <span>{a.label ?? '—'}</span> },
+          { key: 'label', header: 'Label', label: 'Label', clip: true, render: (a) => <span title={a.label ?? undefined}>{a.label ?? '—'}</span> },
           {
-            key: 'ownership', header: 'Ownership', type: 'badge',
+            key: 'ownership', header: 'Ownership', label: 'Ownership', type: 'badge', nowrap: true,
             render: (a) => a.ownership.verified
               ? <Badge status="AUTO" label="Verified" />
               : <Badge status="DRAFT" label="Unverified" />,
           },
-          { key: 'by', header: 'Added by', render: (a) => <span>{a.addedBy}</span> },
+          { key: 'by', header: 'Added by', label: 'Added by', clip: true, render: (a) => <span title={a.addedBy}>{a.addedBy}</span> },
           {
-            key: 'action', header: '',
+            key: 'action', header: '', action: true,
             render: (a) => (
               <ConfirmAction label="Remove" ariaLabel={`Remove ${a.label ?? a.address}`} busy={unbind.isPending}
                 onConfirm={() => { void run(() => unbind.mutateAsync(a.id)); }} />

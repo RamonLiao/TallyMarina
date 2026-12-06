@@ -7,5 +7,7 @@ export type { CardProps } from './Card';
 export { Badge } from './Badge';
 export type { BadgeProps, BadgeStatus } from './Badge';
 
+export { AddressText } from './AddressText';
+
 export { Table } from './Table';
-export type { TableProps, Column } from './Table';
+export type { TableProps, Column, StackColumn } from './Table';

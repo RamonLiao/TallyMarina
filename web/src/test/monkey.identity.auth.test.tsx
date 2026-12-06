@@ -61,7 +61,7 @@ it('triple click on "Sign in with Google" while the popup is open: one login at 
   console.info(`[monkey] triple-click Sign in: loginWithGoogle called ${login.loginWithGoogle.mock.calls.length} time(s)`);
   expect(login.loginWithGoogle.mock.calls.length).toBeGreaterThanOrEqual(1);
   finish();
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe(COMPANY.id));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe(COMPANY.id));
   expect(crashed()).toBeNull();
 });
 
@@ -72,7 +72,7 @@ it('sign-in fails, then succeeds on the second try: the old message is gone', as
   await userEvent.click(await signInButton());
   await screen.findByRole('alert');
   await userEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe(COMPANY.id));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe(COMPANY.id));
   expect(screen.queryByText(/ID token/)).not.toBeInTheDocument();
 });
 
@@ -95,7 +95,7 @@ async function signedIn() {
   on('GET', /^\/auth\/me$/, json({ account: ACCOUNT, credentials: [] }));
   on('GET', /^\/entities$/, json({ entities: [COMPANY] }));
   renderApp('/app');
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe(COMPANY.id));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe(COMPANY.id));
 }
 
 it.each([

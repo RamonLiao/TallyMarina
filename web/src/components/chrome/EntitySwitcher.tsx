@@ -11,7 +11,7 @@ export function EntitySwitcher() {
   const list = entities ?? [];
   return (
     <select
-      aria-label="Entity"
+      aria-label="Company"
       className="entity-switcher"
       value={entity?.id ?? ''}
       onChange={(e) => {
@@ -19,7 +19,7 @@ export function EntitySwitcher() {
         setEntity(next);
       }}
     >
-      {entity === null && <option value="">Select entity…</option>}
+      {entity === null && <option value="">Select company…</option>}
       {list.map((x) => (
         <option key={x.id} value={x.id} style={{ color: 'var(--ink)' }}>{x.displayName}</option>
       ))}

@@ -47,13 +47,14 @@ export function MembersPanel({ entityId, selfAccountId }: { entityId: string; se
 
       <Table<MemberDTO>
         label="Members"
+        stack="sm"
         rows={data?.members ?? []}
         getKey={(m) => m.accountId}
         columns={[
-          { key: 'email', header: 'Email', render: (m) => <span>{m.email}</span> },
-          { key: 'joined', header: 'Joined', render: (m) => <span>{m.joinedAt.slice(0, 10)}</span> },
+          { key: 'email', header: 'Email', label: 'Email', clip: true, render: (m) => <span title={m.email}>{m.email}</span> },
+          { key: 'joined', header: 'Joined', label: 'Joined', nowrap: true, render: (m) => <span>{m.joinedAt.slice(0, 10)}</span> },
           {
-            key: 'action', header: '',
+            key: 'action', header: '', action: true,
             render: (m) => m.accountId === selfAccountId
               ? <ConfirmAction label="Leave company" busy={remove.isPending} onConfirm={() => { void onRemove(m.accountId); }} />
               : <ConfirmAction label="Remove" ariaLabel={`Remove ${m.email}`} busy={remove.isPending} onConfirm={() => { void onRemove(m.accountId); }} />,
@@ -66,13 +67,14 @@ export function MembersPanel({ entityId, selfAccountId }: { entityId: string; se
           <h3 className="st-subtitle">Open invitations</h3>
           <Table<InvitationDTO>
             label="Open invitations"
+            stack="sm"
             rows={data!.invitations}
             getKey={(i) => i.id}
             columns={[
-              { key: 'email', header: 'Email', render: (i) => <span>{i.email}</span> },
-              { key: 'by', header: 'Invited by', render: (i) => <span>{i.invitedBy}</span> },
+              { key: 'email', header: 'Email', label: 'Email', clip: true, render: (i) => <span title={i.email}>{i.email}</span> },
+              { key: 'by', header: 'Invited by', label: 'Invited by', clip: true, render: (i) => <span title={i.invitedBy}>{i.invitedBy}</span> },
               {
-                key: 'action', header: '',
+                key: 'action', header: '', action: true,
                 render: (i) => (
                   <ConfirmAction label="Revoke" ariaLabel={`Revoke ${i.email}`} busy={revoke.isPending}
                     onConfirm={() => { setInvited(false); void run(() => revoke.mutateAsync(i.id)); }} />

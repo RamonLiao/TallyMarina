@@ -38,7 +38,7 @@ it.each(HOSTILE.map((h, i) => [i, h] as const))('hostile text #%i in every place
   }));
   const view = renderApp('/app');
   // two companies, none selected: pick the first through the switcher
-  await userEvent.selectOptions(await screen.findByLabelText('Entity'), 'e1');
+  await userEvent.selectOptions(await screen.findByLabelText('Company'), 'e1');
   await userEvent.click(screen.getAllByRole('button', { name: /^Settings$/ })[0]!);
   await screen.findByRole('heading', { name: 'Members' });
   await screen.findByRole('table', { name: 'Bookkeeping addresses' });
@@ -51,7 +51,7 @@ it.each(HOSTILE.map((h, i) => [i, h] as const))('hostile text #%i in every place
   expect(screen.getByRole('table', { name: 'Members' }).textContent).toContain(evil);
   expect(screen.getByRole('table', { name: 'Bookkeeping addresses' }).textContent).toContain(evil);
   expect(screen.getByRole('table', { name: 'Signing credentials' }).textContent).toContain(evil);
-  expect(screen.getByLabelText('Entity').textContent).toContain(evil);
+  expect(screen.getByLabelText('Company').textContent).toContain(evil);
 });
 
 // ---------- wrong-shaped answers ----------
@@ -68,7 +68,7 @@ const SHAPES: Array<[string, () => ReturnType<typeof json>]> = [
 
 async function settled() {
   // loading forever is a failure: either the shell or the login page must show up
-  await waitFor(() => expect(screen.queryByLabelText('Entity') ?? screen.queryByRole('button', { name: 'Sign in with Google' })).not.toBeNull());
+  await waitFor(() => expect(screen.queryByLabelText('Company') ?? screen.queryByRole('button', { name: 'Sign in with Google' })).not.toBeNull());
 }
 
 it.each(SHAPES)('GET /auth/me answers %s: the user ends on the login page (not stuck, no crash)', async (_n, reply) => {
@@ -98,7 +98,7 @@ it.each(SHAPES)('GET /entities answers %s: "Could not load your companies" with 
   expect(crashed()).toBeNull();
   on('GET', /^\/entities$/, json({ entities: [COMPANY] }));
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
 });
 
 it.each([
@@ -193,13 +193,13 @@ it.each([
 it('the selected company disappears from the list: the user is sent back to a choice, and nothing of it stays on screen', async () => {
   on('GET', /^\/entities$/, json({ entities: [COMPANY, { ...COMPANY, id: 'e2', displayName: 'Beta' }] }));
   renderApp('/app');
-  await userEvent.selectOptions(await screen.findByLabelText('Entity'), 'e1');
+  await userEvent.selectOptions(await screen.findByLabelText('Company'), 'e1');
   await userEvent.click(screen.getAllByRole('button', { name: /^Settings$/ })[0]!);
   await screen.findByRole('heading', { name: 'Members' });
   on('GET', /^\/entities$/, json({ entities: [{ ...COMPANY, id: 'e2', displayName: 'Beta' }] }));
   await appQueryClient.invalidateQueries({ queryKey: ['entities'] });
   // the only company left is picked for the user; Settings now shows ITS name, never the vanished company's
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e2'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e2'));
   await waitFor(() => expect(screen.getByText('Beta', { selector: 'strong' })).toBeInTheDocument());
   expect(screen.queryByText('Acme', { selector: 'strong' })).not.toBeInTheDocument();
   expect(crashed()).toBeNull();
@@ -218,9 +218,9 @@ it('two companies share an id: no crash, the selection still resolves, and the s
   // Observation, not pinned: duplicate ids are a server bug; the UI only has to survive (React warns about the key).
   on('GET', /^\/entities$/, json({ entities: [COMPANY, { ...COMPANY, displayName: 'Acme twin' }] }));
   renderApp('/app');
-  await screen.findByLabelText('Entity');
+  await screen.findByLabelText('Company');
   await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThanOrEqual(2));
-  await userEvent.selectOptions(screen.getByLabelText('Entity'), screen.getAllByRole('option')[1]!);
+  await userEvent.selectOptions(screen.getByLabelText('Company'), screen.getAllByRole('option')[1]!);
   await userEvent.click(screen.getAllByRole('button', { name: /^Settings$/ })[0]!);
   await screen.findByRole('heading', { name: 'Members' });
   expect(crashed()).toBeNull();
@@ -234,5 +234,5 @@ it('the list flips between one company, none and two while Settings is open: nev
     await waitFor(() => expect(screen.queryByText('Loading…')).not.toBeInTheDocument());
     expect(crashed()).toBeNull();
   }
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
 });

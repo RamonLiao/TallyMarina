@@ -26,7 +26,7 @@ async function renderApp() {
       </MemoryRouter>
     </AppProviders>
   );
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
   return view;
 }
 

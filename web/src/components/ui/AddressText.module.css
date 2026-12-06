@@ -1,0 +1,73 @@
+/*
+ * AddressText — tokens only. The head shrinks and ends with an ellipsis (at least 8 characters stay),
+ * the last 6 characters never shrink, so a short row reads 0x1a2b3c…9f3c1d.
+ */
+.addr {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.text {
+  display: inline-flex;
+  min-width: 14ch; /* 8 head characters + the 6 of the tail: below this the cell clips instead of overlapping Copy */
+  flex: 0 1 auto;
+}
+
+.head {
+  min-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tail {
+  flex: none;
+}
+
+.copy {
+  flex: none;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+/* Reserves the width of the longest text, so "Copied" / "Copy failed" never shift the row. */
+.copy::after {
+  content: 'Copy failed';
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+.copy:hover {
+  text-decoration: underline;
+}
+.copy:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+.copy--ok {
+  color: var(--credit);
+}
+.copy--fail {
+  color: var(--debit);
+}
+
+/* In a stacked table too narrow for address + Copy side by side (about 320px wide screens), Copy drops under the address. */
+@container (max-width: 269.98px) {
+  .addr {
+    flex-wrap: wrap;
+  }
+  .text {
+    flex-basis: 100%;
+  }
+}

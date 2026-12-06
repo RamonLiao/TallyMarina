@@ -49,7 +49,7 @@ it('does not flash CreateCompany while the company list is still loading', async
 it('auto-selects the only company and shows the workspace, not CreateCompany', async () => {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([e('e1', 'Acme')]);
   await renderApp();
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
   expect(screen.queryByRole('heading', { name: 'Create your company' })).not.toBeInTheDocument();
 });
 
@@ -57,7 +57,7 @@ it('with several companies and none selected it asks the user to pick one instea
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([e('e1', 'Acme'), e('e2', 'Beta')]);
   await renderApp();
   expect(await screen.findByText('Select a company')).toBeInTheDocument();
-  expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('');
+  expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('');
 });
 
 it('reports a failed company list instead of showing CreateCompany', async () => {
@@ -71,7 +71,7 @@ it('reports a failed company list instead of showing CreateCompany', async () =>
 it('a selected company that disappears from the refreshed list is dropped, so the user is not left on a company they can no longer read', async () => {
   const list = vi.spyOn(endpoints, 'listEntities').mockResolvedValue([e('e1', 'Acme')]);
   await renderApp();
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
   list.mockResolvedValue([]);
   await appQueryClient.invalidateQueries({ queryKey: ['entities'] });
   expect(await screen.findByRole('heading', { name: 'Create your company' })).toBeInTheDocument();
@@ -85,7 +85,7 @@ it('a non-Settings query failing with 404 ENTITY_NOT_FOUND ends on CreateCompany
   vi.spyOn(endpoints, 'listEvents').mockRejectedValue(gone());
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   await renderApp();
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
   await userEvent.click(screen.getByRole('button', { name: /Audit/ }));
   // appQueryClient retries a failed query once (~1s) before the error reaches the cache.
   expect(await screen.findByRole('heading', { name: 'Create your company' }, { timeout: 5000 })).toBeInTheDocument();
@@ -105,10 +105,10 @@ it('with other companies left, the user is asked to pick one instead of staying 
   vi.spyOn(endpoints, 'listEntities').mockResolvedValueOnce([e('e1', 'Acme'), e('e2', 'Beta')]).mockResolvedValue([e('e2', 'Beta'), e('e3', 'Gamma')]);
   vi.spyOn(endpoints, 'ingest').mockRejectedValue(gone());
   await renderApp();
-  await userEvent.selectOptions(await screen.findByLabelText('Entity'), 'e1');
+  await userEvent.selectOptions(await screen.findByLabelText('Company'), 'e1');
   await userEvent.click(await screen.findByRole('button', { name: 'Ingest fixture' }));
   expect(await screen.findByText('Select a company', {}, { timeout: 5000 })).toBeInTheDocument();
-  expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('');
+  expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('');
 });
 
 it("the lost company's cached queries are dropped, not kept for later", async () => {
@@ -116,10 +116,10 @@ it("the lost company's cached queries are dropped, not kept for later", async ()
   vi.spyOn(endpoints, 'listEvents').mockResolvedValue([]);
   vi.spyOn(endpoints, 'getJournal').mockRejectedValue(gone());
   await renderApp();
-  await userEvent.selectOptions(await screen.findByLabelText('Entity'), 'e1');
+  await userEvent.selectOptions(await screen.findByLabelText('Company'), 'e1');
   await userEvent.click(screen.getByRole('button', { name: /Audit/ }));
   await waitFor(() => expect(appQueryClient.getQueryCache().getAll().some((q) => q.queryKey.includes('e1'))).toBe(true));
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e2'), { timeout: 5000 });
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e2'), { timeout: 5000 });
   expect(appQueryClient.getQueryCache().getAll().filter((q) => q.queryKey.includes('e1')).map((q) => q.queryKey)).toEqual([]);
 });
 
@@ -131,7 +131,7 @@ it('a stale list fetch that was already in flight cannot keep a company the serv
     .mockResolvedValue([]);
   vi.spyOn(endpoints, 'ingest').mockRejectedValue(gone());
   await renderApp();
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
   void appQueryClient.invalidateQueries({ queryKey: ['entities'] });
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   await userEvent.click(await screen.findByRole('button', { name: 'Ingest fixture' }));
@@ -139,4 +139,56 @@ it('a stale list fetch that was already in flight cannot keep a company the serv
   resolveStale([e('e1', 'Acme')]);
   expect(await screen.findByRole('heading', { name: 'Create your company' }, { timeout: 5000 })).toBeInTheDocument();
   expect(screen.queryByText('Acme')).not.toBeInTheDocument();
+});
+
+// ---- the page heading: a gate view has exactly one level-1 heading and never the workspace's ----
+// WHY: the workspace title ("Close") used to sit above the gate card, so a person with no company saw
+// "Close" over "Create your company". One h1 per view also keeps the page outline honest for screen readers.
+const h1s = () => screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent);
+const WORKSPACE_TITLES = ['Close', 'Exceptions', 'Reconciliation', 'Audit', 'Reports', 'Policy', 'Export', 'Onboarding', 'Settings'];
+
+it('with a company selected the one h1 is the workspace title', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([e('e1', 'Acme')]);
+  await renderApp();
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
+  expect(h1s()).toEqual(['Close']);
+});
+
+it('with no company the one h1 is "Create your company" and no workspace title shows', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([]);
+  await renderApp();
+  await screen.findByRole('heading', { name: 'Create your company' });
+  expect(h1s()).toEqual(['Create your company']);
+  expect(h1s().filter((t) => WORKSPACE_TITLES.includes(t ?? ''))).toEqual([]);
+});
+
+it('with several companies and none selected the one h1 is "Select a company"', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([e('e1', 'Acme'), e('e2', 'Beta')]);
+  await renderApp();
+  await screen.findByText('Select a company');
+  expect(h1s()).toEqual(['Select a company']);
+});
+
+it('a failed company list has the one h1 "Your companies" above its alert, and no workspace title', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockRejectedValue(new Error('network down'));
+  await renderApp();
+  expect(await screen.findByRole('alert', {}, { timeout: 4000 })).toHaveTextContent('Could not load your companies');
+  expect(h1s()).toEqual(['Your companies']);
+});
+
+it('the loading line carries no heading at all', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockReturnValue(new Promise(() => {}));
+  await renderApp();
+  await new Promise((r) => setTimeout(r, 30));
+  expect(screen.queryAllByRole('heading', { level: 1 })).toEqual([]);
+});
+
+// ---- the switcher's wording ----
+it('the switcher reads "Select company…" and is named "Company" while nothing is selected', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([e('e1', 'Acme'), e('e2', 'Beta')]);
+  await renderApp();
+  const select = await screen.findByRole('combobox', { name: 'Company' });
+  expect(screen.getByRole('option', { name: 'Select company…' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Entity')).toBeNull();
+  expect((select as HTMLSelectElement).value).toBe('');
 });

@@ -98,7 +98,7 @@ export const crashed = () => screen.queryByTestId('crashed');
 /** Sign in is assumed done (the fake /auth/me says so); lands in the shell with the first company selected. */
 export async function openShell() {
   const view = renderApp('/app');
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe(COMPANY.id));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe(COMPANY.id));
   return view;
 }
 export async function openSettings() {

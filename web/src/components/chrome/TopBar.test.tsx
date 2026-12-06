@@ -44,7 +44,7 @@ it('renders the brand name and the account menu, not the wallet connect button',
 
 it('renders an entity selector populated from useEntities', () => {
   renderTopBar();
-  const select = screen.getByLabelText('Entity') as HTMLSelectElement;
+  const select = screen.getByLabelText('Company') as HTMLSelectElement;
   expect(select).toBeInTheDocument();
   expect(screen.getByRole('option', { name: 'Acme Pilot' })).toBeInTheDocument();
 });

@@ -37,7 +37,7 @@ async function renderApp() {
     { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null },
   ]);
   const view = render(<AppProviders><MemoryRouter><App /></MemoryRouter></AppProviders>);
-  await waitFor(() => expect((screen.getByLabelText('Entity') as HTMLSelectElement).value).toBe('e1'));
+  await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
   return view;
 }
 

@@ -59,7 +59,8 @@ it('lists credentials by kind and explains which wallet signs approvals', async 
   renderSettings(<CredentialsPanel />);
   expect(await screen.findByText('Google sign-in')).toBeInTheDocument();
   expect(screen.getByText('External wallet')).toBeInTheDocument();
-  expect(screen.getByText(ENOKI)).toBeInTheDocument();
+  // The address is split into a head and a tail span: the whole address element still reads as the full address.
+  expect(screen.getByTitle(ENOKI).textContent).toBe(ENOKI);
   expect(screen.getByText('Approvals are signed with the wallet that is currently connected. An external wallet must be linked here before it can sign.')).toBeInTheDocument();
 });
 

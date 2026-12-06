@@ -28,7 +28,8 @@ it('renders Unverified for an address without attestation and Verified with one,
   ]);
   expect(await screen.findByText('Unverified')).toBeInTheDocument();
   expect(screen.getByText('Verified')).toBeInTheDocument();
-  expect(screen.getByText(A1)).toBeInTheDocument();
+  // The address is split into a head and a tail span: the whole address element still reads as the full address.
+  expect(screen.getByTitle(A1).textContent).toBe(A1);
   expect(screen.getAllByText('me@x.co')).toHaveLength(2); // added-by
   expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
 });
@@ -41,7 +42,7 @@ it('marks a non-canonical (legacy demo) address as unverifiable and shows it ver
 
 it('does not flag a canonical address as legacy', async () => {
   setup([row({})]);
-  await screen.findByText(A1);
+  await screen.findByTitle(A1);
   expect(screen.queryByText(/Legacy demo address/)).not.toBeInTheDocument();
 });
 

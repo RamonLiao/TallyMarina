@@ -100,14 +100,15 @@ function CompanyGate({ children }: { children: ReactNode }) {
   if (!entities) {
     return (
       <div role="alert" className="font-body">
+        <h1 className="workspace-title">Your companies</h1>
         <p>Could not load your companies.</p>
         <button type="button" className="btn-primary" onClick={() => { void refetch(); }}>Retry</button>
       </div>
     );
   }
-  if (entity) return <>{children}</>;
+  if (entity) return <><WorkspaceHeader />{children}</>;
   if (entities.length === 0) return <CreateCompany />;
-  if (entities.length > 1) return <EmptyState title="Select a company" body="Choose a company from the switcher above." />;
+  if (entities.length > 1) return <EmptyState title="Select a company" body="Choose a company from the switcher above." headingLevel={1} />;
   return null; // exactly one company: the effect above is selecting it
 }
 
@@ -145,7 +146,6 @@ function Shell() {
           aria-label="TallyMarina"
           style={{ flex: 1, minWidth: 0, padding: 'var(--space-4) clamp(16px, 4vw, 48px) var(--space-10)' }}
         >
-          <WorkspaceHeader />
           <CompanyGate><WorkspaceContent /></CompanyGate>
         </main>
       </div>

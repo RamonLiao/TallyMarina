@@ -39,8 +39,10 @@
 .tr:last-child {
   border-bottom: none;
 }
-.tr:hover {
-  background: color-mix(in srgb, var(--brass-fill) 4%, var(--paper-card));
+@media (hover: hover) {
+  .tr:hover {
+    background: color-mix(in srgb, var(--brass-fill) 4%, var(--paper-card));
+  }
 }
 
 .td {
@@ -54,4 +56,70 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
   font-size: var(--text-sm);
+}
+
+/* ── Opt-in column behaviour (Column.clip / nowrap / action) ── */
+
+/* Clip columns share what the fixed columns leave: max-width 0 takes them out of the width calculation,
+   the percentage width (set per cell by Table, summing to 100) then divides the rest. The ellipsis is on the cell;
+   the full value is a title inside it. */
+.td--clip {
+  max-width: 0;
+  width: var(--clip-share);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td--nowrap {
+  white-space: nowrap;
+}
+.td--action {
+  width: 1%;
+  text-align: right;
+}
+.th--action {
+  width: 1%;
+}
+
+/* ── Stacked layout (Table stack="sm" | "lg") ──
+   The query container is the wrapper above the bordered one, so the table decides by its OWN width, not the
+   viewport's. The two blocks below are identical; only the width differs (a container query cannot read a variable). */
+.stackBox {
+  container-type: inline-size;
+}
+/* Table layout of a stacked table: one padding step tighter, so a 66-character address keeps room at 1280. */
+.stackBox .th,
+.stackBox .td {
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+}
+
+@container (max-width: 519.98px) {
+  .stackBox--sm .tableWrap { border: 0; background: none; box-shadow: none; overflow: visible; border-radius: 0; }
+  .stackBox--sm .table, .stackBox--sm tbody, .stackBox--sm tr, .stackBox--sm td { display: block; }
+  .stackBox--sm thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .stackBox--sm .tr { padding: var(--space-3) 0; border-bottom: 1px solid var(--paper-line); }
+  .stackBox--sm .tr:last-child { border-bottom: none; }
+  .stackBox--sm .td { padding: 0; margin-top: 6px; display: grid; grid-template-columns: 80px minmax(0, 1fr); column-gap: var(--space-1); align-items: baseline; }
+  .stackBox--sm .td:first-child { margin-top: 0; font-weight: 500; }
+  .stackBox--sm .td:empty { display: none; }
+  .stackBox--sm .td--nowrap { justify-items: start; }
+  .stackBox--sm .td[data-label]::before { content: attr(data-label); content: attr(data-label) / ""; color: var(--ink-soft); font-family: var(--font-body); font-size: var(--text-xs); font-weight: 500; letter-spacing: 0; text-transform: none; }
+  .stackBox--sm .td--clip { max-width: none; width: auto; overflow: visible; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+  .stackBox--sm .td--action { display: block; width: auto; margin-top: var(--space-2); text-align: right; }
+}
+
+@container (max-width: 719.98px) {
+  .stackBox--lg .tableWrap { border: 0; background: none; box-shadow: none; overflow: visible; border-radius: 0; }
+  .stackBox--lg .table, .stackBox--lg tbody, .stackBox--lg tr, .stackBox--lg td { display: block; }
+  .stackBox--lg thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .stackBox--lg .tr { padding: var(--space-3) 0; border-bottom: 1px solid var(--paper-line); }
+  .stackBox--lg .tr:last-child { border-bottom: none; }
+  .stackBox--lg .td { padding: 0; margin-top: 6px; display: grid; grid-template-columns: 80px minmax(0, 1fr); column-gap: var(--space-1); align-items: baseline; }
+  .stackBox--lg .td:first-child { margin-top: 0; font-weight: 500; }
+  .stackBox--lg .td:empty { display: none; }
+  .stackBox--lg .td--nowrap { justify-items: start; }
+  .stackBox--lg .td[data-label]::before { content: attr(data-label); content: attr(data-label) / ""; color: var(--ink-soft); font-family: var(--font-body); font-size: var(--text-xs); font-weight: 500; letter-spacing: 0; text-transform: none; }
+  .stackBox--lg .td--clip { max-width: none; width: auto; overflow: visible; white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+  .stackBox--lg .td--action { display: block; width: auto; margin-top: var(--space-2); text-align: right; }
 }

@@ -15,7 +15,10 @@
 .st-error { margin: 0; color: var(--debit); font-size: var(--text-sm); }
 .st-ok { margin: 0; color: var(--credit); font-size: var(--text-sm); }
 .st-legacy { display: block; color: var(--ink-soft); font-size: var(--text-xs); }
-.st-confirm { display: inline-flex; gap: var(--space-1); }
+.st-confirm { display: inline-grid; justify-items: end; }
+.st-confirm > * { grid-area: 1 / 1; }
+.st-confirm__reserve, .st-confirm__live { display: inline-flex; gap: var(--space-1); }
+.st-confirm__reserve { visibility: hidden; }
 .st-create { max-width: 480px; margin: var(--space-8) auto; }
 .st-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 /* The picker's toggle and list lay out as children of the caller's container; in a flex-wrap row the list takes its own row. */
