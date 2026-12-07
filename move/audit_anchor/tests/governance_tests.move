@@ -1,0 +1,889 @@
+/// Signer list, thresholds, proposals and signer-list changes (design §5.1,
+/// rules R1–R17). Authority comes from the transaction sender; votes are
+/// counted per member (`member_ref`), not per address.
+///
+/// Cast: member A holds addresses A1 (and A2 in some tests), member B holds
+/// B1 (and B2), members C, D, E hold one address each. X is never a signer.
+#[test_only]
+module audit_anchor::governance_tests;
+
+use audit_anchor::audit_anchor::{Self as aa, EntityAnchorChain};
+use sui::clock::{Self, Clock};
+use sui::event;
+use sui::test_scenario::{Self as ts, Scenario};
+
+const A1: address = @0xA1;
+const A2: address = @0xA2;
+const B1: address = @0xB1;
+const B2: address = @0xB2;
+const C1: address = @0xC1;
+const D1: address = @0xD1;
+const E1: address = @0xE1;
+const X: address = @0x99;
+
+const REF_A: vector<u8> = b"member-a";
+const REF_B: vector<u8> = b"member-b";
+const REF_C: vector<u8> = b"member-c";
+const REF_D: vector<u8> = b"member-d";
+const REF_E: vector<u8> = b"member-e";
+
+// The spec's numbers, restated so a silent change in the module fails here.
+const PROPOSAL_TTL_MS: u64 = 604_800_000; // 7 days
+const REMOVAL_DELAY_MS: u64 = 259_200_000; // 72 hours
+
+// === Scenario helpers: one helper call = one transaction by `who` ===
+
+fun start(): (Scenario, Clock) {
+    let mut sc = ts::begin(A1);
+    aa::create_chain(b"entity-1", REF_A, sc.ctx());
+    let clock = clock::create_for_testing(sc.ctx());
+    (sc, clock)
+}
+
+fun finish(sc: Scenario, clock: Clock) {
+    clock.destroy_for_testing();
+    sc.end();
+}
+
+/// Read-only look at the chain in a fresh transaction (a shared object
+/// returned in a transaction can only be taken again after `next_tx`).
+/// Read events before calling this: it ends the current transaction.
+macro fun read<$R>($sc: &mut Scenario, $f: |&EntityAnchorChain| -> $R): $R {
+    let sc = $sc;
+    sc.next_tx(X);
+    let chain = ts::take_shared<EntityAnchorChain>(sc);
+    let r = $f(&chain);
+    ts::return_shared(chain);
+    r
+}
+
+fun propose_add(sc: &mut Scenario, clock: &Clock, who: address, addr: address, member_ref: vector<u8>): u64 {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    let id = aa::next_proposal_id_for_test(&chain);
+    aa::propose_add_signer(&mut chain, addr, member_ref, clock, sc.ctx());
+    ts::return_shared(chain);
+    id
+}
+
+fun propose_remove(sc: &mut Scenario, clock: &Clock, who: address, addr: address): u64 {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    let id = aa::next_proposal_id_for_test(&chain);
+    aa::propose_remove_signer(&mut chain, addr, clock, sc.ctx());
+    ts::return_shared(chain);
+    id
+}
+
+fun propose_thresholds(sc: &mut Scenario, clock: &Clock, who: address, admin: u64, anchor: u64): u64 {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    let id = aa::next_proposal_id_for_test(&chain);
+    aa::propose_set_thresholds(&mut chain, admin, anchor, clock, sc.ctx());
+    ts::return_shared(chain);
+    id
+}
+
+fun approve_as(sc: &mut Scenario, clock: &Clock, who: address, id: u64) {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::approve(&mut chain, id, clock, sc.ctx());
+    ts::return_shared(chain);
+}
+
+fun withdraw_as(sc: &mut Scenario, who: address, id: u64) {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::withdraw(&mut chain, id, sc.ctx());
+    ts::return_shared(chain);
+}
+
+fun veto_as(sc: &mut Scenario, who: address, id: u64) {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::veto(&mut chain, id, sc.ctx());
+    ts::return_shared(chain);
+}
+
+fun execute_as(sc: &mut Scenario, clock: &Clock, who: address, id: u64) {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::execute_matured(&mut chain, id, clock, sc.ctx());
+    ts::return_shared(chain);
+}
+
+fun prune_as(sc: &mut Scenario, clock: &Clock, who: address, id: u64) {
+    sc.next_tx(who);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::prune(&mut chain, id, clock, sc.ctx());
+    ts::return_shared(chain);
+}
+
+fun chain_id(sc: &mut Scenario): ID {
+    read!(sc, |c| object::id(c))
+}
+
+/// Members A (A1) and B (B1); admin threshold 2.
+fun two_members(): (Scenario, Clock) {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, A1, B1, REF_B); // sole member: executes at once
+    (sc, clock)
+}
+
+/// Members A (A1, A2) and B (B1).
+fun two_members_a_has_two_addresses(): (Scenario, Clock) {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, A1, A2, REF_A);
+    propose_add(&mut sc, &clock, A1, B1, REF_B);
+    (sc, clock)
+}
+
+/// Members A, B, C, one address each; admin threshold 2.
+fun three_members(): (Scenario, Clock) {
+    let (mut sc, clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    approve_as(&mut sc, &clock, B1, id);
+    (sc, clock)
+}
+
+/// Members A, B, C, D, one address each; admin threshold 2.
+fun four_members(): (Scenario, Clock) {
+    let (mut sc, clock) = three_members();
+    let id = propose_add(&mut sc, &clock, A1, D1, REF_D);
+    approve_as(&mut sc, &clock, B1, id);
+    (sc, clock)
+}
+
+/// Raise the admin threshold with A proposing and B approving.
+fun set_admin_threshold(sc: &mut Scenario, clock: &Clock, admin: u64) {
+    let id = propose_thresholds(sc, clock, A1, admin, 2);
+    approve_as(sc, clock, B1, id);
+}
+
+/// A distinct address that no other test uses.
+fun nth_address(i: u64): address {
+    sui::address::from_u256(0x1000 + (i as u256))
+}
+
+fun member_ref_of_len(n: u64): vector<u8> {
+    let mut v = vector[];
+    n.do!(|_| v.push_back(7u8));
+    v
+}
+
+// === Step 1: behaviour ===
+
+#[test]
+/// R13: whoever creates the chain is its first signer, with the default
+/// thresholds, and the creation event carries who and which member.
+fun create_chain_makes_sender_first_signer() {
+    let mut sc = ts::begin(A1);
+    aa::create_chain(b"entity-1", REF_A, sc.ctx());
+    let created = event::events_by_type<aa::ChainCreated>();
+    sc.next_tx(A1);
+    let id = chain_id(&mut sc);
+    assert!(created == vector[aa::chain_created_for_test(id, b"entity-1", A1, REF_A)]);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, A1)));
+    assert!(read!(&mut sc, |c| aa::member_ref_of(c, A1)) == REF_A);
+    assert!(read!(&mut sc, |c| aa::signer_count(c)) == 1);
+    assert!(read!(&mut sc, |c| aa::admin_threshold(c)) == 2);
+    assert!(read!(&mut sc, |c| aa::anchor_threshold(c)) == 2);
+    assert!(read!(&mut sc, |c| aa::seq(c)) == 0);
+    sc.end();
+}
+
+#[test]
+/// R14: any signer can lift an old object to the package version.
+fun migrate_by_signer_bumps_version() {
+    let (mut sc, clock) = two_members();
+    sc.next_tx(B1);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::set_version_for_test(&mut chain, 0);
+    aa::migrate(&mut chain, sc.ctx());
+    assert!(aa::version(&chain) == 1);
+    ts::return_shared(chain);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotSigner)]
+/// R14: migrate is a write; someone off the list cannot trigger it.
+fun migrate_by_non_signer_aborts() {
+    let (mut sc, clock) = start();
+    sc.next_tx(X);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::set_version_for_test(&mut chain, 0);
+    aa::migrate(&mut chain, sc.ctx());
+    ts::return_shared(chain);
+    finish(sc, clock);
+}
+
+#[test]
+/// R17: a member's second credential joins by its own proposal under the
+/// same member_ref.
+fun second_address_of_same_member_is_added_by_proposal() {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, A1, A2, REF_A);
+    assert!(read!(&mut sc, |c| aa::signer_count(c)) == 2);
+    assert!(read!(&mut sc, |c| aa::member_ref_of(c, A2)) == read!(&mut sc, |c| aa::member_ref_of(c, A1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R3 + R4: with one member, required votes = min(2, 1) = 1 and the proposer's
+/// own vote meets it, so the proposal executes inside the creating transaction.
+fun sole_signer_add_executes_immediately() {
+    let (mut sc, clock) = start();
+    let id = propose_add(&mut sc, &clock, A1, B1, REF_B);
+    let added = event::events_by_type<aa::SignerAdded>();
+    let cid = chain_id(&mut sc);
+    assert!(id == 1); // proposal ids start at 1
+    assert!(added == vector[aa::signer_added_for_test(cid, 1, B1, REF_B)]);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::open_proposal_count(c)) == 0);
+    finish(sc, clock);
+}
+
+#[test]
+/// The creation event records the whole action, the proposer and the expiry.
+fun proposal_created_event_carries_action() {
+    let (mut sc, mut clock) = two_members();
+    clock.increment_for_testing(1000);
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    let created = event::events_by_type<aa::ProposalCreated>();
+    let cid = chain_id(&mut sc);
+    assert!(
+        created == vector[
+            aa::proposal_created_add_for_test(cid, id, C1, REF_C, A1, 1000 + PROPOSAL_TTL_MS),
+        ],
+    );
+    finish(sc, clock);
+}
+
+#[test]
+/// R2 + R4: with two members a list change needs the other member, and the
+/// approval that meets the count executes it in the same transaction.
+fun two_members_add_needs_second_member() {
+    let (mut sc, clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    assert!(id == 2); // id 1 was consumed by adding B; ids are never reused
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, C1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, id)));
+    approve_as(&mut sc, &clock, B1, id);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, C1)));
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EMemberAlreadyApproved)]
+/// R2: votes are per member. A second address of the proposing member adds
+/// nothing, and saying so twice is refused rather than silently ignored.
+fun same_member_second_address_adds_no_vote() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    approve_as(&mut sc, &clock, A2, id);
+    finish(sc, clock);
+}
+
+#[test]
+/// R2: the other member's approval is the one that counts.
+fun same_member_second_address_other_member_completes() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    approve_as(&mut sc, &clock, B1, id);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, C1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R5: removing one of a member's several addresses is a key rotation, so that
+/// member is not recused and may approve.
+fun remove_one_of_two_addresses_is_key_rotation() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    let id = propose_remove(&mut sc, &clock, B1, A2);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, A2)));
+    approve_as(&mut sc, &clock, A1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, A2)));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, A1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R5 + R6: a one-member company rotating its own key has nobody to protect,
+/// so the removal is not delayed (R6 applies only after a recusal).
+fun sole_member_key_rotation_is_not_delayed() {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, A1, A2, REF_A);
+    propose_remove(&mut sc, &clock, A2, A1);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, A1)));
+    assert!(read!(&mut sc, |c| aa::open_proposal_count(c)) == 0);
+    finish(sc, clock);
+}
+
+#[test]
+/// R6 (second half): after C recuses, two members remain eligible, so the
+/// removal executes on reaching the count, with no delay.
+fun three_members_removal_executes_without_delay() {
+    let (mut sc, clock) = three_members();
+    let id = propose_remove(&mut sc, &clock, A1, C1);
+    approve_as(&mut sc, &clock, B1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, C1)));
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R5: a member proposing its own last address's removal is recused too; its
+/// proposer vote does not count, so one other member is not enough.
+fun recused_proposer_vote_does_not_count() {
+    let (mut sc, clock) = three_members();
+    let id = propose_remove(&mut sc, &clock, C1, C1);
+    approve_as(&mut sc, &clock, A1, id); // A = 1 of min(2, 2)
+    assert!(read!(&mut sc, |c| aa::is_signer(c, C1)));
+    approve_as(&mut sc, &clock, B1, id); // A, B = 2
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, C1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R3 + R6: threshold 3 with C recused means min(3, 2) = 2 votes, i.e. both
+/// other members; that is not a one-person decision, so no delay.
+fun three_members_threshold_three_removal_needs_both_others_no_veto() {
+    let (mut sc, clock) = three_members();
+    set_admin_threshold(&mut sc, &clock, 3);
+    assert!(read!(&mut sc, |c| aa::admin_threshold(c)) == 3);
+    let id = propose_remove(&mut sc, &clock, A1, C1);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, C1)));
+    approve_as(&mut sc, &clock, B1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, C1)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotVetoable)]
+/// R6: the veto exists only where one person decides; with two eligible
+/// members the subject cannot veto.
+fun three_members_threshold_three_removal_cannot_be_vetoed() {
+    let (mut sc, clock) = three_members();
+    set_admin_threshold(&mut sc, &clock, 3);
+    let id = propose_remove(&mut sc, &clock, A1, C1);
+    veto_as(&mut sc, C1, id);
+    finish(sc, clock);
+}
+
+#[test]
+/// R6: in a two-member company removing B is A's decision alone, so it waits
+/// 72 hours from reaching the count, after which any signer can execute.
+fun two_members_removal_is_delayed_then_executes() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, id)));
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, A1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotMatured)]
+/// R6: one millisecond before the delay ends, execution is refused.
+fun two_members_removal_execute_before_maturity_aborts() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS - 1);
+    execute_as(&mut sc, &clock, A1, id);
+    finish(sc, clock);
+}
+
+#[test]
+/// R6: the member being removed can veto during the delay; the proposal is
+/// gone, B stays, and the cancellation says it was a veto by B.
+fun two_members_removal_can_be_vetoed() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(3_600_000);
+    veto_as(&mut sc, B1, id);
+    let cancelled = event::events_by_type<aa::ProposalCancelled>();
+    let cid = chain_id(&mut sc);
+    assert!(
+        cancelled == vector[aa::proposal_cancelled_for_test(cid, id, B1, aa::reason_vetoed_for_test())],
+    );
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R12: thresholds change by proposal; the event carries old and new values.
+fun set_thresholds_applies() {
+    let (mut sc, clock) = two_members();
+    let id = propose_thresholds(&mut sc, &clock, A1, 3, 1);
+    assert!(read!(&mut sc, |c| aa::admin_threshold(c)) == 2);
+    approve_as(&mut sc, &clock, B1, id);
+    let changed = event::events_by_type<aa::ThresholdsChanged>();
+    let cid = chain_id(&mut sc);
+    assert!(changed == vector[aa::thresholds_changed_for_test(cid, id, 2, 2, 3, 1)]);
+    assert!(read!(&mut sc, |c| aa::admin_threshold(c)) == 3);
+    assert!(read!(&mut sc, |c| aa::anchor_threshold(c)) == 1);
+    finish(sc, clock);
+}
+
+#[test]
+/// R9: the proposer's member may withdraw from any of its addresses.
+fun withdraw_by_proposers_other_address() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    withdraw_as(&mut sc, A2, id);
+    let cancelled = event::events_by_type<aa::ProposalCancelled>();
+    let cid = chain_id(&mut sc);
+    assert!(
+        cancelled == vector[aa::proposal_cancelled_for_test(cid, id, A2, aa::reason_withdrawn_for_test())],
+    );
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R8: after 7 days an unmet proposal is dead and anyone may clear it.
+fun expired_proposal_can_be_pruned_by_anyone() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    clock.increment_for_testing(PROPOSAL_TTL_MS + 1);
+    prune_as(&mut sc, &clock, X, id);
+    let cancelled = event::events_by_type<aa::ProposalCancelled>();
+    let cid = chain_id(&mut sc);
+    assert!(
+        cancelled == vector[aa::proposal_cancelled_for_test(cid, id, X, aa::reason_expired_for_test())],
+    );
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R16 + R2: B's approval stops counting once B is off the list.
+fun recount_after_approver_removed() {
+    let (mut sc, clock) = four_members();
+    set_admin_threshold(&mut sc, &clock, 3);
+    let add_e = propose_add(&mut sc, &clock, A1, E1, REF_E);
+    approve_as(&mut sc, &clock, B1, add_e); // A, B = 2 of 3
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, E1)));
+
+    let remove_b = propose_remove(&mut sc, &clock, A1, B1);
+    approve_as(&mut sc, &clock, C1, remove_b);
+    approve_as(&mut sc, &clock, D1, remove_b); // A, C, D = min(3, 3)
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+
+    approve_as(&mut sc, &clock, C1, add_e); // A, C = 2: B no longer counts
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, E1)));
+    approve_as(&mut sc, &clock, D1, add_e); // A, C, D = 3
+    assert!(read!(&mut sc, |c| aa::is_signer(c, E1)));
+    finish(sc, clock);
+}
+
+/// Two members; A's removal of B1 is in its delay, then B gains B2.
+fun removal_of_b_then_b_gains_second_address(): (Scenario, Clock, u64) {
+    let (mut sc, clock) = two_members();
+    let remove_b = propose_remove(&mut sc, &clock, A1, B1);
+    let add_b2 = propose_add(&mut sc, &clock, A1, B2, REF_B);
+    approve_as(&mut sc, &clock, B1, add_b2);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B2)));
+    (sc, clock, remove_b)
+}
+
+#[test, expected_failure(abort_code = aa::EVotesNotMet)]
+/// R16: once B has a second address, removing B1 is a key rotation. B is
+/// eligible again, two votes are needed and only A has given one, so the
+/// matured delay does not let A execute alone.
+fun delay_recomputed_when_subject_gains_address() {
+    let (mut sc, mut clock, remove_b) = removal_of_b_then_b_gains_second_address();
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, A1, remove_b);
+    finish(sc, clock);
+}
+
+#[test]
+/// R16: the key rotation follows the ordinary rule: B's approval meets the
+/// count and it executes at once, without waiting out any delay.
+fun delay_recomputed_subject_approval_executes_at_once() {
+    let (mut sc, clock, remove_b) = removal_of_b_then_b_gains_second_address();
+    approve_as(&mut sc, &clock, B2, remove_b);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B2)));
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, remove_b)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R16: a removal that was not a one-person decision becomes one when the
+/// list shrinks; the delay starts from the transaction that notices, and
+/// execution then waits the full 72 hours from there.
+fun delay_starts_on_recompute_when_list_shrinks() {
+    let (mut sc, mut clock) = three_members();
+    let remove_c = propose_remove(&mut sc, &clock, A1, C1); // A of 2 needed
+    let remove_b = propose_remove(&mut sc, &clock, A1, B1);
+    approve_as(&mut sc, &clock, C1, remove_b); // A, C: B removed at once
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+
+    // Now only A is eligible on remove_c; A's vote meets min(2, 1) = 1.
+    clock.increment_for_testing(1000);
+    execute_as(&mut sc, &clock, A1, remove_c); // starts the delay, executes nothing
+    assert!(read!(&mut sc, |c| aa::is_signer(c, C1)));
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, A1, remove_c);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, C1)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotMatured)]
+/// R16: the delay counted from the noticing transaction, not from creation.
+fun delay_started_on_recompute_is_counted_from_then() {
+    let (mut sc, mut clock) = three_members();
+    let remove_c = propose_remove(&mut sc, &clock, A1, C1);
+    let remove_b = propose_remove(&mut sc, &clock, A1, B1);
+    approve_as(&mut sc, &clock, C1, remove_b);
+    clock.increment_for_testing(1000);
+    execute_as(&mut sc, &clock, A1, remove_c);
+    clock.increment_for_testing(REMOVAL_DELAY_MS - 1);
+    execute_as(&mut sc, &clock, A1, remove_c);
+    finish(sc, clock);
+}
+
+#[test]
+/// R16: raising the threshold applies to proposals already open.
+fun threshold_change_applies_to_open_proposals() {
+    let (mut sc, clock) = three_members();
+    let add_d = propose_add(&mut sc, &clock, A1, D1, REF_D);
+    set_admin_threshold(&mut sc, &clock, 3);
+    approve_as(&mut sc, &clock, B1, add_d); // A, B = 2 < min(3, 3)
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, D1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, add_d)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R8 (second half): a delayed removal lives until 7 days after maturity,
+/// well past the plain 7 days from creation.
+fun delayed_proposal_executable_until_expiry() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS + PROPOSAL_TTL_MS - 1);
+    execute_as(&mut sc, &clock, A1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R8: past that window the delayed removal can be cleared by anyone.
+fun delayed_proposal_prunable_after_expiry() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS + PROPOSAL_TTL_MS + 1);
+    prune_as(&mut sc, &clock, X, id);
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+// === Step 2: refusals, each naming its abort constant ===
+
+#[test, expected_failure(abort_code = aa::ENotSigner)]
+/// R1.
+fun non_signer_cannot_propose() {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, X, C1, REF_C);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotSigner)]
+/// R1.
+fun non_signer_cannot_approve() {
+    let (mut sc, clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    approve_as(&mut sc, &clock, X, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotSigner)]
+/// R1: signing authority is per chain; a signer of one company's chain has
+/// none on another (replaces the old "cap bound to one chain" test).
+fun signer_of_other_chain_cannot_propose() {
+    let (mut sc, clock) = start();
+    sc.next_tx(X);
+    aa::create_chain(b"entity-2", REF_B, sc.ctx());
+    sc.next_tx(A1);
+    // take_shared returns the most recently shared chain: X's.
+    let mut other = sc.take_shared<EntityAnchorChain>();
+    assert!(aa::is_signer(&other, X));
+    aa::propose_add_signer(&mut other, C1, REF_C, &clock, sc.ctx());
+    ts::return_shared(other);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ESubjectCannotApprove)]
+/// R5.
+fun subject_cannot_approve_own_removal() {
+    let (mut sc, clock) = three_members();
+    let id = propose_remove(&mut sc, &clock, A1, C1);
+    approve_as(&mut sc, &clock, C1, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ELastSigner)]
+/// R7.
+fun cannot_remove_last_address() {
+    let (mut sc, clock) = start();
+    propose_remove(&mut sc, &clock, A1, A1);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalExpired)]
+/// R8.
+fun approve_after_expiry_aborts() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    clock.increment_for_testing(PROPOSAL_TTL_MS + 1);
+    approve_as(&mut sc, &clock, B1, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalNotFound)]
+fun approve_unknown_proposal_aborts() {
+    let (mut sc, clock) = two_members();
+    approve_as(&mut sc, &clock, B1, 42);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalNotFound)]
+fun withdraw_unknown_proposal_aborts() {
+    let (mut sc, clock) = two_members();
+    withdraw_as(&mut sc, A1, 42);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalNotFound)]
+fun veto_unknown_proposal_aborts() {
+    let (mut sc, clock) = two_members();
+    veto_as(&mut sc, B1, 42);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalNotFound)]
+fun prune_unknown_proposal_aborts() {
+    let (mut sc, clock) = two_members();
+    prune_as(&mut sc, &clock, X, 42);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ESignerNotFound)]
+/// The reader refuses rather than inventing an empty member_ref.
+fun member_ref_of_non_signer_aborts() {
+    let (mut sc, clock) = start();
+    read!(&mut sc, |c| aa::member_ref_of(c, X));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ESignerExists)]
+/// Two members, so the proposal would stay open: only the propose-time check
+/// can stop it.
+fun add_existing_signer_aborts() {
+    let (mut sc, clock) = two_members();
+    propose_add(&mut sc, &clock, A1, B1, REF_B);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ESignerExists)]
+/// Two open proposals add the same address; the second to execute is refused.
+fun add_existing_signer_rechecked_at_execution() {
+    let (mut sc, clock) = two_members();
+    let first = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    let second = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    approve_as(&mut sc, &clock, B1, first);
+    approve_as(&mut sc, &clock, B1, second);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ESignerNotFound)]
+fun remove_non_signer_aborts() {
+    let (mut sc, clock) = two_members();
+    propose_remove(&mut sc, &clock, A1, X);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ESignerNotFound)]
+/// Two open proposals remove the same address; the second to execute is refused.
+fun remove_non_signer_rechecked_at_execution() {
+    let (mut sc, clock) = three_members();
+    let first = propose_remove(&mut sc, &clock, A1, C1);
+    let second = propose_remove(&mut sc, &clock, B1, C1);
+    approve_as(&mut sc, &clock, B1, first); // C removed
+    approve_as(&mut sc, &clock, A1, second); // A, B meet 2; C is gone
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ETooManySigners)]
+/// R11: the 33rd address. Two members, so without the propose-time check the
+/// proposal would just sit open.
+fun signer_cap_enforced() {
+    let (mut sc, clock) = start();
+    30u64.do!(|i| { propose_add(&mut sc, &clock, A1, nth_address(i), REF_A); });
+    propose_add(&mut sc, &clock, A1, B1, REF_B);
+    assert!(read!(&mut sc, |c| aa::signer_count(c)) == 32);
+    propose_add(&mut sc, &clock, A1, C1, REF_C);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ETooManySigners)]
+/// R11: two adds proposed at 31 signers; the one that would make 33 is
+/// refused when it executes.
+fun signer_cap_rechecked_at_execution() {
+    let (mut sc, clock) = start();
+    29u64.do!(|i| { propose_add(&mut sc, &clock, A1, nth_address(i), REF_A); });
+    propose_add(&mut sc, &clock, A1, B1, REF_B);
+    assert!(read!(&mut sc, |c| aa::signer_count(c)) == 31);
+    let first = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    let second = propose_add(&mut sc, &clock, A1, D1, REF_D);
+    approve_as(&mut sc, &clock, B1, first);
+    approve_as(&mut sc, &clock, B1, second);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ETooManyOpenProposals)]
+/// R11: a member's 4th open proposal, made from a second address so the cap
+/// is shown to be per member, not per address.
+fun per_member_open_proposal_cap_enforced() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    propose_add(&mut sc, &clock, A1, C1, REF_C);
+    propose_add(&mut sc, &clock, A1, D1, REF_D);
+    propose_add(&mut sc, &clock, A1, E1, REF_E);
+    assert!(read!(&mut sc, |c| aa::open_proposal_count(c)) == 3);
+    propose_add(&mut sc, &clock, A2, X, REF_E);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EAdminThresholdTooLow)]
+/// R12.
+fun admin_threshold_below_two_aborts() {
+    let (mut sc, clock) = two_members();
+    propose_thresholds(&mut sc, &clock, A1, 1, 2);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EAnchorThresholdTooLow)]
+/// R12.
+fun anchor_threshold_zero_aborts() {
+    let (mut sc, clock) = two_members();
+    propose_thresholds(&mut sc, &clock, A1, 2, 0);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EThresholdTooHigh)]
+/// R12.
+fun threshold_above_32_aborts() {
+    let (mut sc, clock) = two_members();
+    propose_thresholds(&mut sc, &clock, A1, 33, 2);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EThresholdTooHigh)]
+/// R12: the upper bound holds for the anchor threshold too.
+fun anchor_threshold_above_32_aborts() {
+    let (mut sc, clock) = two_members();
+    propose_thresholds(&mut sc, &clock, A1, 2, 33);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotProposer)]
+/// R9.
+fun non_proposer_member_cannot_withdraw() {
+    let (mut sc, clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    withdraw_as(&mut sc, B1, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotSubject)]
+/// R6: only the member being removed may veto.
+fun non_subject_cannot_veto() {
+    let (mut sc, clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    veto_as(&mut sc, A1, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotVetoable)]
+/// R6: three members, so the removal is not a one-person decision; the
+/// subject (C) still cannot veto it.
+fun veto_on_non_delayed_proposal_aborts() {
+    let (mut sc, clock) = three_members();
+    let id = propose_remove(&mut sc, &clock, A1, C1);
+    veto_as(&mut sc, C1, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalLive)]
+/// R8: only dead proposals may be cleared without authority.
+fun prune_live_proposal_aborts() {
+    let (mut sc, clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    prune_as(&mut sc, &clock, X, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ERefTooLong)]
+fun member_ref_over_64_bytes_aborts() {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, A1, B1, member_ref_of_len(65));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ERefTooLong)]
+/// The creator's member_ref is bounded the same way.
+fun create_chain_member_ref_over_64_bytes_aborts() {
+    let mut sc = ts::begin(A1);
+    aa::create_chain(b"entity-1", member_ref_of_len(65), sc.ctx());
+    sc.end();
+}
+
+#[test]
+/// A member_ref of exactly 64 bytes is accepted.
+fun member_ref_of_64_bytes_accepted() {
+    let (mut sc, clock) = start();
+    propose_add(&mut sc, &clock, A1, B1, member_ref_of_len(64));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalExpired)]
+/// R8 (second half): 7 days after maturity the delayed removal is dead.
+fun delayed_proposal_expires_seven_days_after_maturity() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS + PROPOSAL_TTL_MS + 1);
+    execute_as(&mut sc, &clock, A1, id);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EWrongVersion)]
+/// PAT-VM-1: governance writes carry the same version gate as anchoring.
+fun propose_on_old_version_aborts() {
+    let (mut sc, clock) = start();
+    sc.next_tx(A1);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::set_version_for_test(&mut chain, 0);
+    aa::propose_add_signer(&mut chain, B1, REF_B, &clock, sc.ctx());
+    ts::return_shared(chain);
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EWrongVersion)]
+/// PAT-VM-1: prune needs no authority but is still a write.
+fun prune_on_old_version_aborts() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_add(&mut sc, &clock, A1, C1, REF_C);
+    clock.increment_for_testing(PROPOSAL_TTL_MS + 1);
+    sc.next_tx(X);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+    aa::set_version_for_test(&mut chain, 0);
+    aa::prune(&mut chain, id, &clock, sc.ctx());
+    ts::return_shared(chain);
+    finish(sc, clock);
+}

@@ -2,11 +2,15 @@
 /// enterprise accounting audit snapshots.
 ///
 /// Design (architecture spec §4):
-/// - `EntityAnchorChain` is a *shared* object of constant size: it only ever
+/// - `EntityAnchorChain` is a *shared* object of bounded size: it only ever
 ///   holds the latest link of the chain, never the history (history lives in
-///   emitted events). This bounds on-chain storage regardless of period count.
-/// - Write authority is carried by an owned `AnchorCap`, NOT by `ctx.sender()`,
-///   so a sponsored transaction cannot let a third party forge an anchor.
+///   emitted events), plus a signer list (≤ 32 addresses) and open proposals
+///   (≤ 3 per member). This bounds on-chain storage regardless of period count.
+/// - Write authority comes from the transaction sender being on the chain's
+///   signer list (1b design §5.1, R1). A sponsor pays gas but is not the
+///   sender, so sponsoring grants no authority. Votes are counted per member
+///   (`member_ref`), not per address (R2), and list changes need another
+///   member's approval.
 /// - Each `anchor_snapshot` folds the previous link into a new sha2-256 link,
 ///   making any gap or tampering detectable by an auditor who re-computes the
 ///   chain off-chain. Journal-entry detail never touches the chain — only the
@@ -16,6 +20,8 @@ module audit_anchor::audit_anchor;
 
 use sui::event;
 use sui::bcs;
+use sui::clock::Clock;
+use sui::vec_map::{Self, VecMap};
 use std::hash;
 
 /// Module version (PAT-VM-1). Bump on every incompatible package upgrade;
@@ -30,14 +36,69 @@ const MAX_REF_LEN: u64 = 64;
 const GENESIS_LINK: vector<u8> =
     x"0000000000000000000000000000000000000000000000000000000000000000";
 
-#[error]
-const EWrongChain: vector<u8> = b"AnchorCap is not bound to this chain";
-#[error]
-const EStaleCap: vector<u8> = b"AnchorCap epoch is stale; cap was rotated";
+/// R11: at most this many addresses on a chain's signer list.
+const MAX_SIGNERS: u64 = 32;
+/// R11: at most this many open proposals per member.
+const MAX_OPEN_PER_MEMBER: u64 = 3;
+/// R8: an unmet proposal dies this long after creation (7 days).
+const PROPOSAL_TTL_MS: u64 = 604_800_000;
+/// R6: a one-person removal waits this long after reaching its count (72 hours).
+const REMOVAL_DELAY_MS: u64 = 259_200_000;
+/// R12: lower bound of the admin threshold.
+const MIN_ADMIN_THRESHOLD: u64 = 2;
+/// R12: lower bound of the anchor threshold.
+const MIN_ANCHOR_THRESHOLD: u64 = 1;
+/// Defaults set by `create_chain`.
+const DEFAULT_ADMIN_THRESHOLD: u64 = 2;
+const DEFAULT_ANCHOR_THRESHOLD: u64 = 2;
+
+/// `ProposalCancelled.reason` values.
+const REASON_WITHDRAWN: u8 = 0;
+const REASON_VETOED: u8 = 1;
+const REASON_EXPIRED: u8 = 2;
+
 #[error]
 const EBadHashLen: vector<u8> = b"manifest_hash / merkle_root must be exactly 32 bytes";
 #[error]
-const ERefTooLong: vector<u8> = b"entity_ref / period_id exceeds 64 bytes";
+const ERefTooLong: vector<u8> = b"entity_ref / period_id / member_ref exceeds 64 bytes";
+#[error]
+const ENotSigner: vector<u8> = b"sender is not on this chain's signer list";
+#[error]
+const EProposalNotFound: vector<u8> = b"no open proposal with this id";
+#[error]
+const EProposalExpired: vector<u8> = b"proposal has expired; prune it";
+#[error]
+const EProposalLive: vector<u8> = b"proposal has not expired; only expired proposals can be pruned";
+#[error]
+const EMemberAlreadyApproved: vector<u8> = b"this member has already approved the proposal";
+#[error]
+const ESubjectCannotApprove: vector<u8> = b"the member losing its last address cannot approve its own removal";
+#[error]
+const ELastSigner: vector<u8> = b"cannot remove the last address on the signer list";
+#[error]
+const ESignerExists: vector<u8> = b"address is already on the signer list";
+#[error]
+const ESignerNotFound: vector<u8> = b"address is not on the signer list";
+#[error]
+const ETooManySigners: vector<u8> = b"signer list is full (32 addresses)";
+#[error]
+const ETooManyOpenProposals: vector<u8> = b"this member already has 3 open proposals";
+#[error]
+const EAdminThresholdTooLow: vector<u8> = b"admin threshold must be at least 2";
+#[error]
+const EAnchorThresholdTooLow: vector<u8> = b"anchor threshold must be at least 1";
+#[error]
+const EThresholdTooHigh: vector<u8> = b"thresholds must be at most 32";
+#[error]
+const ENotProposer: vector<u8> = b"only the proposing member can withdraw a proposal";
+#[error]
+const ENotVetoable: vector<u8> = b"only a removal decided by a single eligible member can be vetoed";
+#[error]
+const ENotSubject: vector<u8> = b"only the member being removed can veto";
+#[error]
+const EVotesNotMet: vector<u8> = b"proposal does not have enough member approvals";
+#[error]
+const ENotMatured: vector<u8> = b"removal delay has not elapsed";
 #[error]
 const ELinkMismatch: vector<u8> = b"prev_link does not match chain.latest_link (append-only violation)";
 #[error]
@@ -45,7 +106,7 @@ const EWrongVersion: vector<u8> = b"chain.version does not match this package VE
 #[error]
 const ENotOlderVersion: vector<u8> = b"chain.version is not older than this package VERSION; nothing to migrate";
 
-/// Per-entity chain head. Shared; constant size.
+/// Per-entity chain head. Shared; bounded size (R11).
 public struct EntityAnchorChain has key {
     id: UID,
     /// PAT-VM-1: object version; writes assert `version == VERSION`.
@@ -56,18 +117,47 @@ public struct EntityAnchorChain has key {
     latest_link: vector<u8>,
     /// Monotonic anchor counter; the canonical ordering for reconciliation.
     seq: u64,
-    /// F1: bumping this invalidates every previously issued AnchorCap.
-    cap_epoch: u64,
     /// period_id of the most recent anchor (informational).
     last_period: vector<u8>,
+    /// Signer address → member_ref (opaque, ≤ 64 bytes). One member may hold
+    /// several addresses (R17). Never empty (R7), at most MAX_SIGNERS (R11).
+    signers: VecMap<address, vector<u8>>,
+    /// Distinct members needed to change the list or thresholds (R12, ≥ 2).
+    admin_threshold: u64,
+    /// Distinct members needed to anchor (R12, ≥ 1). Consumed by the anchor
+    /// action (Task 3).
+    anchor_threshold: u64,
+    /// Open proposals by id. At most MAX_OPEN_PER_MEMBER per proposing member.
+    proposals: VecMap<u64, Proposal>,
+    /// Next proposal id; starts at 1, monotonic, never reused.
+    next_proposal_id: u64,
 }
 
-/// Write capability for exactly one chain. Owned, transferable for rotation.
-public struct AnchorCap has key, store {
-    id: UID,
-    chain_id: ID,
-    /// F1: must equal `chain.cap_epoch` at write time.
-    epoch: u64,
+/// What a proposal does once its count is met. A new action is one variant
+/// here plus one arm in each `match (action)` below (the compiler lists them):
+/// `threshold_for`, `removal_subject` (only removals recuse) and `execute`.
+public enum Action has copy, drop, store {
+    AddSigner { addr: address, member_ref: vector<u8> },
+    RemoveSigner { addr: address },
+    SetThresholds { admin: u64, anchor: u64 },
+}
+
+/// An open proposal. Stored inside the chain object.
+public struct Proposal has drop, store {
+    action: Action,
+    proposer: address,
+    /// Member of `proposer` when proposed: R9 (who may withdraw) and the R11
+    /// per-member cap are keyed on it.
+    proposer_member: vector<u8>,
+    /// Addresses that approved, proposer first. Counted per member, and only
+    /// while the address is still on the list (R2).
+    approvals: vector<address>,
+    created_at_ms: u64,
+    /// R8: `created + TTL`; when a removal delay starts it becomes
+    /// `delay start + REMOVAL_DELAY_MS + TTL`.
+    expires_at_ms: u64,
+    /// R6: when the one-person removal reached its count.
+    delay_started_at_ms: Option<u64>,
 }
 
 /// Emitted on every successful anchor. The auditor/indexer's primary record.
@@ -83,20 +173,59 @@ public struct SnapshotAnchored has copy, drop {
     supersedes_seq: u64,
 }
 
-/// Emitted when a cap is rotated (epoch bumped, new cap minted).
-public struct CapRotated has copy, drop {
-    chain_id: ID,
-    new_epoch: u64,
-    new_owner: address,
-}
-
 /// Emitted on chain creation so indexers can discover chains and resolve
 /// entity_ref → chain_id from the event stream alone (S3 fix: previously the
-/// binding existed only in object state).
+/// binding existed only in object state). The creator is the first signer (R13).
 public struct ChainCreated has copy, drop {
     chain_id: ID,
     entity_ref: vector<u8>,
     creator: address,
+    creator_member_ref: vector<u8>,
+}
+
+public struct ProposalCreated has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    action: Action,
+    proposer: address,
+    expires_at_ms: u64,
+}
+
+public struct ProposalApproved has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    approver: address,
+}
+
+/// `reason`: 0 withdrawn, 1 vetoed, 2 expired and pruned.
+public struct ProposalCancelled has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    actor: address,
+    reason: u8,
+}
+
+public struct SignerAdded has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    addr: address,
+    member_ref: vector<u8>,
+}
+
+public struct SignerRemoved has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    addr: address,
+    member_ref: vector<u8>,
+}
+
+public struct ThresholdsChanged has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    old_admin: u64,
+    old_anchor: u64,
+    new_admin: u64,
+    new_anchor: u64,
 }
 
 /// Emitted when a chain object is migrated to the current package VERSION.
@@ -106,44 +235,50 @@ public struct ChainMigrated has copy, drop {
     new_version: u64,
 }
 
-/// Create a new per-entity chain. Shares the chain and hands the genesis
-/// AnchorCap (epoch 0) to the caller.
-#[allow(lint(self_transfer))]
-public fun create_chain(entity_ref: vector<u8>, ctx: &mut TxContext) {
+/// Create a new per-entity chain and share it. The sender becomes the first
+/// signer under `member_ref` (R13); thresholds start at their defaults.
+/// Anyone may create a chain for any `entity_ref`; which chain belongs to
+/// which company is recorded off-chain (design §5.2).
+public fun create_chain(entity_ref: vector<u8>, member_ref: vector<u8>, ctx: &mut TxContext) {
     assert!(entity_ref.length() <= MAX_REF_LEN, ERefTooLong);
+    assert!(member_ref.length() <= MAX_REF_LEN, ERefTooLong);
 
+    let mut signers = vec_map::empty();
+    signers.insert(ctx.sender(), member_ref);
     let chain = EntityAnchorChain {
         id: object::new(ctx),
         version: VERSION,
         entity_ref,
         latest_link: GENESIS_LINK,
         seq: 0,
-        cap_epoch: 0,
         last_period: vector[],
-    };
-    let cap = AnchorCap {
-        id: object::new(ctx),
-        chain_id: object::id(&chain),
-        epoch: 0,
+        signers,
+        admin_threshold: DEFAULT_ADMIN_THRESHOLD,
+        anchor_threshold: DEFAULT_ANCHOR_THRESHOLD,
+        proposals: vec_map::empty(),
+        next_proposal_id: 1,
     };
     event::emit(ChainCreated {
         chain_id: object::id(&chain),
         entity_ref: chain.entity_ref,
         creator: ctx.sender(),
+        creator_member_ref: member_ref,
     });
-    transfer::transfer(cap, ctx.sender());
     transfer::share_object(chain);
 }
 
 /// Append one audit snapshot to the chain.
 ///
-/// Aborts unless: the cap is bound to this chain (`EWrongChain`), the cap is
-/// current (`EStaleCap`, F1), both hashes are 32 bytes and `period_id` ≤ 64
+/// Module-private with no caller outside tests: Task 3 makes it the executor
+/// of an anchor proposal, so no publicly callable anchoring path exists
+/// without signer checks. Remove the `allow` then.
+///
+/// Aborts unless: both hashes are 32 bytes and `period_id` ≤ 64
 /// (`EBadHashLen` / `ERefTooLong`, F2), and `prev_link` matches the current
 /// head (`ELinkMismatch`). `seq` overflow aborts by default (F5).
-public fun anchor_snapshot(
+#[allow(unused_function)]
+fun anchor_snapshot(
     chain: &mut EntityAnchorChain,
-    cap: &AnchorCap,
     manifest_hash: vector<u8>,
     merkle_root: vector<u8>,
     period_id: vector<u8>,
@@ -152,10 +287,6 @@ public fun anchor_snapshot(
 ) {
     // PAT-VM-1: refuse writes from a package whose VERSION doesn't match the object.
     assert!(chain.version == VERSION, EWrongVersion);
-
-    // Authorization: bound cap + current epoch (F1).
-    assert!(cap.chain_id == object::id(chain), EWrongChain);
-    assert!(cap.epoch == chain.cap_epoch, EStaleCap);
 
     // F2: fixed-length assertions guard against storage-bloat / malformed data.
     assert!(manifest_hash.length() == HASH_LEN, EBadHashLen);
@@ -191,47 +322,329 @@ public fun anchor_snapshot(
     });
 }
 
-/// F1: rotate the write capability. Consumes the current cap, bumps the
-/// chain's epoch (invalidating all outstanding caps), and mints a fresh cap
-/// to `new_owner`.
-public fun rotate_cap(
+// === Signer governance (1b design §5.1, R1–R17) ===
+//
+// Every approval and every execution decides in this fixed order, always
+// against the list and thresholds as they are now (R16):
+//   (a) sender is on the list (R1)
+//   (b) proposal exists and has not expired (R8)
+//   (c) eligible members = distinct members on the list, minus the member a
+//       removal would strip of its last address (R5)
+//   (d) votes needed = min(threshold, eligible count) (R3); a removal that
+//       recused someone and leaves one eligible member is delayed (R6)
+//   (e) votes = distinct eligible members with an approval from an address
+//       still on the list (R2)
+//   (f) met: a delayed removal starts its delay if not started and stops;
+//       anything else executes now and the proposal is removed (R4)
+
+/// Propose adding `addr` under `member_ref`. A member's second credential is
+/// added the same way, with the same `member_ref` (R17).
+public fun propose_add_signer(
     chain: &mut EntityAnchorChain,
-    old_cap: AnchorCap,
-    new_owner: address,
+    addr: address,
+    member_ref: vector<u8>,
+    clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    // PAT-VM-1: same version gate as anchor_snapshot.
+    let member = authorize(chain, ctx);
+    assert!(member_ref.length() <= MAX_REF_LEN, ERefTooLong);
+    assert!(!chain.signers.contains(&addr), ESignerExists);
+    assert!(chain.signers.length() < MAX_SIGNERS, ETooManySigners);
+    open_proposal(chain, member, Action::AddSigner { addr, member_ref }, clock, ctx);
+}
+
+/// Propose removing `addr`. Removing a member's last address recuses that
+/// member (R5); the list never becomes empty (R7, checked on execution).
+public fun propose_remove_signer(
+    chain: &mut EntityAnchorChain,
+    addr: address,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let member = authorize(chain, ctx);
+    assert!(chain.signers.contains(&addr), ESignerNotFound);
+    open_proposal(chain, member, Action::RemoveSigner { addr }, clock, ctx);
+}
+
+/// Propose new thresholds (R12): admin ≥ 2, anchor ≥ 1, both ≤ 32. They may
+/// exceed the current member count; R3 caps what is actually needed.
+public fun propose_set_thresholds(
+    chain: &mut EntityAnchorChain,
+    admin: u64,
+    anchor: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let member = authorize(chain, ctx);
+    assert!(admin >= MIN_ADMIN_THRESHOLD, EAdminThresholdTooLow);
+    assert!(anchor >= MIN_ANCHOR_THRESHOLD, EAnchorThresholdTooLow);
+    assert!(admin <= MAX_SIGNERS, EThresholdTooHigh);
+    assert!(anchor <= MAX_SIGNERS, EThresholdTooHigh);
+    open_proposal(chain, member, Action::SetThresholds { admin, anchor }, clock, ctx);
+}
+
+/// Approve an open proposal. The approval that meets the count executes the
+/// action in this transaction (R4), unless it is a delayed removal (R6).
+public fun approve(
+    chain: &mut EntityAnchorChain,
+    proposal_id: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let member = authorize(chain, ctx);
+    let now = clock.timestamp_ms();
+    assert_live(chain, proposal_id, now);
+    let p = chain.proposals.get(&proposal_id);
+    let (eligible, _) = eligibility(chain, &p.action);
+    assert!(eligible.contains(&member), ESubjectCannotApprove);
+    assert!(!has_member_approved(chain, &p.approvals, &member), EMemberAlreadyApproved);
+
+    chain.proposals.get_mut(&proposal_id).approvals.push_back(ctx.sender());
+    event::emit(ProposalApproved {
+        chain_id: object::id(chain),
+        proposal_id,
+        approver: ctx.sender(),
+    });
+    settle(chain, proposal_id, now, false);
+}
+
+/// The proposing member (from any of its addresses) withdraws its proposal (R9).
+public fun withdraw(chain: &mut EntityAnchorChain, proposal_id: u64, ctx: &mut TxContext) {
+    let member = authorize(chain, ctx);
+    assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
+    assert!(chain.proposals.get(&proposal_id).proposer_member == member, ENotProposer);
+    cancel(chain, proposal_id, ctx.sender(), REASON_WITHDRAWN);
+}
+
+/// The member being removed cancels a removal that, against the current
+/// list, is a one-person decision (R6, R16). Allowed at any time before it
+/// executes.
+public fun veto(chain: &mut EntityAnchorChain, proposal_id: u64, ctx: &mut TxContext) {
+    let member = authorize(chain, ctx);
+    assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
+    let (eligible, subject) = eligibility(chain, &chain.proposals.get(&proposal_id).action);
+    assert!(subject.is_some() && eligible.length() == 1, ENotVetoable);
+    assert!(subject.borrow() == &member, ENotSubject);
+    cancel(chain, proposal_id, ctx.sender(), REASON_VETOED);
+}
+
+/// Any signer executes a proposal whose count is met against the current
+/// list; a delayed removal additionally needs its 72 hours elapsed (R6).
+/// If the recount finds the removal still needs a delay that has not
+/// started, this starts it and executes nothing (R16).
+public fun execute_matured(
+    chain: &mut EntityAnchorChain,
+    proposal_id: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let _ = authorize(chain, ctx);
+    let now = clock.timestamp_ms();
+    assert_live(chain, proposal_id, now);
+    settle(chain, proposal_id, now, true);
+}
+
+/// Anyone clears an expired proposal (R8); it only frees space.
+public fun prune(chain: &mut EntityAnchorChain, proposal_id: u64, clock: &Clock, ctx: &TxContext) {
     assert!(chain.version == VERSION, EWrongVersion);
+    assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
+    assert!(
+        clock.timestamp_ms() >= chain.proposals.get(&proposal_id).expires_at_ms,
+        EProposalLive,
+    );
+    cancel(chain, proposal_id, ctx.sender(), REASON_EXPIRED);
+}
 
-    assert!(old_cap.chain_id == object::id(chain), EWrongChain);
-    assert!(old_cap.epoch == chain.cap_epoch, EStaleCap);
+/// PAT-VM-1 gate plus R1; returns the sender's member_ref.
+fun authorize(chain: &EntityAnchorChain, ctx: &TxContext): vector<u8> {
+    assert!(chain.version == VERSION, EWrongVersion);
+    assert!(chain.signers.contains(&ctx.sender()), ENotSigner);
+    *chain.signers.get(&ctx.sender())
+}
 
-    let AnchorCap { id, chain_id: _, epoch: _ } = old_cap;
-    id.delete();
+fun assert_live(chain: &EntityAnchorChain, proposal_id: u64, now: u64) {
+    assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
+    assert!(now < chain.proposals.get(&proposal_id).expires_at_ms, EProposalExpired);
+}
 
-    chain.cap_epoch = chain.cap_epoch + 1;
-
-    let new_cap = AnchorCap {
-        id: object::new(ctx),
+fun open_proposal(
+    chain: &mut EntityAnchorChain,
+    member: vector<u8>,
+    action: Action,
+    clock: &Clock,
+    ctx: &TxContext,
+) {
+    assert!(open_count_of(chain, &member) < MAX_OPEN_PER_MEMBER, ETooManyOpenProposals);
+    let now = clock.timestamp_ms();
+    let proposal_id = chain.next_proposal_id;
+    chain.next_proposal_id = proposal_id + 1;
+    let expires_at_ms = now + PROPOSAL_TTL_MS;
+    chain.proposals.insert(proposal_id, Proposal {
+        action,
+        proposer: ctx.sender(),
+        proposer_member: member,
+        approvals: vector[ctx.sender()],
+        created_at_ms: now,
+        expires_at_ms,
+        delay_started_at_ms: option::none(),
+    });
+    event::emit(ProposalCreated {
         chain_id: object::id(chain),
-        epoch: chain.cap_epoch,
+        proposal_id,
+        action,
+        proposer: ctx.sender(),
+        expires_at_ms,
+    });
+    settle(chain, proposal_id, now, false);
+}
+
+/// Steps (c)–(f). `executing` is set by `execute_matured`, which must abort
+/// rather than return quietly when the count or the delay is not met.
+fun settle(chain: &mut EntityAnchorChain, proposal_id: u64, now: u64, executing: bool) {
+    let p = chain.proposals.get(&proposal_id);
+    let (eligible, subject) = eligibility(chain, &p.action);
+    let needed = threshold_for(chain, &p.action).min(eligible.length());
+    let delayed = subject.is_some() && eligible.length() == 1;
+    let votes = count_votes(chain, &p.approvals, &eligible);
+    if (votes < needed) {
+        assert!(!executing, EVotesNotMet);
+        return
     };
-    transfer::transfer(new_cap, new_owner);
+    if (delayed) {
+        let p = chain.proposals.get_mut(&proposal_id);
+        if (p.delay_started_at_ms.is_none()) {
+            p.delay_started_at_ms = option::some(now);
+            p.expires_at_ms = now + REMOVAL_DELAY_MS + PROPOSAL_TTL_MS;
+            return
+        };
+        if (!executing) return;
+        assert!(now >= *p.delay_started_at_ms.borrow() + REMOVAL_DELAY_MS, ENotMatured);
+    };
+    execute(chain, proposal_id);
+}
 
-    event::emit(CapRotated {
+/// Remove the proposal and apply its action. List invariants are rechecked
+/// here because other proposals may have changed the list since proposing.
+fun execute(chain: &mut EntityAnchorChain, proposal_id: u64) {
+    let (_, p) = chain.proposals.remove(&proposal_id);
+    let chain_id = object::id(chain);
+    match (p.action) {
+        Action::AddSigner { addr, member_ref } => {
+            assert!(!chain.signers.contains(&addr), ESignerExists);
+            assert!(chain.signers.length() < MAX_SIGNERS, ETooManySigners);
+            chain.signers.insert(addr, member_ref);
+            event::emit(SignerAdded { chain_id, proposal_id, addr, member_ref });
+        },
+        Action::RemoveSigner { addr } => {
+            assert!(chain.signers.contains(&addr), ESignerNotFound);
+            assert!(chain.signers.length() > 1, ELastSigner);
+            let (_, member_ref) = chain.signers.remove(&addr);
+            event::emit(SignerRemoved { chain_id, proposal_id, addr, member_ref });
+        },
+        Action::SetThresholds { admin, anchor } => {
+            let old_admin = chain.admin_threshold;
+            let old_anchor = chain.anchor_threshold;
+            chain.admin_threshold = admin;
+            chain.anchor_threshold = anchor;
+            event::emit(ThresholdsChanged {
+                chain_id,
+                proposal_id,
+                old_admin,
+                old_anchor,
+                new_admin: admin,
+                new_anchor: anchor,
+            });
+        },
+    }
+}
+
+fun cancel(chain: &mut EntityAnchorChain, proposal_id: u64, actor: address, reason: u8) {
+    let (_, _) = chain.proposals.remove(&proposal_id);
+    event::emit(ProposalCancelled {
         chain_id: object::id(chain),
-        new_epoch: chain.cap_epoch,
-        new_owner,
+        proposal_id,
+        actor,
+        reason,
     });
 }
 
+/// The threshold an action is counted against.
+fun threshold_for(chain: &EntityAnchorChain, action: &Action): u64 {
+    match (action) {
+        Action::AddSigner { .. } | Action::RemoveSigner { .. } | Action::SetThresholds { .. } =>
+            chain.admin_threshold,
+    }
+}
+
+/// (c) R5: the distinct members entitled to decide `action` now, and the
+/// recused member (a removal's target losing its last address), if any.
+/// Both loops are bounded by MAX_SIGNERS.
+fun eligibility(chain: &EntityAnchorChain, action: &Action): (vector<vector<u8>>, Option<vector<u8>>) {
+    let subject = removal_subject(chain, action);
+    let mut eligible = vector[];
+    chain.signers.length().do!(|i| {
+        let (_, m) = chain.signers.get_entry_by_idx(i);
+        if (!eligible.contains(m) && subject != option::some(*m)) eligible.push_back(*m);
+    });
+    (eligible, subject)
+}
+
+fun removal_subject(chain: &EntityAnchorChain, action: &Action): Option<vector<u8>> {
+    match (action) {
+        Action::RemoveSigner { addr } => {
+            if (!chain.signers.contains(addr)) return option::none();
+            let target = chain.signers.get(addr);
+            let mut held = 0u64;
+            chain.signers.length().do!(|i| {
+                let (_, m) = chain.signers.get_entry_by_idx(i);
+                if (m == target) held = held + 1;
+            });
+            if (held == 1) option::some(*target) else option::none()
+        },
+        Action::AddSigner { .. } | Action::SetThresholds { .. } => option::none(),
+    }
+}
+
+/// (e) R2: distinct eligible members with an approval from an address that
+/// is still on the list.
+fun count_votes(
+    chain: &EntityAnchorChain,
+    approvals: &vector<address>,
+    eligible: &vector<vector<u8>>,
+): u64 {
+    let mut voted = vector[];
+    approvals.do_ref!(|a| {
+        if (chain.signers.contains(a)) {
+            let m = chain.signers.get(a);
+            if (eligible.contains(m) && !voted.contains(m)) voted.push_back(*m);
+        }
+    });
+    voted.length()
+}
+
+/// R2: whether `member` already has a counting approval (from an address
+/// still on the list).
+fun has_member_approved(
+    chain: &EntityAnchorChain,
+    approvals: &vector<address>,
+    member: &vector<u8>,
+): bool {
+    approvals.any!(|a| chain.signers.contains(a) && chain.signers.get(a) == member)
+}
+
+fun open_count_of(chain: &EntityAnchorChain, member: &vector<u8>): u64 {
+    let mut n = 0;
+    chain.proposals.length().do!(|i| {
+        let (_, p) = chain.proposals.get_entry_by_idx(i);
+        if (&p.proposer_member == member) n = n + 1;
+    });
+    n
+}
+
 /// PAT-VM-1: migrate a chain object created by an older package version to the
-/// current VERSION. Gated by the chain's own current AnchorCap — the module's
-/// single write authority — rather than a package-wide AdminCap, so no new
-/// trust root is introduced and only the entity's cap holder can migrate.
-public fun migrate(chain: &mut EntityAnchorChain, cap: &AnchorCap) {
-    assert!(cap.chain_id == object::id(chain), EWrongChain);
-    assert!(cap.epoch == chain.cap_epoch, EStaleCap);
+/// current VERSION. Any signer may call it (R14); it only lifts the version.
+public fun migrate(chain: &mut EntityAnchorChain, ctx: &mut TxContext) {
+    assert!(chain.signers.contains(&ctx.sender()), ENotSigner);
     assert!(chain.version < VERSION, ENotOlderVersion);
 
     let old_version = chain.version;
@@ -249,14 +662,25 @@ public fun migrate(chain: &mut EntityAnchorChain, cap: &AnchorCap) {
 public fun version(chain: &EntityAnchorChain): u64 { chain.version }
 public fun latest_link(chain: &EntityAnchorChain): vector<u8> { chain.latest_link }
 public fun seq(chain: &EntityAnchorChain): u64 { chain.seq }
-public fun cap_epoch(chain: &EntityAnchorChain): u64 { chain.cap_epoch }
 public fun entity_ref(chain: &EntityAnchorChain): vector<u8> { chain.entity_ref }
-public fun cap_epoch_of(cap: &AnchorCap): u64 { cap.epoch }
 public fun genesis_link(): vector<u8> { GENESIS_LINK }
+public fun is_signer(chain: &EntityAnchorChain, addr: address): bool { chain.signers.contains(&addr) }
+public fun member_ref_of(chain: &EntityAnchorChain, addr: address): vector<u8> {
+    assert!(chain.signers.contains(&addr), ESignerNotFound);
+    *chain.signers.get(&addr)
+}
+public fun signer_count(chain: &EntityAnchorChain): u64 { chain.signers.length() }
+public fun admin_threshold(chain: &EntityAnchorChain): u64 { chain.admin_threshold }
+public fun anchor_threshold(chain: &EntityAnchorChain): u64 { chain.anchor_threshold }
+public fun has_proposal(chain: &EntityAnchorChain, proposal_id: u64): bool {
+    chain.proposals.contains(&proposal_id)
+}
+public fun open_proposal_count(chain: &EntityAnchorChain): u64 { chain.proposals.length() }
 
 // === Tests ===
 // Kept in-module so #[expected_failure] can reference private error
-// constants and tests can read struct internals directly.
+// constants and tests can read struct internals directly. Governance tests
+// live in tests/governance_tests.move and use the `*_for_test` helpers below.
 
 #[test_only]
 use sui::test_scenario as ts;
@@ -264,7 +688,77 @@ use sui::test_scenario as ts;
 #[test_only]
 const ADMIN: address = @0xA;
 #[test_only]
-const NEW_OWNER: address = @0xB;
+const ADMIN_REF: vector<u8> = b"member-admin";
+
+#[test_only]
+public fun next_proposal_id_for_test(chain: &EntityAnchorChain): u64 { chain.next_proposal_id }
+
+#[test_only]
+public fun chain_created_for_test(
+    chain_id: ID,
+    entity_ref: vector<u8>,
+    creator: address,
+    creator_member_ref: vector<u8>,
+): ChainCreated {
+    ChainCreated { chain_id, entity_ref, creator, creator_member_ref }
+}
+
+#[test_only]
+public fun proposal_created_add_for_test(
+    chain_id: ID,
+    proposal_id: u64,
+    addr: address,
+    member_ref: vector<u8>,
+    proposer: address,
+    expires_at_ms: u64,
+): ProposalCreated {
+    ProposalCreated {
+        chain_id,
+        proposal_id,
+        action: Action::AddSigner { addr, member_ref },
+        proposer,
+        expires_at_ms,
+    }
+}
+
+#[test_only]
+public fun signer_added_for_test(
+    chain_id: ID,
+    proposal_id: u64,
+    addr: address,
+    member_ref: vector<u8>,
+): SignerAdded {
+    SignerAdded { chain_id, proposal_id, addr, member_ref }
+}
+
+#[test_only]
+public fun proposal_cancelled_for_test(
+    chain_id: ID,
+    proposal_id: u64,
+    actor: address,
+    reason: u8,
+): ProposalCancelled {
+    ProposalCancelled { chain_id, proposal_id, actor, reason }
+}
+
+#[test_only]
+public fun thresholds_changed_for_test(
+    chain_id: ID,
+    proposal_id: u64,
+    old_admin: u64,
+    old_anchor: u64,
+    new_admin: u64,
+    new_anchor: u64,
+): ThresholdsChanged {
+    ThresholdsChanged { chain_id, proposal_id, old_admin, old_anchor, new_admin, new_anchor }
+}
+
+#[test_only]
+public fun reason_withdrawn_for_test(): u8 { REASON_WITHDRAWN }
+#[test_only]
+public fun reason_vetoed_for_test(): u8 { REASON_VETOED }
+#[test_only]
+public fun reason_expired_for_test(): u8 { REASON_EXPIRED }
 
 #[test_only]
 /// A valid 32-byte hash with the low byte set to `tag` (so callers can make
@@ -273,13 +767,6 @@ fun h32(tag: u8): vector<u8> {
     let mut v = x"0000000000000000000000000000000000000000000000000000000000000000";
     *(&mut v[31]) = tag;
     v
-}
-
-#[test_only]
-/// Force the chain's cap_epoch ahead without consuming the cap — manufactures
-/// the (otherwise consumption-protected) stale-cap condition for F1 testing.
-public fun bump_epoch_for_test(chain: &mut EntityAnchorChain) {
-    chain.cap_epoch = chain.cap_epoch + 1;
 }
 
 #[test_only]
@@ -292,27 +779,25 @@ public fun set_version_for_test(chain: &mut EntityAnchorChain, v: u64) {
 #[test]
 fun test_happy_path_chains_links() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
 
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     assert!(seq(&chain) == 0, 0);
     assert!(latest_link(&chain) == genesis_link(), 1);
 
     // First anchor off the genesis link.
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
     assert!(seq(&chain) == 1, 2);
     let link1 = latest_link(&chain);
     assert!(link1 != genesis_link(), 3);
 
     // Second anchor must echo the *new* head; links must differ.
-    anchor_snapshot(&mut chain, &cap, h32(3), h32(4), b"2026-Q2", link1, 1);
+    anchor_snapshot(&mut chain, h32(3), h32(4), b"2026-Q2", link1, 1);
     assert!(seq(&chain) == 2, 4);
     assert!(latest_link(&chain) != link1, 5);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -320,15 +805,13 @@ fun test_happy_path_chains_links() {
 #[test, expected_failure(abort_code = ELinkMismatch)]
 fun test_append_only_rejects_wrong_prev_link() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     // prev_link != genesis → abort (gap / tamper attempt).
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"2026-Q1", h32(9), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", h32(9), 0);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -336,15 +819,13 @@ fun test_append_only_rejects_wrong_prev_link() {
 #[test, expected_failure(abort_code = EBadHashLen)]
 fun test_f2_rejects_short_manifest_hash() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     // 4-byte manifest_hash → F2 abort.
-    anchor_snapshot(&mut chain, &cap, x"deadbeef", h32(2), b"2026-Q1", genesis_link(), 0);
+    anchor_snapshot(&mut chain, x"deadbeef", h32(2), b"2026-Q1", genesis_link(), 0);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -352,87 +833,15 @@ fun test_f2_rejects_short_manifest_hash() {
 #[test, expected_failure(abort_code = ERefTooLong)]
 fun test_f2_rejects_overlong_period_id() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     // 65-byte period_id (> MAX_REF_LEN) → abort.
     let mut period = vector[];
     65u64.do!(|_| period.push_back(7u8));
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), period, genesis_link(), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), period, genesis_link(), 0);
 
-    ts::return_to_sender(&sc, cap);
-    ts::return_shared(chain);
-    sc.end();
-}
-
-#[test, expected_failure(abort_code = EStaleCap)]
-fun test_f1_stale_cap_rejected() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
-    sc.next_tx(ADMIN);
-    let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
-
-    // Chain epoch advances; the held cap (epoch 0) is now stale.
-    bump_epoch_for_test(&mut chain);
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
-
-    ts::return_to_sender(&sc, cap);
-    ts::return_shared(chain);
-    sc.end();
-}
-
-#[test, expected_failure(abort_code = EWrongChain)]
-fun test_cap_bound_to_one_chain() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-A", sc.ctx());
-    sc.next_tx(ADMIN);
-    create_chain(b"entity-B", sc.ctx());
-    sc.next_tx(ADMIN);
-
-    // Two chains, two caps now exist; take the most-recent shared chain (B)
-    // and an arbitrary cap, then prove a cap can't drive a foreign chain.
-    let ids = ts::ids_for_sender<AnchorCap>(&sc);
-    let cap_a = ts::take_from_sender_by_id<AnchorCap>(&sc, *ids.borrow(0));
-    let cap_b = ts::take_from_sender_by_id<AnchorCap>(&sc, *ids.borrow(1));
-    let mut chain = ts::take_shared<EntityAnchorChain>(&sc);
-
-    // One of the two caps is foreign to `chain`; pick the one whose chain_id
-    // differs so the EWrongChain branch is exercised deterministically.
-    let a_is_owner = cap_a.chain_id == object::id(&chain);
-    let (foreign, owned) = if (a_is_owner) (cap_b, cap_a) else (cap_a, cap_b);
-
-    anchor_snapshot(&mut chain, &foreign, h32(1), h32(2), b"P", genesis_link(), 0);
-
-    ts::return_to_sender(&sc, foreign);
-    ts::return_to_sender(&sc, owned);
-    ts::return_shared(chain);
-    sc.end();
-}
-
-#[test]
-fun test_rotate_cap_mints_fresh_and_invalidates_epoch() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
-    sc.next_tx(ADMIN);
-    let mut chain = ts::take_shared<EntityAnchorChain>(&sc);
-    let old_cap = sc.take_from_sender<AnchorCap>();
-    assert!(cap_epoch(&chain) == 0, 0);
-
-    // Rotate: old cap consumed, epoch bumped, new cap to NEW_OWNER.
-    rotate_cap(&mut chain, old_cap, NEW_OWNER, sc.ctx());
-    assert!(cap_epoch(&chain) == 1, 1);
-
-    // New owner's cap is epoch 1 and can anchor.
-    sc.next_tx(NEW_OWNER);
-    let new_cap = sc.take_from_sender<AnchorCap>();
-    assert!(cap_epoch_of(&new_cap) == 1, 2);
-    anchor_snapshot(&mut chain, &new_cap, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
-    assert!(seq(&chain) == 1, 3);
-
-    ts::return_to_sender(&sc, new_cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -446,16 +855,14 @@ fun test_rotate_cap_mints_fresh_and_invalidates_epoch() {
 /// the `link != prev` assertions elsewhere cannot catch that.
 fun test_known_answer_link_derivation() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
     let expected = x"613b233b56499430f4871741504ec4a8a7b2a378609f1481041ff62d02451725";
     assert!(latest_link(&chain) == expected, 0);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -464,15 +871,13 @@ fun test_known_answer_link_derivation() {
 /// PAT-VM-1: a chain stamped with an older version must reject writes until migrated.
 fun test_version_gate_rejects_old_object() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     set_version_for_test(&mut chain, 0);
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -481,18 +886,16 @@ fun test_version_gate_rejects_old_object() {
 /// PAT-VM-1: migrate lifts an old object to VERSION, after which writes succeed.
 fun test_migrate_then_anchor_succeeds() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     set_version_for_test(&mut chain, 0);
-    migrate(&mut chain, &cap);
+    migrate(&mut chain, sc.ctx());
     assert!(version(&chain) == 1, 0);
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
     assert!(seq(&chain) == 1, 1);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     // ChainMigrated + SnapshotAnchored must both have been emitted in this tx.
     let effects = sc.next_tx(ADMIN);
@@ -500,80 +903,16 @@ fun test_migrate_then_anchor_succeeds() {
     sc.end();
 }
 
-#[test, expected_failure(abort_code = EWrongVersion)]
-/// rotate_cap carries the same version gate as anchor_snapshot — deleting
-/// either assert must fail a test.
-fun test_version_gate_rejects_old_object_on_rotate() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
-    sc.next_tx(ADMIN);
-    let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
-
-    set_version_for_test(&mut chain, 0);
-    rotate_cap(&mut chain, cap, NEW_OWNER, sc.ctx());
-
-    ts::return_shared(chain);
-    sc.end();
-}
-
-#[test, expected_failure(abort_code = EWrongChain)]
-/// migrate must reject a cap bound to a different chain (same guard as
-/// anchor_snapshot / rotate_cap; previously only the epoch branch was tested).
-fun test_migrate_rejects_foreign_cap() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-A", sc.ctx());
-    sc.next_tx(ADMIN);
-    create_chain(b"entity-B", sc.ctx());
-    sc.next_tx(ADMIN);
-
-    let ids = ts::ids_for_sender<AnchorCap>(&sc);
-    let cap_a = ts::take_from_sender_by_id<AnchorCap>(&sc, *ids.borrow(0));
-    let cap_b = ts::take_from_sender_by_id<AnchorCap>(&sc, *ids.borrow(1));
-    let mut chain = ts::take_shared<EntityAnchorChain>(&sc);
-
-    let a_is_owner = cap_a.chain_id == object::id(&chain);
-    let (foreign, owned) = if (a_is_owner) (cap_b, cap_a) else (cap_a, cap_b);
-
-    set_version_for_test(&mut chain, 0);
-    migrate(&mut chain, &foreign);
-
-    ts::return_to_sender(&sc, foreign);
-    ts::return_to_sender(&sc, owned);
-    ts::return_shared(chain);
-    sc.end();
-}
-
 #[test, expected_failure(abort_code = ENotOlderVersion)]
 /// migrate on a current-version chain is a no-op refused loudly.
 fun test_migrate_rejects_current_version() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
-    migrate(&mut chain, &cap);
+    migrate(&mut chain, sc.ctx());
 
-    ts::return_to_sender(&sc, cap);
-    ts::return_shared(chain);
-    sc.end();
-}
-
-#[test, expected_failure(abort_code = EStaleCap)]
-/// migrate carries the same cap authorization as every other write.
-fun test_migrate_rejects_stale_cap() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
-    sc.next_tx(ADMIN);
-    let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
-
-    set_version_for_test(&mut chain, 0);
-    bump_epoch_for_test(&mut chain);
-    migrate(&mut chain, &cap);
-
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -583,7 +922,7 @@ fun test_migrate_rejects_stale_cap() {
 /// the event stream alone (previously the binding lived only in object state).
 fun test_create_chain_emits_event() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     let effects = sc.next_tx(ADMIN);
     assert!(ts::num_user_events(&effects) == 1, 0);
     sc.end();
@@ -595,16 +934,15 @@ fun test_create_chain_emits_event() {
 /// Stress: 100 chained anchors. seq stays monotonic and every link is fresh.
 fun test_monkey_100_anchors_chain() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = ts::take_shared<EntityAnchorChain>(&sc);
-    let cap = sc.take_from_sender<AnchorCap>();
 
     let mut prev = genesis_link();
     let mut i = 0u8;
     100u64.do!(|_| {
         let prev_link = latest_link(&chain);
-        anchor_snapshot(&mut chain, &cap, h32(i), h32(i), b"P", prev_link, 0);
+        anchor_snapshot(&mut chain, h32(i), h32(i), b"P", prev_link, 0);
         let now = latest_link(&chain);
         assert!(now != prev, 100); // collision/no-op would be a tamper hole
         prev = now;
@@ -612,7 +950,6 @@ fun test_monkey_100_anchors_chain() {
     });
     assert!(seq(&chain) == 100, 101);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -622,22 +959,20 @@ fun test_monkey_100_anchors_chain() {
 /// restatement — the same period anchored twice with supersedes_seq set.
 fun test_boundary_max_period_and_restatement() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = ts::take_shared<EntityAnchorChain>(&sc);
-    let cap = sc.take_from_sender<AnchorCap>();
 
     let mut period = vector[];
     64u64.do!(|_| period.push_back(7u8)); // exactly at the limit → ok
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), period, genesis_link(), 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), period, genesis_link(), 0);
     assert!(seq(&chain) == 1, 0);
 
     // Restate the same period (F3): seq advances to 2, supersedes_seq = 1.
     let link1 = latest_link(&chain);
-    anchor_snapshot(&mut chain, &cap, h32(3), h32(4), period, link1, 1);
+    anchor_snapshot(&mut chain, h32(3), h32(4), period, link1, 1);
     assert!(seq(&chain) == 2, 1);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
@@ -654,50 +989,19 @@ fun test_boundary_max_period_and_restatement() {
 /// shared-object writes, and the second one can no longer match the head.
 fun test_red_concurrent_writer_loses_on_stale_prev_link() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     // Both writers observed the genesis head.
     let head_seen_by_both = latest_link(&chain);
 
     // Writer-A commits first; head advances.
-    anchor_snapshot(&mut chain, &cap, h32(1), h32(2), b"P", head_seen_by_both, 0);
+    anchor_snapshot(&mut chain, h32(1), h32(2), b"P", head_seen_by_both, 0);
 
     // Writer-B replays its stale view of the head → ELinkMismatch.
-    anchor_snapshot(&mut chain, &cap, h32(3), h32(4), b"P", head_seen_by_both, 0);
+    anchor_snapshot(&mut chain, h32(3), h32(4), b"P", head_seen_by_both, 0);
 
-    ts::return_to_sender(&sc, cap);
-    ts::return_shared(chain);
-    sc.end();
-}
-
-#[test, expected_failure(abort_code = EWrongChain)]
-/// Object manipulation: a cap bound to chain-A cannot rotate chain-B. The
-/// existing suite only checks the wrong-chain branch on `anchor_snapshot`;
-/// `rotate_cap` carries the same `chain_id` assertion and must reject a foreign
-/// cap too (otherwise an attacker could bump a victim chain's epoch and brick
-/// every outstanding legitimate cap).
-fun test_red_rotate_rejects_foreign_cap() {
-    let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-A", sc.ctx());
-    sc.next_tx(ADMIN);
-    create_chain(b"entity-B", sc.ctx());
-    sc.next_tx(ADMIN);
-
-    let ids = ts::ids_for_sender<AnchorCap>(&sc);
-    let cap_a = ts::take_from_sender_by_id<AnchorCap>(&sc, *ids.borrow(0));
-    let cap_b = ts::take_from_sender_by_id<AnchorCap>(&sc, *ids.borrow(1));
-    let mut chain = ts::take_shared<EntityAnchorChain>(&sc);
-
-    let a_is_owner = cap_a.chain_id == object::id(&chain);
-    let (foreign, owned) = if (a_is_owner) (cap_b, cap_a) else (cap_a, cap_b);
-
-    // rotate_cap consumes the cap by value; feed it the foreign one → abort.
-    rotate_cap(&mut chain, foreign, NEW_OWNER, sc.ctx());
-
-    ts::return_to_sender(&sc, owned); // unreachable; satisfies type checker
     ts::return_shared(chain);
     sc.end();
 }
@@ -710,23 +1014,21 @@ fun test_red_rotate_rejects_foreign_cap() {
 /// not content. Off-chain consumers MUST treat supersedes_seq as untrusted.
 fun test_red_supersedes_seq_is_inert_metadata() {
     let mut sc = ts::begin(ADMIN);
-    create_chain(b"entity-1", sc.ctx());
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
-    let cap = sc.take_from_sender<AnchorCap>();
 
     // Garbage supersedes_seq pointing past any real seq; identical hashes.
     let max_u64 = 18446744073709551615u64;
-    anchor_snapshot(&mut chain, &cap, h32(5), h32(5), b"P", genesis_link(), max_u64);
+    anchor_snapshot(&mut chain, h32(5), h32(5), b"P", genesis_link(), max_u64);
     assert!(seq(&chain) == 1, 0); // seq driven by chain state, not by the arg
 
     // All-zero hashes (= genesis_link bytes) are valid input; only length matters.
     let link1 = latest_link(&chain);
-    anchor_snapshot(&mut chain, &cap, genesis_link(), genesis_link(), b"P", link1, 0);
+    anchor_snapshot(&mut chain, genesis_link(), genesis_link(), b"P", link1, 0);
     assert!(seq(&chain) == 2, 1);
     assert!(latest_link(&chain) != link1, 2);
 
-    ts::return_to_sender(&sc, cap);
     ts::return_shared(chain);
     sc.end();
 }
