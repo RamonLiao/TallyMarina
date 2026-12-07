@@ -47,11 +47,10 @@ function arr(o: Json, name: string, what: string): unknown[] {
   if (!Array.isArray(v)) throw new Error(`${what}: field "${name}" is not an array`);
   return v;
 }
-/** Move Option<u64> as rendered by gRPC JSON: null/absent = none, otherwise the value. */
+/** Move Option<u64> as rendered by gRPC JSON (measured): the key is present; `null` = none, a decimal string = some. An ABSENT key throws. */
 function optU64(o: Json, name: string, what: string): bigint | null {
-  const v = o[name];
-  if (v === undefined || v === null) return null;
-  return u64(o, name, what);
+  if (o[name] === null) return null; // real encoding of Option::none
+  return u64(o, name, what); // absent key: u64() -> field() throws "missing required field"
 }
 /** VecMap<K,V> renders as { contents: [{ key, value }] }. */
 function vecMap(o: Json, name: string, what: string): Array<{ key: unknown; value: unknown }> {
@@ -85,6 +84,8 @@ function parseProposal(key: unknown, value: unknown): OpenProposal {
   const what = `proposal ${key}`;
   const p = obj(value, what);
   const delayStartedAtMs = optU64(p, 'delay_started_at_ms', what);
+  // present even when no delay started (measured: "0"); always read so an absent field throws
+  const listVersionAtDelay = u64(p, 'delay_list_version', what);
   return {
     id: BigInt(key),
     action: parseAction(field(p, 'action', what), what),
@@ -97,7 +98,7 @@ function parseProposal(key: unknown, value: unknown): OpenProposal {
     createdAtMs: u64(p, 'created_at_ms', what),
     expiresAtMs: u64(p, 'expires_at_ms', what),
     delayStartedAtMs,
-    delayListVersion: delayStartedAtMs === null ? null : u64(p, 'delay_list_version', what),
+    delayListVersion: delayStartedAtMs === null ? null : listVersionAtDelay,
   };
 }
 
@@ -151,7 +152,8 @@ function parseEvent(name: string, j: Json): ChainEvent | null {
       return { type: 'ProposalApproved', chainId: addr(j, 'chain_id', w), proposalId: u64(j, 'proposal_id', w), approver: addr(j, 'approver', w) };
     case 'ProposalCancelled': {
       const r = field(j, 'reason', w);
-      const reason = typeof r === 'number' || typeof r === 'string' ? CANCEL_REASONS[Number(r)] : undefined;
+      const code = typeof r === 'number' && Number.isInteger(r) ? r : typeof r === 'string' && /^\d+$/.test(r) ? Number(r) : -1;
+      const reason = code >= 0 && code < CANCEL_REASONS.length ? CANCEL_REASONS[code] : undefined;
       if (!reason) throw new Error(`${w}: unknown cancel reason ${JSON.stringify(r)}`);
       return { type: 'ProposalCancelled', chainId: addr(j, 'chain_id', w), proposalId: u64(j, 'proposal_id', w), by: addr(j, 'actor', w), reason };
     }
@@ -178,15 +180,18 @@ function splitEventType(t: string): { pkg: string; module: string; name: string 
 }
 
 /**
- * "No such transaction (yet)". Measured on testnet: a gRPC RpcError with code NOT_FOUND (its message is
- * URL-encoded). The SDK's own "Transaction <digest> not found" (empty response) counts too. Anything else
- * (INTERNAL "fetch failed", UNAVAILABLE, ...) is a transport problem and must surface.
+ * "THIS transaction is not (yet) readable". Measured on testnet: an RpcError with code NOT_FOUND whose
+ * message is URL-encoded `Transaction <digest> not found`; the SDK throws the same text decoded when the
+ * response is empty. A bare NOT_FOUND code is NOT enough: grpc-web maps any HTTP 404 (wrong URL, proxy)
+ * to code NOT_FOUND with message "Not Found". Anything that does not name this digest is a transport error.
  */
-function isNotFound(e: unknown): boolean {
+function isNotFound(e: unknown, digest: string): boolean {
   if (!e || typeof e !== 'object') return false;
-  const err = e as { code?: unknown; message?: unknown };
-  if (err.code === 'NOT_FOUND') return true;
-  return typeof err.message === 'string' && /^Transaction \S+ not found$/.test(err.message);
+  const m = (e as { message?: unknown }).message;
+  if (typeof m !== 'string') return false;
+  let decoded = m;
+  try { decoded = decodeURIComponent(m); } catch { /* keep raw */ }
+  return decoded === `Transaction ${digest} not found`;
 }
 
 export interface GrpcAdapterDeps {
@@ -225,8 +230,13 @@ export class SuiGrpcChainAdapter implements SuiChainPort {
     return BigInt(v);
   }
 
-  async getTxOutcome(digest: string, packageId: string, opts: TxOutcomeOptions = {}): Promise<TxOutcome> {
-    const pkg = normalizeAddress(packageId);
+  /**
+   * `originalPackageId` is the ORIGINAL (type-defining) package id: after an upgrade a struct's type tag
+   * keeps it, while call targets use the newest id. Events typed with any other package are dropped.
+   * Events of this package about OTHER chain objects are returned too: the caller must check `chainId`.
+   */
+  async getTxOutcome(digest: string, originalPackageId: string, opts: TxOutcomeOptions = {}): Promise<TxOutcome> {
+    const pkg = normalizeAddress(originalPackageId);
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
     const deadline = this.now() + timeoutMs;
@@ -236,7 +246,7 @@ export class SuiGrpcChainAdapter implements SuiChainPort {
       try {
         res = await this.client.core.getTransaction({ digest, include: { events: true, transaction: true } });
       } catch (e) {
-        if (!isNotFound(e)) throw e; // transport / server errors are not "notFound"
+        if (!isNotFound(e, digest)) throw e; // transport / server errors are not "notFound"
         if (this.now() >= deadline) return { status: 'notFound' };
         await this.sleep(Math.min(pollMs, Math.max(0, deadline - this.now())));
         continue;

@@ -174,6 +174,15 @@ describe('getChainState', () => {
     await expect(stateOf(chainJson({ proposals: { contents: [{ key: '1', value: noMember }] } }))).rejects.toThrow(/missing required field "proposer_member"/);
   });
 
+  it('an ABSENT delay_started_at_ms / delay_list_version key throws (present-and-null is the real "none")', async () => {
+    const noDelay = proposal(anchorAction) as Record<string, unknown>; delete noDelay.delay_started_at_ms;
+    await expect(stateOf(chainJson({ proposals: { contents: [{ key: '1', value: noDelay }] } }))).rejects.toThrow(/proposal 1: missing required field "delay_started_at_ms"/);
+    const noVer = proposal(anchorAction) as Record<string, unknown>; delete noVer.delay_list_version;
+    await expect(stateOf(chainJson({ proposals: { contents: [{ key: '1', value: noVer }] } }))).rejects.toThrow(/proposal 1: missing required field "delay_list_version"/);
+    const none = await stateOf(chainJson({ proposals: { contents: [{ key: '1', value: proposal(anchorAction) }] } })); // real none: null + "0"
+    expect(none.proposals[0]).toMatchObject({ delayStartedAtMs: null, delayListVersion: null });
+  });
+
   it('a missing object / absent json throws', async () => {
     const a = new SuiGrpcChainAdapter({ core: { async getObject() { return { object: { json: null } }; }, async getTransaction() { return null; } } } as never);
     await expect(a.getChainState(CHAIN_ID)).rejects.toThrow(/not found|unavailable/);
@@ -229,6 +238,15 @@ describe('getTxOutcome', () => {
         merkleRoot: Uint8Array.from(fill(32, 2)), link: Uint8Array.from(fill(32, 3)), supersedesSeq: 0n, proposalId: 4n, preparer: A, approvers: [A, B],
       },
     ]);
+  });
+
+  it('cancel reason must be an integer number or a decimal-digit string of a known code', async () => {
+    for (const bad of ['', '0x1', '4', null, 4, 1.5, -1, ' 1', '1 ']) {
+      const { a } = adapterWith(async () => okTx([ev('ProposalCancelled', { chain_id: CHAIN_ID, proposal_id: '1', actor: A, reason: bad })]));
+      await expect(a.getTxOutcome(DIGEST, PKG), JSON.stringify(bad)).rejects.toThrow(/reason/);
+    }
+    const { a } = adapterWith(async () => okTx([ev('ProposalCancelled', { chain_id: CHAIN_ID, proposal_id: '1', actor: A, reason: '2' })]));
+    expect(await a.getTxOutcome(DIGEST, PKG)).toMatchObject({ events: [{ reason: 'expired' }] });
   });
 
   it('maps all four cancel reasons and refuses an unknown one', async () => {
@@ -335,7 +353,7 @@ describe('getTxOutcome', () => {
   });
 
   it('timeoutMs 0 asks exactly once', async () => {
-    const { a, calls } = adapterWith(async () => { throw new Error('Transaction x not found'); });
+    const { a, calls } = adapterWith(async () => { throw new Error(`Transaction ${DIGEST} not found`); });
     expect(await a.getTxOutcome(DIGEST, PKG, { timeoutMs: 0 })).toEqual({ status: 'notFound' });
     expect(calls.length).toBe(1);
   });
@@ -346,9 +364,15 @@ describe('getTxOutcome', () => {
     expect(calls.length).toBe(1);
   });
 
-  it('a grpc NOT_FOUND status code also counts as not found', async () => {
-    const { a } = adapterWith(async () => { throw Object.assign(new Error('rpc failed'), { code: 'NOT_FOUND' }); });
-    expect(await a.getTxOutcome(DIGEST, PKG, { timeoutMs: 0 })).toEqual({ status: 'notFound' });
+  it('call-target package id and original package id differ: events typed with the ORIGINAL id are kept, those typed with the call-target id are dropped', async () => {
+    const ORIGINAL = PKG; const UPGRADED = '0x' + '77'.repeat(32);
+    const { a } = adapterWith(async () => okTx([
+      ev('ProposalApproved', { chain_id: CHAIN_ID, proposal_id: '1', approver: B }, ORIGINAL),
+      ev('ProposalApproved', { chain_id: CHAIN_ID, proposal_id: '2', approver: B }, UPGRADED),
+    ]));
+    const out = await a.getTxOutcome(DIGEST, ORIGINAL);
+    expect(out).toMatchObject({ status: 'success' });
+    if (out.status === 'success') expect(out.events).toMatchObject([{ proposalId: 1n }]);
   });
 
   it('success without a readable sender is refused', async () => {
@@ -442,11 +466,24 @@ describe('real testnet responses', () => {
     }
   });
 
-  it('real NOT_FOUND RpcError (URL-encoded message, code NOT_FOUND) is notFound; real INTERNAL "fetch failed" throws', async () => {
-    const nf = Object.assign(new Error('Transaction%20CCGG%20not%20found'), { name: 'RpcError', code: 'NOT_FOUND' });
-    expect(await adapterWith(async () => { throw nf; }).a.getTxOutcome(DIGEST, PKG, { timeoutMs: 0 })).toEqual({ status: 'notFound' });
+  it('real NOT_FOUND RpcError for THIS digest (URL-encoded message, measured on testnet) is notFound; INTERNAL "fetch failed" throws', async () => {
+    const d = '5dCjT1KAyUxdb66Wyknha21E2ikK4TFkX6pESS5A3zEP';
+    const nf = Object.assign(new Error('Transaction%205dCjT1KAyUxdb66Wyknha21E2ikK4TFkX6pESS5A3zEP%20not%20found'), { name: 'RpcError', code: 'NOT_FOUND' });
+    expect(await adapterWith(async () => { throw nf; }).a.getTxOutcome(d, PKG, { timeoutMs: 0 })).toEqual({ status: 'notFound' });
     const tr = Object.assign(new Error('fetch failed'), { name: 'RpcError', code: 'INTERNAL' });
-    await expect(adapterWith(async () => { throw tr; }).a.getTxOutcome(DIGEST, PKG, { timeoutMs: 0 })).rejects.toThrow(/fetch failed/);
+    await expect(adapterWith(async () => { throw tr; }).a.getTxOutcome(d, PKG, { timeoutMs: 0 })).rejects.toThrow(/fetch failed/);
+  });
+
+  it('a bare NOT_FOUND code (grpc-web maps any HTTP 404 to it) is a transport error and throws', async () => {
+    const http404 = Object.assign(new Error('Not Found'), { name: 'RpcError', code: 'NOT_FOUND' });
+    const { a, calls } = adapterWith(async () => { throw http404; });
+    await expect(a.getTxOutcome(DIGEST, PKG)).rejects.toThrow(/Not Found/);
+    expect(calls.length).toBe(1);
+  });
+
+  it('a NOT_FOUND that names a DIFFERENT digest throws', async () => {
+    const other = Object.assign(new Error('Transaction%20' + 'OtherDigest111' + '%20not%20found'), { code: 'NOT_FOUND' });
+    await expect(adapterWith(async () => { throw other; }).a.getTxOutcome(DIGEST, PKG, { timeoutMs: 0 })).rejects.toThrow(/OtherDigest/);
   });
 
   it('an error that merely mentions "not found" (DNS, wrong endpoint) is a transport error, not notFound', async () => {

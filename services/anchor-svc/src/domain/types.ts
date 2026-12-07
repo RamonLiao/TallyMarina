@@ -96,6 +96,10 @@ export interface TxOutcomeOptions {
 
 export interface SuiChainPort {
   getChainState(chainObjectId: string): Promise<ChainState>;
-  /** Only events from `packageId` are returned; same-named events of any other package are dropped. */
-  getTxOutcome(digest: string, packageId: string, opts?: TxOutcomeOptions): Promise<TxOutcome>;
+  /**
+   * `originalPackageId` = the ORIGINAL (type-defining) package id, which event type tags keep across upgrades
+   * (call targets use the current id instead). Only events typed with it are returned; same-named events of any
+   * other package are dropped. Events about OTHER chain objects of this package ARE returned: check `chainId`.
+   */
+  getTxOutcome(digest: string, originalPackageId: string, opts?: TxOutcomeOptions): Promise<TxOutcome>;
 }

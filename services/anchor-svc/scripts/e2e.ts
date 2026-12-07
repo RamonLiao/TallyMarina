@@ -27,7 +27,9 @@ const keysFile = process.env.E2E_KEYS_FILE;
 const pkgEnv = process.env.ANCHOR_PACKAGE_ID;
 if (!keysFile) throw new Error('E2E_KEYS_FILE is required (path to { "a": suiprivkey..., "b": suiprivkey... })');
 if (!pkgEnv) throw new Error('ANCHOR_PACKAGE_ID is required (0x... of the published audit_anchor package)');
-const PACKAGE_ID = normalizeAddress(pkgEnv);
+const PACKAGE_ID = normalizeAddress(pkgEnv); // CURRENT package: call targets
+// ORIGINAL (type-defining) package: event type tags. Same as PACKAGE_ID until the package is upgraded.
+const ORIGINAL_PACKAGE_ID = normalizeAddress(process.env.ANCHOR_ORIGINAL_PACKAGE_ID ?? pkgEnv);
 
 const keys = JSON.parse(readFileSync(keysFile, 'utf8')) as { a?: string; b?: string };
 if (!keys.a || !keys.b) throw new Error('E2E_KEYS_FILE must contain both "a" and "b"');
@@ -73,7 +75,7 @@ async function run(label: string, who: 'a' | 'b', intent: ChainIntent, isv: bigi
   spent[who] += cost;
   console.log(`\n== ${label} (${who}) -> ${moveCallTarget.split('::').slice(1).join('::')}`);
   console.log('digest', t.digest, ' gas(MIST, net)', cost.toString());
-  const outcome = await adapter.getTxOutcome(t.digest, PACKAGE_ID);
+  const outcome = await adapter.getTxOutcome(t.digest, ORIGINAL_PACKAGE_ID);
   console.log('outcome', json(outcome));
   return { digest: t.digest, outcome };
 }
@@ -130,7 +132,7 @@ if (bad.outcome.status !== 'aborted') throw new Error('expected aborted outcome'
 
 // 6. a digest that does not exist -> waits (short bound here) then notFound
 const t0 = Date.now();
-const missing = await adapter.getTxOutcome(toBase58(randomBytes(32)), PACKAGE_ID, { timeoutMs: 2_000, pollMs: 500 });
+const missing = await adapter.getTxOutcome(toBase58(randomBytes(32)), ORIGINAL_PACKAGE_ID, { timeoutMs: 2_000, pollMs: 500 });
 console.log('\nnonexistent digest ->', json(missing), `after ${Date.now() - t0} ms`);
 if (missing.status !== 'notFound') throw new Error('expected notFound');
 

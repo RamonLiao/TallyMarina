@@ -24,6 +24,7 @@ const FN_OF: Record<ChainIntent['kind'], (typeof FUNCTIONS)[number]> = {
   prune: 'prune',
 };
 
+/** `packageId` = the CURRENT package id (call target), not the original one used for event types. */
 export function allChainMoveCallTargets(packageId: string): string[] {
   const pkg = normalizeAddress(packageId);
   return FUNCTIONS.map((f) => `${pkg}::${MODULE}::${f}`);
@@ -56,6 +57,7 @@ function hash(b: Uint8Array, field: string): number[] {
 /**
  * Build the sender-less, gas-less TransactionKind (base64 BCS) for one chain
  * intent: exactly one Move call into `packageId::audit_anchor`.
+ * `packageId` = the CURRENT package id (call target); event types use the original id (see getTxOutcome).
  */
 export async function buildChainTx(
   packageId: string,
