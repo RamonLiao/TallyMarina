@@ -295,21 +295,48 @@ fun same_member_second_address_other_member_completes() {
 }
 
 #[test]
-/// R5: removing one of a member's several addresses is a key rotation, so that
-/// member is not recused and may approve.
-fun remove_one_of_two_addresses_is_key_rotation() {
-    let (mut sc, clock) = two_members_a_has_two_addresses();
+/// R5 (rev4): another member proposing to remove one of A's two addresses
+/// recuses A, even though it is not A's last address. In a two-member company
+/// that leaves B alone, so the removal is delayed 72 hours (R6), then executes.
+fun other_members_removal_of_one_of_two_addresses_recuses_owner() {
+    let (mut sc, mut clock) = two_members_a_has_two_addresses();
     let id = propose_remove(&mut sc, &clock, B1, A2);
     assert!(read!(&mut sc, |c| aa::is_signer(c, A2)));
-    approve_as(&mut sc, &clock, A1, id);
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, id)));
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, B1, id);
     assert!(!read!(&mut sc, |c| aa::is_signer(c, A2)));
     assert!(read!(&mut sc, |c| aa::is_signer(c, A1)));
     finish(sc, clock);
 }
 
+#[test, expected_failure(abort_code = aa::ESubjectCannotApprove)]
+/// R5 (rev4): the recused owner cannot approve the removal of one of its
+/// addresses, from either address.
+fun owner_cannot_approve_removal_of_one_of_its_two_addresses() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    let id = propose_remove(&mut sc, &clock, B1, A2);
+    approve_as(&mut sc, &clock, A1, id);
+    finish(sc, clock);
+}
+
 #[test]
-/// R5 + R6: a one-member company rotating its own key has nobody to protect,
-/// so the removal is not delayed (R6 applies only after a recusal).
+/// R5 (rev4): a member's OWN proposal to drop one of its addresses follows the
+/// general rule: not recused, not delayed, and its own vote counts. With two
+/// members min(2, 2) = 2, so A's vote plus B's approval executes it at once.
+fun own_key_rotation_follows_general_rule() {
+    let (mut sc, clock) = two_members_a_has_two_addresses();
+    let id = propose_remove(&mut sc, &clock, A1, A2);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, A2)));
+    approve_as(&mut sc, &clock, B1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, A2)));
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, id)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R5 + R6: a one-member company rotating its own key is the member's own
+/// proposal, so nobody is recused and nothing is delayed.
 fun sole_member_key_rotation_is_not_delayed() {
     let (mut sc, clock) = start();
     propose_add(&mut sc, &clock, A1, A2, REF_A);
@@ -332,14 +359,14 @@ fun three_members_removal_executes_without_delay() {
 }
 
 #[test]
-/// R5: a member proposing its own last address's removal is recused too; its
-/// proposer vote does not count, so one other member is not enough.
-fun recused_proposer_vote_does_not_count() {
+/// R5 (rev4): a member proposing to remove its own last address is not
+/// recused; its own vote counts, so C plus one other member (min(2, 3) = 2)
+/// is enough.
+fun own_last_address_removal_counts_own_vote() {
     let (mut sc, clock) = three_members();
     let id = propose_remove(&mut sc, &clock, C1, C1);
-    approve_as(&mut sc, &clock, A1, id); // A = 1 of min(2, 2)
     assert!(read!(&mut sc, |c| aa::is_signer(c, C1)));
-    approve_as(&mut sc, &clock, B1, id); // A, B = 2
+    approve_as(&mut sc, &clock, A1, id); // C, A = 2
     assert!(!read!(&mut sc, |c| aa::is_signer(c, C1)));
     finish(sc, clock);
 }
@@ -489,26 +516,40 @@ fun removal_of_b_then_b_gains_second_address(): (Scenario, Clock, u64) {
     (sc, clock, remove_b)
 }
 
-#[test, expected_failure(abort_code = aa::EVotesNotMet)]
-/// R16: once B has a second address, removing B1 is a key rotation. B is
-/// eligible again, two votes are needed and only A has given one, so the
-/// matured delay does not let A execute alone.
-fun delay_recomputed_when_subject_gains_address() {
+#[test]
+/// R5 (rev4) + R16 rev3: B gaining B2 does not end B's recusal (A proposed
+/// the removal), so it stays a one-person removal. The add changed the list,
+/// so at 72h execute_matured restarts the delay instead of executing; 72h
+/// after the restart it executes and B keeps only B2.
+fun subject_gaining_address_stays_recused_and_delay_restarts() {
     let (mut sc, mut clock, remove_b) = removal_of_b_then_b_gains_second_address();
     clock.increment_for_testing(REMOVAL_DELAY_MS);
     execute_as(&mut sc, &clock, A1, remove_b);
+    let started = event::events_by_type<aa::RemovalDelayStarted>();
+    let cid = chain_id(&mut sc);
+    let t = REMOVAL_DELAY_MS;
+    assert!(
+        started == vector[
+            aa::removal_delay_started_for_test(
+                cid, remove_b, t, t + REMOVAL_DELAY_MS, t + REMOVAL_DELAY_MS + PROPOSAL_TTL_MS,
+            ),
+        ],
+    );
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, remove_b)));
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, A1, remove_b);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B2)));
     finish(sc, clock);
 }
 
-#[test]
-/// R16: the key rotation follows the ordinary rule: B's approval meets the
-/// count and it executes at once, without waiting out any delay.
-fun delay_recomputed_subject_approval_executes_at_once() {
+#[test, expected_failure(abort_code = aa::ESubjectCannotApprove)]
+/// R5 (rev4): B stays recused after gaining B2, so B2 cannot approve the
+/// removal of B1 either.
+fun subject_gaining_address_still_cannot_approve() {
     let (mut sc, clock, remove_b) = removal_of_b_then_b_gains_second_address();
     approve_as(&mut sc, &clock, B2, remove_b);
-    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
-    assert!(read!(&mut sc, |c| aa::is_signer(c, B2)));
-    assert!(!read!(&mut sc, |c| aa::has_proposal(c, remove_b)));
     finish(sc, clock);
 }
 
@@ -894,7 +935,8 @@ const HOUR_MS: u64 = 3_600_000;
 
 /// Reviewer's scenario up to the moment before A executes #1, at t = 80h.
 /// t=0: A proposes removing B1 (#1); a one-person decision, delay starts at 0.
-/// t=1h: B adds B2 (A approves); #1 becomes a key rotation.
+/// t=1h: B adds B2 (A approves); B stays recused on #1 (A proposed it, R5
+/// rev4), but the list changed.
 /// t=80h: B proposes removing B2 and A approves; B2 is gone, so #1 is a
 /// one-person removal again, but the list changed since its delay started.
 fun restart_setup(): (Scenario, Clock, u64) {
@@ -1065,5 +1107,86 @@ fun delay_restarts_after_a_remove_only() {
     execute_as(&mut sc, &clock, A1, remove_b1);
     assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
     assert!(read!(&mut sc, |c| aa::has_proposal(c, remove_b1)));
+    finish(sc, clock);
+}
+
+// === Task 3 fix round 1 (rev4): R5 recusal by proposer, R2 approvals bound to member ===
+
+/// Members A (A1), B (B1, B2), C (C1); admin threshold 2.
+fun three_members_b_has_two_addresses(): (Scenario, Clock) {
+    let (mut sc, clock) = three_members();
+    let id = propose_add(&mut sc, &clock, B1, B2, REF_B);
+    approve_as(&mut sc, &clock, A1, id);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B2)));
+    (sc, clock)
+}
+
+#[test]
+/// R5 (rev4): "another member" is judged by the proposer's member recorded at
+/// creation. B1 proposes dropping B2 (B's own rotation), then B1 itself is
+/// removed by A and C before execution. The proposal is still B's own: B is
+/// not recused, B2 may approve (B1's earlier vote no longer counts, R2), and
+/// B2 plus A meet min(2, 3) = 2.
+fun proposer_member_record_survives_proposer_address_removal() {
+    let (mut sc, clock) = three_members_b_has_two_addresses();
+    let rotate = propose_remove(&mut sc, &clock, B1, B2); // B = 1 of 2
+    let remove_b1 = propose_remove(&mut sc, &clock, A1, B1);
+    approve_as(&mut sc, &clock, C1, remove_b1); // B recused; A, C = 2
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, rotate)));
+
+    approve_as(&mut sc, &clock, B2, rotate); // B = 1 again (from B2)
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B2)));
+    approve_as(&mut sc, &clock, A1, rotate); // B, A = 2
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B2)));
+    assert!(read!(&mut sc, |c| aa::signer_count(c)) == 2);
+    finish(sc, clock);
+}
+
+#[test]
+/// R2 (rev4): an address removed and re-added under the SAME member brings
+/// its approval back, because it is the same member's vote. Admin threshold 3:
+/// A, B1 (as B, re-added as B) and C = 3 executes.
+fun readded_under_same_member_old_approval_counts_again() {
+    let (mut sc, clock) = three_members();
+    set_admin_threshold(&mut sc, &clock, 3);
+    let p = propose_add(&mut sc, &clock, A1, D1, REF_D); // A
+    approve_as(&mut sc, &clock, B1, p); // A, B = 2 of 3
+
+    let rm = propose_remove(&mut sc, &clock, A1, B1); // B recused: min(3, 2) = 2
+    approve_as(&mut sc, &clock, C1, rm);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    let add = propose_add(&mut sc, &clock, A1, B1, REF_B); // min(3, 2) = 2
+    approve_as(&mut sc, &clock, C1, add);
+    assert!(read!(&mut sc, |c| aa::member_ref_of(c, B1)) == REF_B);
+
+    approve_as(&mut sc, &clock, C1, p); // A, B (old, same member), C = 3
+    assert!(read!(&mut sc, |c| aa::is_signer(c, D1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R2 (rev4): B holds B1 and B2. B1 approves P as B, is removed, and is
+/// re-added as member Z. B still exists (via B2), but B1's old approval no
+/// longer counts for B either: B1's member is now Z, not the B it approved
+/// as. So A + C = 2 of 3 leaves P open, and B2 may still approve for B.
+fun readded_address_old_approval_does_not_count_for_its_old_member() {
+    let (mut sc, clock) = three_members_b_has_two_addresses();
+    set_admin_threshold(&mut sc, &clock, 3);
+    let p = propose_add(&mut sc, &clock, A1, D1, REF_D); // A
+    approve_as(&mut sc, &clock, B1, p); // A, B = 2 of 3
+
+    let rm = propose_remove(&mut sc, &clock, A1, B1); // B recused: min(3, 2) = 2
+    approve_as(&mut sc, &clock, C1, rm);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    let add = propose_add(&mut sc, &clock, A1, B1, b"member-z"); // min(3, 3) = 3
+    approve_as(&mut sc, &clock, C1, add);
+    approve_as(&mut sc, &clock, B2, add);
+    assert!(read!(&mut sc, |c| aa::member_ref_of(c, B1)) == b"member-z");
+
+    approve_as(&mut sc, &clock, C1, p); // A, C = 2: B1's vote as B is void
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, D1)));
+    approve_as(&mut sc, &clock, B2, p); // A, C, B = 3
+    assert!(read!(&mut sc, |c| aa::is_signer(c, D1)));
     finish(sc, clock);
 }

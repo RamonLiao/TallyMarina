@@ -11,7 +11,9 @@
 ///   In a sponsored transaction the sender is still the signer and the gas
 ///   payer is not the sender, so sponsoring a transaction gives a third party
 ///   no authority. Votes are counted per member (`member_ref`), not per
-///   address (R2).
+///   address, and each approval is bound to the member its address had when
+///   it approved (R2). A member whose address another member proposes to
+///   remove is recused from that proposal (R5).
 /// - Every write is a proposal: changing the signer list or thresholds, and
 ///   anchoring a snapshot. A preparer proposes, other members approve, and the
 ///   approval that meets the threshold executes in the same transaction (R4).
@@ -79,7 +81,7 @@ const EProposalLive: vector<u8> = b"proposal is neither expired nor stale; it ca
 #[error]
 const EMemberAlreadyApproved: vector<u8> = b"this member has already approved the proposal";
 #[error]
-const ESubjectCannotApprove: vector<u8> = b"the member losing its last address cannot approve its own removal";
+const ESubjectCannotApprove: vector<u8> = b"a member cannot approve another member's proposal to remove one of its addresses";
 #[error]
 const ELastSigner: vector<u8> = b"cannot remove the last address on the signer list";
 #[error]
@@ -173,16 +175,25 @@ public enum Action has copy, drop, store {
     },
 }
 
+/// One approval: the approving address and its member_ref when it approved
+/// (R2, rev4). Stored inside a `Proposal`.
+public struct Approval has copy, drop, store {
+    addr: address,
+    member_ref: vector<u8>,
+}
+
 /// An open proposal. Stored inside the chain object.
 public struct Proposal has drop, store {
     action: Action,
     proposer: address,
-    /// Member of `proposer` when proposed: R9 (who may withdraw) and the R11
-    /// per-member cap are keyed on it.
+    /// Member of `proposer` when proposed: R9 (who may withdraw), the R11
+    /// per-member cap and R5 (whether a removal is proposed by another
+    /// member) are keyed on it. Kept even if `proposer` later leaves the list.
     proposer_member: vector<u8>,
-    /// Addresses that approved, proposer first. Counted per member, and only
-    /// while the address is still on the list (R2).
-    approvals: vector<address>,
+    /// Approvals, proposer first, each with the approving address's member at
+    /// that moment. Counted per member, and only while the address is still on
+    /// the list under that same member (R2).
+    approvals: vector<Approval>,
     created_at_ms: u64,
     /// R8: `created + TTL`; when a removal delay starts it becomes
     /// `delay start + REMOVAL_DELAY_MS + TTL`.
@@ -198,8 +209,8 @@ public struct Proposal has drop, store {
 /// true order and `supersedes_seq` points at the version this one replaces.
 /// `preparer` is the proposing address as recorded on the proposal.
 /// `approvers` are the addresses whose votes counted at execution (one per
-/// member, still on the list), in approval order; the preparer is first if it
-/// is still on the list.
+/// member, still on the list under the member they approved as, R2), in
+/// approval order; the preparer is first if that holds for it.
 public struct SnapshotAnchored has copy, drop {
     chain_id: ID,
     seq: u64,
@@ -399,12 +410,12 @@ fun anchor_snapshot(
 //   (a) sender is on the list (R1)
 //   (b) proposal exists, has not expired (R8) and, for an anchor, its
 //       base_seq still equals chain.seq (R10)
-//   (c) eligible members = distinct members on the list, minus the member a
-//       removal would strip of its last address (R5)
+//   (c) eligible members = distinct members on the list, minus the member
+//       whose address a removal targets when another member proposed it (R5)
 //   (d) votes needed = min(threshold, eligible count) (R3); a removal that
 //       recused someone and leaves one eligible member is delayed (R6)
 //   (e) votes = distinct eligible members with an approval from an address
-//       still on the list (R2)
+//       still on the list under the member it approved as (R2)
 //   (f) met: a delayed removal starts its delay if not started and stops;
 //       anything else executes now and the proposal is removed (R4)
 
@@ -424,8 +435,10 @@ public fun propose_add_signer(
     open_proposal(chain, member, Action::AddSigner { addr, member_ref }, clock, ctx);
 }
 
-/// Propose removing `addr`. Removing a member's last address recuses that
-/// member (R5); the list never becomes empty (R7, checked on execution).
+/// Propose removing `addr`. If `addr` belongs to another member, that member
+/// is recused, whether or not it is their last address; removing one of your
+/// own addresses follows the general rule (R5). The list never becomes empty
+/// (R7, checked on execution).
 public fun propose_remove_signer(
     chain: &mut EntityAnchorChain,
     addr: address,
@@ -491,11 +504,12 @@ public fun approve(
     let now = clock.timestamp_ms();
     assert_live(chain, proposal_id, now);
     let p = chain.proposals.get(&proposal_id);
-    let (eligible, _) = eligibility(chain, &p.action);
+    let (eligible, _) = eligibility(chain, p);
     assert!(eligible.contains(&member), ESubjectCannotApprove);
     assert!(!has_member_approved(chain, &p.approvals, &member), EMemberAlreadyApproved);
 
-    chain.proposals.get_mut(&proposal_id).approvals.push_back(ctx.sender());
+    let approval = Approval { addr: ctx.sender(), member_ref: member };
+    chain.proposals.get_mut(&proposal_id).approvals.push_back(approval);
     event::emit(ProposalApproved {
         chain_id: object::id(chain),
         proposal_id,
@@ -518,7 +532,7 @@ public fun withdraw(chain: &mut EntityAnchorChain, proposal_id: u64, ctx: &mut T
 public fun veto(chain: &mut EntityAnchorChain, proposal_id: u64, ctx: &mut TxContext) {
     let member = authorize(chain, ctx);
     assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
-    let (eligible, subject) = eligibility(chain, &chain.proposals.get(&proposal_id).action);
+    let (eligible, subject) = eligibility(chain, chain.proposals.get(&proposal_id));
     assert!(subject.is_some() && eligible.length() == 1, ENotVetoable);
     assert!(subject.borrow() == &member, ENotSubject);
     cancel(chain, proposal_id, ctx.sender(), REASON_VETOED);
@@ -593,7 +607,7 @@ fun open_proposal(
         action,
         proposer: ctx.sender(),
         proposer_member: member,
-        approvals: vector[ctx.sender()],
+        approvals: vector[Approval { addr: ctx.sender(), member_ref: member }],
         created_at_ms: now,
         expires_at_ms,
         delay_started_at_ms: option::none(),
@@ -625,7 +639,7 @@ fun settle(
     ctx: &TxContext,
 ) {
     let p = chain.proposals.get(&proposal_id);
-    let (eligible, subject) = eligibility(chain, &p.action);
+    let (eligible, subject) = eligibility(chain, p);
     let needed = threshold_for(chain, &p.action).min(eligible.length());
     let delayed = subject.is_some() && eligible.length() == 1;
     let votes = count_votes(chain, &p.approvals, &eligible);
@@ -696,7 +710,7 @@ fun execute(chain: &mut EntityAnchorChain, proposal_id: u64, ctx: &TxContext) {
             });
         },
         Action::Anchor { manifest_hash, merkle_root, period_id, base_seq, supersedes_seq } => {
-            let (eligible, _) = eligibility(chain, &p.action);
+            let (eligible, _) = eligibility(chain, &p);
             let approvers = counted_approvers(chain, &p.approvals, &eligible);
             anchor_snapshot(
                 chain,
@@ -733,11 +747,10 @@ fun threshold_for(chain: &EntityAnchorChain, action: &Action): u64 {
     }
 }
 
-/// (c) R5: the distinct members entitled to decide `action` now, and the
-/// recused member (a removal's target losing its last address), if any.
-/// Both loops are bounded by MAX_SIGNERS.
-fun eligibility(chain: &EntityAnchorChain, action: &Action): (vector<vector<u8>>, Option<vector<u8>>) {
-    let subject = removal_subject(chain, action);
+/// (c) R5: the distinct members entitled to decide `p` now, and the recused
+/// member, if any. Both loops are bounded by MAX_SIGNERS.
+fun eligibility(chain: &EntityAnchorChain, p: &Proposal): (vector<vector<u8>>, Option<vector<u8>>) {
+    let subject = removal_subject(chain, p);
     let mut eligible = vector[];
     chain.signers.length().do!(|i| {
         let (_, m) = chain.signers.get_entry_by_idx(i);
@@ -746,62 +759,66 @@ fun eligibility(chain: &EntityAnchorChain, action: &Action): (vector<vector<u8>>
     (eligible, subject)
 }
 
-fun removal_subject(chain: &EntityAnchorChain, action: &Action): Option<vector<u8>> {
-    match (action) {
+/// R5 (rev4): a removal proposed by another member recuses the member the
+/// target address belongs to now, whether or not it is their last address.
+/// A member removing one of its own addresses is not recused. "Another
+/// member" is judged by `proposer_member`, recorded when proposed.
+fun removal_subject(chain: &EntityAnchorChain, p: &Proposal): Option<vector<u8>> {
+    match (&p.action) {
         Action::RemoveSigner { addr } => {
             if (!chain.signers.contains(addr)) return option::none();
             let target = chain.signers.get(addr);
-            let mut held = 0u64;
-            chain.signers.length().do!(|i| {
-                let (_, m) = chain.signers.get_entry_by_idx(i);
-                if (m == target) held = held + 1;
-            });
-            if (held == 1) option::some(*target) else option::none()
+            if (target != &p.proposer_member) option::some(*target) else option::none()
         },
         Action::AddSigner { .. } | Action::SetThresholds { .. } | Action::Anchor { .. } =>
             option::none(),
     }
 }
 
-/// (e) R2: distinct eligible members with an approval from an address that
-/// is still on the list.
+/// (e) R2: distinct eligible members with a valid approval.
 fun count_votes(
     chain: &EntityAnchorChain,
-    approvals: &vector<address>,
+    approvals: &vector<Approval>,
     eligible: &vector<vector<u8>>,
 ): u64 {
     counted_approvers(chain, approvals, eligible).length()
 }
 
-/// The approving addresses whose votes count, in approval order: still on the
-/// list, member eligible, first counted address per member only.
+/// The approving addresses whose votes count, in approval order: approval
+/// valid (R2), member eligible, first counted address per member only. The
+/// vote count and `SnapshotAnchored.approvers` both come from here.
 fun counted_approvers(
     chain: &EntityAnchorChain,
-    approvals: &vector<address>,
+    approvals: &vector<Approval>,
     eligible: &vector<vector<u8>>,
 ): vector<address> {
     let mut voted = vector[];
     let mut counted = vector[];
     approvals.do_ref!(|a| {
-        if (chain.signers.contains(a)) {
-            let m = chain.signers.get(a);
-            if (eligible.contains(m) && !voted.contains(m)) {
-                voted.push_back(*m);
-                counted.push_back(*a);
+        if (is_valid_approval(chain, a)) {
+            if (eligible.contains(&a.member_ref) && !voted.contains(&a.member_ref)) {
+                voted.push_back(a.member_ref);
+                counted.push_back(a.addr);
             }
         }
     });
     counted
 }
 
-/// R2: whether `member` already has a counting approval (from an address
-/// still on the list).
+/// R2 (rev4): an approval counts only while its address is on the list under
+/// the member it approved as. An address removed and re-added under another
+/// member brings no old approvals; re-added under the same member, it does.
+fun is_valid_approval(chain: &EntityAnchorChain, a: &Approval): bool {
+    chain.signers.contains(&a.addr) && chain.signers.get(&a.addr) == &a.member_ref
+}
+
+/// R2: whether `member` already has a valid approval.
 fun has_member_approved(
     chain: &EntityAnchorChain,
-    approvals: &vector<address>,
+    approvals: &vector<Approval>,
     member: &vector<u8>,
 ): bool {
-    approvals.any!(|a| chain.signers.contains(a) && chain.signers.get(a) == member)
+    approvals.any!(|a| is_valid_approval(chain, a) && &a.member_ref == member)
 }
 
 fun open_count_of(chain: &EntityAnchorChain, member: &vector<u8>): u64 {
