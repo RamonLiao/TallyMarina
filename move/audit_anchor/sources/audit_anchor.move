@@ -6,14 +6,20 @@
 ///   holds the latest link of the chain, never the history (history lives in
 ///   emitted events), plus a signer list (≤ 32 addresses) and open proposals
 ///   (≤ 3 per member). This bounds on-chain storage regardless of period count.
-/// - Write authority comes from the transaction sender being on the chain's
-///   signer list (1b design §5.1, R1). A sponsor pays gas but is not the
-///   sender, so sponsoring grants no authority. Votes are counted per member
-///   (`member_ref`), not per address (R2), and list changes need another
-///   member's approval.
-/// - Each `anchor_snapshot` folds the previous link into a new sha2-256 link,
-///   making any gap or tampering detectable by an auditor who re-computes the
-///   chain off-chain. Journal-entry detail never touches the chain — only the
+/// - Write authority comes only from the transaction sender being on the
+///   chain's signer list (1b design §5.1, R1). There is no capability object.
+///   In a sponsored transaction the sender is still the signer and the gas
+///   payer is not the sender, so sponsoring a transaction gives a third party
+///   no authority. Votes are counted per member (`member_ref`), not per
+///   address (R2).
+/// - Every write is a proposal: changing the signer list or thresholds, and
+///   anchoring a snapshot. A preparer proposes, other members approve, and the
+///   approval that meets the threshold executes in the same transaction (R4).
+///   The only path that appends to the hash chain is an anchor proposal that
+///   met `anchor_threshold` (`settle` → `execute` → `anchor_snapshot`).
+/// - Each anchor folds the previous link into a new sha2-256 link, making any
+///   gap or tampering detectable by an auditor who re-computes the chain
+///   off-chain. Journal-entry detail never touches the chain — only the
 ///   32-byte `manifest_hash` and `merkle_root` do, preserving privacy while
 ///   still enabling per-JE inclusion proofs against `merkle_root`.
 module audit_anchor::audit_anchor;
@@ -56,6 +62,7 @@ const DEFAULT_ANCHOR_THRESHOLD: u64 = 2;
 const REASON_WITHDRAWN: u8 = 0;
 const REASON_VETOED: u8 = 1;
 const REASON_EXPIRED: u8 = 2;
+const REASON_STALE: u8 = 3;
 
 #[error]
 const EBadHashLen: vector<u8> = b"manifest_hash / merkle_root must be exactly 32 bytes";
@@ -68,7 +75,7 @@ const EProposalNotFound: vector<u8> = b"no open proposal with this id";
 #[error]
 const EProposalExpired: vector<u8> = b"proposal has expired; prune it";
 #[error]
-const EProposalLive: vector<u8> = b"proposal has not expired; only expired proposals can be pruned";
+const EProposalLive: vector<u8> = b"proposal is neither expired nor stale; it cannot be pruned";
 #[error]
 const EMemberAlreadyApproved: vector<u8> = b"this member has already approved the proposal";
 #[error]
@@ -100,7 +107,7 @@ const EVotesNotMet: vector<u8> = b"proposal does not have enough member approval
 #[error]
 const ENotMatured: vector<u8> = b"removal delay has not elapsed";
 #[error]
-const ELinkMismatch: vector<u8> = b"prev_link does not match chain.latest_link (append-only violation)";
+const EStaleAnchor: vector<u8> = b"anchor base_seq does not equal chain.seq (another anchor came first); prune the proposal";
 #[error]
 const EWrongVersion: vector<u8> = b"chain.version does not match this package VERSION; run migrate first";
 #[error]
@@ -124,8 +131,7 @@ public struct EntityAnchorChain has key {
     signers: VecMap<address, vector<u8>>,
     /// Distinct members needed to change the list or thresholds (R12, ≥ 2).
     admin_threshold: u64,
-    /// Distinct members needed to anchor (R12, ≥ 1). Consumed by the anchor
-    /// action (Task 3).
+    /// Distinct members needed to anchor (R12, ≥ 1).
     anchor_threshold: u64,
     /// Open proposals by id. At most MAX_OPEN_PER_MEMBER per proposing member.
     proposals: VecMap<u64, Proposal>,
@@ -135,15 +141,36 @@ public struct EntityAnchorChain has key {
     /// threshold changes). A started removal delay is valid only while this
     /// still equals the value recorded when it started (R16, rev3).
     list_version: u64,
+    /// Last anchor ("最近一次錨定", design §5.1/§5.2), written together with
+    /// `seq` and `latest_link`, so the service can reconcile from the object
+    /// alone. Proposal id of the last executed anchor; 0 = never anchored.
+    last_anchor_proposal_id: u64,
+    /// `manifest_hash` of the last anchor; empty if never anchored.
+    last_anchor_manifest_hash: vector<u8>,
+    /// Digest of the transaction that executed the last anchor; empty if never
+    /// anchored.
+    last_anchor_digest: vector<u8>,
 }
 
 /// What a proposal does once its count is met. A new action is one variant
 /// here plus one arm in each `match (action)` below (the compiler lists them):
-/// `threshold_for`, `removal_subject` (only removals recuse) and `execute`.
+/// `threshold_for`, `removal_subject` (only removals recuse), `is_stale`
+/// (only anchors go stale) and `execute`. New variants go last so the BCS
+/// variant indices of the existing ones stay put.
 public enum Action has copy, drop, store {
     AddSigner { addr: address, member_ref: vector<u8> },
     RemoveSigner { addr: address },
     SetThresholds { admin: u64, anchor: u64 },
+    /// Append a snapshot. `base_seq` is `chain.seq` when proposed; the anchor
+    /// executes only while it still equals `chain.seq` (R10) and then
+    /// becomes seq `base_seq + 1`.
+    Anchor {
+        manifest_hash: vector<u8>,
+        merkle_root: vector<u8>,
+        period_id: vector<u8>,
+        base_seq: u64,
+        supersedes_seq: u64,
+    },
 }
 
 /// An open proposal. Stored inside the chain object.
@@ -169,6 +196,10 @@ public struct Proposal has drop, store {
 /// Emitted on every successful anchor. The auditor/indexer's primary record.
 /// F3: a period may be anchored multiple times (restatement); `seq` is the
 /// true order and `supersedes_seq` points at the version this one replaces.
+/// `preparer` is the proposing address as recorded on the proposal.
+/// `approvers` are the addresses whose votes counted at execution (one per
+/// member, still on the list), in approval order; the preparer is first if it
+/// is still on the list.
 public struct SnapshotAnchored has copy, drop {
     chain_id: ID,
     seq: u64,
@@ -177,6 +208,9 @@ public struct SnapshotAnchored has copy, drop {
     merkle_root: vector<u8>,
     link: vector<u8>,
     supersedes_seq: u64,
+    proposal_id: u64,
+    preparer: address,
+    approvers: vector<address>,
 }
 
 /// Emitted on chain creation so indexers can discover chains and resolve
@@ -206,7 +240,8 @@ public struct ProposalApproved has copy, drop {
     approver: address,
 }
 
-/// `reason`: 0 withdrawn, 1 vetoed, 2 expired and pruned.
+/// `reason`: 0 withdrawn, 1 vetoed, 2 expired and pruned, 3 stale anchor
+/// (base_seq no longer equals chain.seq) and pruned.
 public struct ProposalCancelled has copy, drop {
     chain_id: ID,
     proposal_id: u64,
@@ -278,6 +313,9 @@ public fun create_chain(entity_ref: vector<u8>, member_ref: vector<u8>, ctx: &mu
         proposals: vec_map::empty(),
         next_proposal_id: 1,
         list_version: 0,
+        last_anchor_proposal_id: 0,
+        last_anchor_manifest_hash: vector[],
+        last_anchor_digest: vector[],
     };
     event::emit(ChainCreated {
         chain_id: object::id(&chain),
@@ -288,23 +326,28 @@ public fun create_chain(entity_ref: vector<u8>, member_ref: vector<u8>, ctx: &mu
     transfer::share_object(chain);
 }
 
-/// Append one audit snapshot to the chain.
+/// Append one audit snapshot to the chain. Module-private: its only caller is
+/// `execute` for an anchor proposal that met its count, so no publicly
+/// callable path appends without the signer checks.
 ///
-/// Module-private with no caller outside tests: Task 3 makes it the executor
-/// of an anchor proposal, so no publicly callable anchoring path exists
-/// without signer checks. Remove the `allow` then.
-///
-/// Aborts unless: both hashes are 32 bytes and `period_id` ≤ 64
-/// (`EBadHashLen` / `ERefTooLong`, F2), and `prev_link` matches the current
-/// head (`ELinkMismatch`). `seq` overflow aborts by default (F5).
-#[allow(unused_function)]
+/// Rechecks at execution what `propose_anchor` checked: version gate, both
+/// hashes 32 bytes and `period_id` ≤ 64 (`EBadHashLen` / `ERefTooLong`, F2),
+/// and `base_seq == chain.seq` (`EStaleAnchor`, R10: the append-only guard
+/// for the shared chain; the link folds in the head as it is now). `seq`
+/// overflow aborts by default (F5). Records the last anchor (proposal id,
+/// manifest hash, executing transaction digest) in the same write as
+/// `seq` / `latest_link`.
 fun anchor_snapshot(
     chain: &mut EntityAnchorChain,
     manifest_hash: vector<u8>,
     merkle_root: vector<u8>,
     period_id: vector<u8>,
-    prev_link: vector<u8>,
+    base_seq: u64,
     supersedes_seq: u64,
+    proposal_id: u64,
+    preparer: address,
+    approvers: vector<address>,
+    digest: vector<u8>,
 ) {
     // PAT-VM-1: refuse writes from a package whose VERSION doesn't match the object.
     assert!(chain.version == VERSION, EWrongVersion);
@@ -314,14 +357,14 @@ fun anchor_snapshot(
     assert!(merkle_root.length() == HASH_LEN, EBadHashLen);
     assert!(period_id.length() <= MAX_REF_LEN, ERefTooLong);
 
-    // Append-only / tamper-evident: caller must echo the current head.
-    assert!(prev_link == chain.latest_link, ELinkMismatch);
+    // R10 / append-only: the proposal must still sit on the current head.
+    assert!(base_seq == chain.seq, EStaleAnchor);
 
     // F5: default checked arithmetic — overflow aborts.
     let seq = chain.seq + 1;
 
     // link = sha2_256(prev_link || manifest_hash || merkle_root || period_id || bcs(seq))
-    let mut preimage = prev_link;
+    let mut preimage = chain.latest_link;
     preimage.append(manifest_hash);
     preimage.append(merkle_root);
     preimage.append(period_id);
@@ -331,6 +374,9 @@ fun anchor_snapshot(
     chain.latest_link = link;
     chain.seq = seq;
     chain.last_period = period_id;
+    chain.last_anchor_proposal_id = proposal_id;
+    chain.last_anchor_manifest_hash = manifest_hash;
+    chain.last_anchor_digest = digest;
 
     event::emit(SnapshotAnchored {
         chain_id: object::id(chain),
@@ -340,6 +386,9 @@ fun anchor_snapshot(
         merkle_root,
         link,
         supersedes_seq,
+        proposal_id,
+        preparer,
+        approvers,
     });
 }
 
@@ -348,7 +397,8 @@ fun anchor_snapshot(
 // Every approval and every execution decides in this fixed order, always
 // against the list and thresholds as they are now (R16):
 //   (a) sender is on the list (R1)
-//   (b) proposal exists and has not expired (R8)
+//   (b) proposal exists, has not expired (R8) and, for an anchor, its
+//       base_seq still equals chain.seq (R10)
 //   (c) eligible members = distinct members on the list, minus the member a
 //       removal would strip of its last address (R5)
 //   (d) votes needed = min(threshold, eligible count) (R3); a removal that
@@ -404,6 +454,31 @@ public fun propose_set_thresholds(
     open_proposal(chain, member, Action::SetThresholds { admin, anchor }, clock, ctx);
 }
 
+/// Propose anchoring a snapshot; the sender is its preparer. `base_seq` must
+/// be `chain.seq` now; after execution `seq` is `base_seq + 1`. Needs
+/// min(`anchor_threshold`, distinct members) member votes, recomputed at
+/// every approval (R3, R16); no recusal, no delay, no veto. Inputs are
+/// validated here and again at execution. `supersedes_seq` is informational
+/// (F3) and not checked.
+public fun propose_anchor(
+    chain: &mut EntityAnchorChain,
+    manifest_hash: vector<u8>,
+    merkle_root: vector<u8>,
+    period_id: vector<u8>,
+    base_seq: u64,
+    supersedes_seq: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let member = authorize(chain, ctx);
+    assert!(manifest_hash.length() == HASH_LEN, EBadHashLen);
+    assert!(merkle_root.length() == HASH_LEN, EBadHashLen);
+    assert!(period_id.length() <= MAX_REF_LEN, ERefTooLong);
+    assert!(base_seq == chain.seq, EStaleAnchor);
+    let action = Action::Anchor { manifest_hash, merkle_root, period_id, base_seq, supersedes_seq };
+    open_proposal(chain, member, action, clock, ctx);
+}
+
 /// Approve an open proposal. The approval that meets the count executes the
 /// action in this transaction (R4), unless it is a delayed removal (R6).
 public fun approve(
@@ -426,7 +501,7 @@ public fun approve(
         proposal_id,
         approver: ctx.sender(),
     });
-    settle(chain, proposal_id, now, false);
+    settle(chain, proposal_id, now, false, ctx);
 }
 
 /// The proposing member (from any of its addresses) withdraws its proposal (R9).
@@ -462,18 +537,20 @@ public fun execute_matured(
     let _ = authorize(chain, ctx);
     let now = clock.timestamp_ms();
     assert_live(chain, proposal_id, now);
-    settle(chain, proposal_id, now, true);
+    settle(chain, proposal_id, now, true, ctx);
 }
 
-/// Anyone clears an expired proposal (R8); it only frees space.
+/// Anyone clears an expired proposal (R8) or a stale anchor proposal (R10);
+/// it only frees space. An expired proposal is reported as expired even if it
+/// is also stale.
 public fun prune(chain: &mut EntityAnchorChain, proposal_id: u64, clock: &Clock, ctx: &TxContext) {
     assert!(chain.version == VERSION, EWrongVersion);
     assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
-    assert!(
-        clock.timestamp_ms() >= chain.proposals.get(&proposal_id).expires_at_ms,
-        EProposalLive,
-    );
-    cancel(chain, proposal_id, ctx.sender(), REASON_EXPIRED);
+    let p = chain.proposals.get(&proposal_id);
+    let expired = clock.timestamp_ms() >= p.expires_at_ms;
+    let stale = is_stale(chain, &p.action);
+    assert!(expired || stale, EProposalLive);
+    cancel(chain, proposal_id, ctx.sender(), if (expired) REASON_EXPIRED else REASON_STALE);
 }
 
 /// PAT-VM-1 gate plus R1; returns the sender's member_ref.
@@ -483,9 +560,21 @@ fun authorize(chain: &EntityAnchorChain, ctx: &TxContext): vector<u8> {
     *chain.signers.get(&ctx.sender())
 }
 
+/// (b): exists, not expired (R8), not a stale anchor (R10).
 fun assert_live(chain: &EntityAnchorChain, proposal_id: u64, now: u64) {
     assert!(chain.proposals.contains(&proposal_id), EProposalNotFound);
-    assert!(now < chain.proposals.get(&proposal_id).expires_at_ms, EProposalExpired);
+    let p = chain.proposals.get(&proposal_id);
+    assert!(now < p.expires_at_ms, EProposalExpired);
+    assert!(!is_stale(chain, &p.action), EStaleAnchor);
+}
+
+/// R10: an anchor proposal is void once `chain.seq` moved past its base.
+fun is_stale(chain: &EntityAnchorChain, action: &Action): bool {
+    match (action) {
+        Action::Anchor { base_seq, .. } => *base_seq != chain.seq,
+        Action::AddSigner { .. } | Action::RemoveSigner { .. } | Action::SetThresholds { .. } =>
+            false,
+    }
 }
 
 fun open_proposal(
@@ -517,7 +606,7 @@ fun open_proposal(
         proposer: ctx.sender(),
         expires_at_ms,
     });
-    settle(chain, proposal_id, now, false);
+    settle(chain, proposal_id, now, false, ctx);
 }
 
 /// Steps (c)–(f). `executing` is set by `execute_matured`. There, a count
@@ -526,7 +615,15 @@ fun open_proposal(
 /// started, or whose start is void because the signer list changed since
 /// (R16, rev3), has its delay (re)started from `now` and the call returns
 /// without executing, on every entry point including `execute_matured`.
-fun settle(chain: &mut EntityAnchorChain, proposal_id: u64, now: u64, executing: bool) {
+/// Only removals have a subject, so only removals can be delayed; an anchor
+/// never enters the delay branch.
+fun settle(
+    chain: &mut EntityAnchorChain,
+    proposal_id: u64,
+    now: u64,
+    executing: bool,
+    ctx: &TxContext,
+) {
     let p = chain.proposals.get(&proposal_id);
     let (eligible, subject) = eligibility(chain, &p.action);
     let needed = threshold_for(chain, &p.action).min(eligible.length());
@@ -560,12 +657,13 @@ fun settle(chain: &mut EntityAnchorChain, proposal_id: u64, now: u64, executing:
         if (!executing) return;
         assert!(now >= *p.delay_started_at_ms.borrow() + REMOVAL_DELAY_MS, ENotMatured);
     };
-    execute(chain, proposal_id);
+    execute(chain, proposal_id, ctx);
 }
 
-/// Remove the proposal and apply its action. List invariants are rechecked
-/// here because other proposals may have changed the list since proposing.
-fun execute(chain: &mut EntityAnchorChain, proposal_id: u64) {
+/// Remove the proposal and apply its action. List invariants and anchor
+/// inputs are rechecked here because other proposals may have changed the
+/// chain since proposing.
+fun execute(chain: &mut EntityAnchorChain, proposal_id: u64, ctx: &TxContext) {
     let (_, p) = chain.proposals.remove(&proposal_id);
     let chain_id = object::id(chain);
     match (p.action) {
@@ -597,6 +695,22 @@ fun execute(chain: &mut EntityAnchorChain, proposal_id: u64) {
                 new_anchor: anchor,
             });
         },
+        Action::Anchor { manifest_hash, merkle_root, period_id, base_seq, supersedes_seq } => {
+            let (eligible, _) = eligibility(chain, &p.action);
+            let approvers = counted_approvers(chain, &p.approvals, &eligible);
+            anchor_snapshot(
+                chain,
+                manifest_hash,
+                merkle_root,
+                period_id,
+                base_seq,
+                supersedes_seq,
+                proposal_id,
+                p.proposer,
+                approvers,
+                *ctx.digest(),
+            );
+        },
     }
 }
 
@@ -615,6 +729,7 @@ fun threshold_for(chain: &EntityAnchorChain, action: &Action): u64 {
     match (action) {
         Action::AddSigner { .. } | Action::RemoveSigner { .. } | Action::SetThresholds { .. } =>
             chain.admin_threshold,
+        Action::Anchor { .. } => chain.anchor_threshold,
     }
 }
 
@@ -643,7 +758,8 @@ fun removal_subject(chain: &EntityAnchorChain, action: &Action): Option<vector<u
             });
             if (held == 1) option::some(*target) else option::none()
         },
-        Action::AddSigner { .. } | Action::SetThresholds { .. } => option::none(),
+        Action::AddSigner { .. } | Action::SetThresholds { .. } | Action::Anchor { .. } =>
+            option::none(),
     }
 }
 
@@ -654,14 +770,28 @@ fun count_votes(
     approvals: &vector<address>,
     eligible: &vector<vector<u8>>,
 ): u64 {
+    counted_approvers(chain, approvals, eligible).length()
+}
+
+/// The approving addresses whose votes count, in approval order: still on the
+/// list, member eligible, first counted address per member only.
+fun counted_approvers(
+    chain: &EntityAnchorChain,
+    approvals: &vector<address>,
+    eligible: &vector<vector<u8>>,
+): vector<address> {
     let mut voted = vector[];
+    let mut counted = vector[];
     approvals.do_ref!(|a| {
         if (chain.signers.contains(a)) {
             let m = chain.signers.get(a);
-            if (eligible.contains(m) && !voted.contains(m)) voted.push_back(*m);
+            if (eligible.contains(m) && !voted.contains(m)) {
+                voted.push_back(*m);
+                counted.push_back(*a);
+            }
         }
     });
-    voted.length()
+    counted
 }
 
 /// R2: whether `member` already has a counting approval (from an address
@@ -718,6 +848,14 @@ public fun has_proposal(chain: &EntityAnchorChain, proposal_id: u64): bool {
     chain.proposals.contains(&proposal_id)
 }
 public fun open_proposal_count(chain: &EntityAnchorChain): u64 { chain.proposals.length() }
+/// Proposal id of the last executed anchor; 0 = never anchored.
+public fun last_anchor_proposal_id(chain: &EntityAnchorChain): u64 { chain.last_anchor_proposal_id }
+/// `manifest_hash` of the last anchor; empty if never anchored.
+public fun last_anchor_manifest_hash(chain: &EntityAnchorChain): vector<u8> {
+    chain.last_anchor_manifest_hash
+}
+/// Digest of the transaction that executed the last anchor; empty if never anchored.
+public fun last_anchor_digest(chain: &EntityAnchorChain): vector<u8> { chain.last_anchor_digest }
 
 // === Tests ===
 // Kept in-module so #[expected_failure] can reference private error
@@ -812,6 +950,54 @@ public fun reason_withdrawn_for_test(): u8 { REASON_WITHDRAWN }
 public fun reason_vetoed_for_test(): u8 { REASON_VETOED }
 #[test_only]
 public fun reason_expired_for_test(): u8 { REASON_EXPIRED }
+#[test_only]
+public fun reason_stale_for_test(): u8 { REASON_STALE }
+
+#[test_only]
+public fun snapshot_anchored_for_test(
+    chain_id: ID,
+    seq: u64,
+    period_id: vector<u8>,
+    manifest_hash: vector<u8>,
+    merkle_root: vector<u8>,
+    link: vector<u8>,
+    supersedes_seq: u64,
+    proposal_id: u64,
+    preparer: address,
+    approvers: vector<address>,
+): SnapshotAnchored {
+    SnapshotAnchored {
+        chain_id,
+        seq,
+        period_id,
+        manifest_hash,
+        merkle_root,
+        link,
+        supersedes_seq,
+        proposal_id,
+        preparer,
+        approvers,
+    }
+}
+
+#[test_only]
+/// Calls the private executor directly, as a stand-in proposal #1 by ADMIN,
+/// so the inline tests below exercise the hash chain and the executor's own
+/// rechecks (which no public path can reach, since proposing and approving
+/// check the same inputs first).
+fun append_for_test(
+    chain: &mut EntityAnchorChain,
+    manifest_hash: vector<u8>,
+    merkle_root: vector<u8>,
+    period_id: vector<u8>,
+    base_seq: u64,
+    supersedes_seq: u64,
+) {
+    anchor_snapshot(
+        chain, manifest_hash, merkle_root, period_id, base_seq, supersedes_seq,
+        1, ADMIN, vector[ADMIN], vector[],
+    );
+}
 
 #[test_only]
 /// A valid 32-byte hash with the low byte set to `tag` (so callers can make
@@ -841,13 +1027,13 @@ fun test_happy_path_chains_links() {
     assert!(latest_link(&chain) == genesis_link(), 1);
 
     // First anchor off the genesis link.
-    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    append_for_test(&mut chain, h32(1), h32(2), b"2026-Q1", 0, 0);
     assert!(seq(&chain) == 1, 2);
     let link1 = latest_link(&chain);
     assert!(link1 != genesis_link(), 3);
 
     // Second anchor must echo the *new* head; links must differ.
-    anchor_snapshot(&mut chain, h32(3), h32(4), b"2026-Q2", link1, 1);
+    append_for_test(&mut chain, h32(3), h32(4), b"2026-Q2", 1, 1);
     assert!(seq(&chain) == 2, 4);
     assert!(latest_link(&chain) != link1, 5);
 
@@ -855,15 +1041,17 @@ fun test_happy_path_chains_links() {
     sc.end();
 }
 
-#[test, expected_failure(abort_code = ELinkMismatch)]
-fun test_append_only_rejects_wrong_prev_link() {
+#[test, expected_failure(abort_code = EStaleAnchor)]
+/// The executor's own R10 recheck: an anchor whose base_seq is not the current
+/// seq never appends (gap / tamper attempt).
+fun test_append_only_rejects_stale_base_seq() {
     let mut sc = ts::begin(ADMIN);
     create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
 
-    // prev_link != genesis → abort (gap / tamper attempt).
-    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", h32(9), 0);
+    // base_seq 1 while seq is 0 → abort.
+    append_for_test(&mut chain, h32(1), h32(2), b"2026-Q1", 1, 0);
 
     ts::return_shared(chain);
     sc.end();
@@ -877,7 +1065,21 @@ fun test_f2_rejects_short_manifest_hash() {
     let mut chain = sc.take_shared<EntityAnchorChain>();
 
     // 4-byte manifest_hash → F2 abort.
-    anchor_snapshot(&mut chain, x"deadbeef", h32(2), b"2026-Q1", genesis_link(), 0);
+    append_for_test(&mut chain, x"deadbeef", h32(2), b"2026-Q1", 0, 0);
+
+    ts::return_shared(chain);
+    sc.end();
+}
+
+#[test, expected_failure(abort_code = EBadHashLen)]
+fun test_f2_rejects_short_merkle_root() {
+    let mut sc = ts::begin(ADMIN);
+    create_chain(b"entity-1", ADMIN_REF, sc.ctx());
+    sc.next_tx(ADMIN);
+    let mut chain = sc.take_shared<EntityAnchorChain>();
+
+    // 4-byte merkle_root → F2 abort.
+    append_for_test(&mut chain, h32(1), x"deadbeef", b"2026-Q1", 0, 0);
 
     ts::return_shared(chain);
     sc.end();
@@ -893,7 +1095,7 @@ fun test_f2_rejects_overlong_period_id() {
     // 65-byte period_id (> MAX_REF_LEN) → abort.
     let mut period = vector[];
     65u64.do!(|_| period.push_back(7u8));
-    anchor_snapshot(&mut chain, h32(1), h32(2), period, genesis_link(), 0);
+    append_for_test(&mut chain, h32(1), h32(2), period, 0, 0);
 
     ts::return_shared(chain);
     sc.end();
@@ -912,7 +1114,7 @@ fun test_known_answer_link_derivation() {
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
 
-    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    append_for_test(&mut chain, h32(1), h32(2), b"2026-Q1", 0, 0);
     let expected = x"613b233b56499430f4871741504ec4a8a7b2a378609f1481041ff62d02451725";
     assert!(latest_link(&chain) == expected, 0);
 
@@ -929,30 +1131,33 @@ fun test_version_gate_rejects_old_object() {
     let mut chain = sc.take_shared<EntityAnchorChain>();
 
     set_version_for_test(&mut chain, 0);
-    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    append_for_test(&mut chain, h32(1), h32(2), b"2026-Q1", 0, 0);
 
     ts::return_shared(chain);
     sc.end();
 }
 
 #[test]
-/// PAT-VM-1: migrate lifts an old object to VERSION, after which writes succeed.
+/// PAT-VM-1: migrate lifts an old object to VERSION, after which writes
+/// succeed: a sole signer's anchor proposal executes in the same transaction.
 fun test_migrate_then_anchor_succeeds() {
     let mut sc = ts::begin(ADMIN);
     create_chain(b"entity-1", ADMIN_REF, sc.ctx());
+    let clock = sui::clock::create_for_testing(sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
 
     set_version_for_test(&mut chain, 0);
     migrate(&mut chain, sc.ctx());
     assert!(version(&chain) == 1, 0);
-    anchor_snapshot(&mut chain, h32(1), h32(2), b"2026-Q1", genesis_link(), 0);
+    propose_anchor(&mut chain, h32(1), h32(2), b"2026-Q1", 0, 0, &clock, sc.ctx());
     assert!(seq(&chain) == 1, 1);
 
     ts::return_shared(chain);
-    // ChainMigrated + SnapshotAnchored must both have been emitted in this tx.
+    // ChainMigrated + ProposalCreated + SnapshotAnchored in this tx.
     let effects = sc.next_tx(ADMIN);
-    assert!(ts::num_user_events(&effects) == 2, 2);
+    assert!(ts::num_user_events(&effects) == 3, 2);
+    clock.destroy_for_testing();
     sc.end();
 }
 
@@ -994,8 +1199,8 @@ fun test_monkey_100_anchors_chain() {
     let mut prev = genesis_link();
     let mut i = 0u8;
     100u64.do!(|_| {
-        let prev_link = latest_link(&chain);
-        anchor_snapshot(&mut chain, h32(i), h32(i), b"P", prev_link, 0);
+        let base_seq = seq(&chain);
+        append_for_test(&mut chain, h32(i), h32(i), b"P", base_seq, 0);
         let now = latest_link(&chain);
         assert!(now != prev, 100); // collision/no-op would be a tamper hole
         prev = now;
@@ -1018,12 +1223,11 @@ fun test_boundary_max_period_and_restatement() {
 
     let mut period = vector[];
     64u64.do!(|_| period.push_back(7u8)); // exactly at the limit → ok
-    anchor_snapshot(&mut chain, h32(1), h32(2), period, genesis_link(), 0);
+    append_for_test(&mut chain, h32(1), h32(2), period, 0, 0);
     assert!(seq(&chain) == 1, 0);
 
     // Restate the same period (F3): seq advances to 2, supersedes_seq = 1.
-    let link1 = latest_link(&chain);
-    anchor_snapshot(&mut chain, h32(3), h32(4), period, link1, 1);
+    append_for_test(&mut chain, h32(3), h32(4), period, 1, 1);
     assert!(seq(&chain) == 2, 1);
 
     ts::return_shared(chain);
@@ -1034,26 +1238,27 @@ fun test_boundary_max_period_and_restatement() {
 // Supplement the F1–F5 design tests above with attack vectors that were not
 // previously exercised. See move-notes.md red-team section for the threat model.
 
-#[test, expected_failure(abort_code = ELinkMismatch)]
-/// Ordering/race: two writers each read the same head L0, then writer-A commits
-/// first (head → L1). Writer-B, still holding the now-stale prev_link L0, must
-/// abort. This proves the append-only `prev_link == latest_link` check is the
+#[test, expected_failure(abort_code = EStaleAnchor)]
+/// Ordering/race: two writers each read the same seq 0, then writer-A commits
+/// first (seq → 1). Writer-B, still holding the now-stale base_seq 0, must
+/// abort. This proves the append-only `base_seq == seq` check is the
 /// concurrency guard for the shared chain — Sui consensus serializes the two
 /// shared-object writes, and the second one can no longer match the head.
-fun test_red_concurrent_writer_loses_on_stale_prev_link() {
+/// (The public path is `anchor_proposal_tests::competing_anchor_proposals_first_wins`.)
+fun test_red_concurrent_writer_loses_on_stale_base_seq() {
     let mut sc = ts::begin(ADMIN);
     create_chain(b"entity-1", ADMIN_REF, sc.ctx());
     sc.next_tx(ADMIN);
     let mut chain = sc.take_shared<EntityAnchorChain>();
 
     // Both writers observed the genesis head.
-    let head_seen_by_both = latest_link(&chain);
+    let seq_seen_by_both = seq(&chain);
 
     // Writer-A commits first; head advances.
-    anchor_snapshot(&mut chain, h32(1), h32(2), b"P", head_seen_by_both, 0);
+    append_for_test(&mut chain, h32(1), h32(2), b"P", seq_seen_by_both, 0);
 
-    // Writer-B replays its stale view of the head → ELinkMismatch.
-    anchor_snapshot(&mut chain, h32(3), h32(4), b"P", head_seen_by_both, 0);
+    // Writer-B replays its stale view of the head → EStaleAnchor.
+    append_for_test(&mut chain, h32(3), h32(4), b"P", seq_seen_by_both, 0);
 
     ts::return_shared(chain);
     sc.end();
@@ -1073,12 +1278,12 @@ fun test_red_supersedes_seq_is_inert_metadata() {
 
     // Garbage supersedes_seq pointing past any real seq; identical hashes.
     let max_u64 = 18446744073709551615u64;
-    anchor_snapshot(&mut chain, h32(5), h32(5), b"P", genesis_link(), max_u64);
+    append_for_test(&mut chain, h32(5), h32(5), b"P", 0, max_u64);
     assert!(seq(&chain) == 1, 0); // seq driven by chain state, not by the arg
 
     // All-zero hashes (= genesis_link bytes) are valid input; only length matters.
     let link1 = latest_link(&chain);
-    anchor_snapshot(&mut chain, genesis_link(), genesis_link(), b"P", link1, 0);
+    append_for_test(&mut chain, genesis_link(), genesis_link(), b"P", 1, 0);
     assert!(seq(&chain) == 2, 1);
     assert!(latest_link(&chain) != link1, 2);
 
