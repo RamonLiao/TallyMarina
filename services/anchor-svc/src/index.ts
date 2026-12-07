@@ -1,10 +1,9 @@
 export * from './domain/types.js';
+export { normalizeAddress } from './core/address.js';
 export { deriveEntityRef } from './core/entityRef.js';
-export { lookupEntity } from './core/registry.js';
-export { resolveChain, type ResolvedChain } from './core/resolveChain.js';
 export { buildAnchorArgs, type AnchorPayloadInput } from './core/buildAnchorArgs.js';
-export { anchorSnapshot, type AnchorDeps } from './anchorSnapshot.js';
-export { buildRegistry } from './core/buildRegistry.js';
+export { buildChainTx, allChainMoveCallTargets, type BuildChainTxOptions } from './core/buildChainTx.js';
+// Kept until the API stops using it (Task 7).
 export { buildAnchorPtb, type BuildAnchorPtbInput, type AnchorPtb } from './core/buildAnchorPtb.js';
-export { SuiGrpcChainAdapter } from './adapter/grpcChainAdapter.js';
+export { SuiGrpcChainAdapter, type GrpcAdapterDeps } from './adapter/grpcChainAdapter.js';
 export { makeEntityMutex } from './core/entityMutex.js';
