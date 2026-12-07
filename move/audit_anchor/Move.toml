@@ -2,8 +2,16 @@
 name = "audit_anchor"
 edition = "2024.beta"
 license = "Apache-2.0"
-# Fresh publish to Sui testnet 2026-07-03 (v1 chain orphaned: version field = struct layout change).
-published-at = "0x6aa2a0404013d3ea7840ab510420b9a1cde98cd20ad8fb54e32b0bbc9e8eb12f"
+# Fresh publish to Sui testnet 2026-12-07: signer list, proposals and member-counted approvals
+# replace AnchorCap (struct layout change, so a new package rather than an upgrade).
+#   package     0x853e1ae82ed2efc7f43a08c12a9238c440dafc9ff8a6f38458553938cb53c4ac
+#   UpgradeCap  0x630cd9c5becdf03271d0f15fddcaa6fb4781dcce26fcd687e8dcd1a30b6dd39e
+#               held by the deployer 0x1509b5fdf09296b2cf749a710e36da06f5693ccd5b2144ad643b3a895abcbc4c
+#   publish tx  5WEjnp7feDFT8HE1Wvhdop1S2oQrhWvEYuZJQUXLYdGd
+# Previous package (2026-07-03, orphaned; chains on it are not migrated):
+#   0x6aa2a0404013d3ea7840ab510420b9a1cde98cd20ad8fb54e32b0bbc9e8eb12f
+#   UpgradeCap 0xd817bc7376fc651ea53ce075ed9174e4e7758c26e97954e6c8ba6cf2b5e3591b
+published-at = "0x853e1ae82ed2efc7f43a08c12a9238c440dafc9ff8a6f38458553938cb53c4ac"
 
 [dependencies]
 # Sui framework is bundled with the CLI (system dependency); no explicit git dep needed.
