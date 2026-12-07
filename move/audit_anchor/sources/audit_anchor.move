@@ -131,6 +131,10 @@ public struct EntityAnchorChain has key {
     proposals: VecMap<u64, Proposal>,
     /// Next proposal id; starts at 1, monotonic, never reused.
     next_proposal_id: u64,
+    /// Bumped on every signer-list change (each add, each remove; not on
+    /// threshold changes). A started removal delay is valid only while this
+    /// still equals the value recorded when it started (R16, rev3).
+    list_version: u64,
 }
 
 /// What a proposal does once its count is met. A new action is one variant
@@ -158,6 +162,8 @@ public struct Proposal has drop, store {
     expires_at_ms: u64,
     /// R6: when the one-person removal reached its count.
     delay_started_at_ms: Option<u64>,
+    /// `chain.list_version` when the delay started; a mismatch restarts it.
+    delay_list_version: u64,
 }
 
 /// Emitted on every successful anchor. The auditor/indexer's primary record.
@@ -183,6 +189,9 @@ public struct ChainCreated has copy, drop {
     creator_member_ref: vector<u8>,
 }
 
+/// `expires_at_ms` is the undelayed expiry (created + 7 days). If the proposal
+/// is a removal whose delay starts in this same transaction, the
+/// `RemovalDelayStarted` emitted after it carries the expiry that applies.
 public struct ProposalCreated has copy, drop {
     chain_id: ID,
     proposal_id: u64,
@@ -203,6 +212,17 @@ public struct ProposalCancelled has copy, drop {
     proposal_id: u64,
     actor: address,
     reason: u8,
+}
+
+/// A one-person removal's 72-hour delay started, or restarted because the
+/// signer list changed since it last started (R6, R16). Supersedes any earlier
+/// expiry for this proposal, including `ProposalCreated.expires_at_ms`.
+public struct RemovalDelayStarted has copy, drop {
+    chain_id: ID,
+    proposal_id: u64,
+    started_at_ms: u64,
+    executable_at_ms: u64,
+    expires_at_ms: u64,
 }
 
 public struct SignerAdded has copy, drop {
@@ -257,6 +277,7 @@ public fun create_chain(entity_ref: vector<u8>, member_ref: vector<u8>, ctx: &mu
         anchor_threshold: DEFAULT_ANCHOR_THRESHOLD,
         proposals: vec_map::empty(),
         next_proposal_id: 1,
+        list_version: 0,
     };
     event::emit(ChainCreated {
         chain_id: object::id(&chain),
@@ -487,6 +508,7 @@ fun open_proposal(
         created_at_ms: now,
         expires_at_ms,
         delay_started_at_ms: option::none(),
+        delay_list_version: 0,
     });
     event::emit(ProposalCreated {
         chain_id: object::id(chain),
@@ -498,8 +520,12 @@ fun open_proposal(
     settle(chain, proposal_id, now, false);
 }
 
-/// Steps (c)–(f). `executing` is set by `execute_matured`, which must abort
-/// rather than return quietly when the count or the delay is not met.
+/// Steps (c)–(f). `executing` is set by `execute_matured`. There, a count
+/// that is not met aborts (`EVotesNotMet`), and a started delay that has not
+/// elapsed aborts (`ENotMatured`). A delayed removal whose delay has not
+/// started, or whose start is void because the signer list changed since
+/// (R16, rev3), has its delay (re)started from `now` and the call returns
+/// without executing, on every entry point including `execute_matured`.
 fun settle(chain: &mut EntityAnchorChain, proposal_id: u64, now: u64, executing: bool) {
     let p = chain.proposals.get(&proposal_id);
     let (eligible, subject) = eligibility(chain, &p.action);
@@ -511,10 +537,24 @@ fun settle(chain: &mut EntityAnchorChain, proposal_id: u64, now: u64, executing:
         return
     };
     if (delayed) {
+        let list_version = chain.list_version;
+        let chain_id = object::id(chain);
         let p = chain.proposals.get_mut(&proposal_id);
-        if (p.delay_started_at_ms.is_none()) {
+        let start_valid =
+            p.delay_started_at_ms.is_some() && p.delay_list_version == list_version;
+        if (!start_valid) {
+            let executable_at_ms = now + REMOVAL_DELAY_MS;
+            let expires_at_ms = executable_at_ms + PROPOSAL_TTL_MS;
             p.delay_started_at_ms = option::some(now);
-            p.expires_at_ms = now + REMOVAL_DELAY_MS + PROPOSAL_TTL_MS;
+            p.delay_list_version = list_version;
+            p.expires_at_ms = expires_at_ms;
+            event::emit(RemovalDelayStarted {
+                chain_id,
+                proposal_id,
+                started_at_ms: now,
+                executable_at_ms,
+                expires_at_ms,
+            });
             return
         };
         if (!executing) return;
@@ -533,12 +573,14 @@ fun execute(chain: &mut EntityAnchorChain, proposal_id: u64) {
             assert!(!chain.signers.contains(&addr), ESignerExists);
             assert!(chain.signers.length() < MAX_SIGNERS, ETooManySigners);
             chain.signers.insert(addr, member_ref);
+            chain.list_version = chain.list_version + 1;
             event::emit(SignerAdded { chain_id, proposal_id, addr, member_ref });
         },
         Action::RemoveSigner { addr } => {
             assert!(chain.signers.contains(&addr), ESignerNotFound);
             assert!(chain.signers.length() > 1, ELastSigner);
             let (_, member_ref) = chain.signers.remove(&addr);
+            chain.list_version = chain.list_version + 1;
             event::emit(SignerRemoved { chain_id, proposal_id, addr, member_ref });
         },
         Action::SetThresholds { admin, anchor } => {
@@ -719,6 +761,17 @@ public fun proposal_created_add_for_test(
         proposer,
         expires_at_ms,
     }
+}
+
+#[test_only]
+public fun removal_delay_started_for_test(
+    chain_id: ID,
+    proposal_id: u64,
+    started_at_ms: u64,
+    executable_at_ms: u64,
+    expires_at_ms: u64,
+): RemovalDelayStarted {
+    RemovalDelayStarted { chain_id, proposal_id, started_at_ms, executable_at_ms, expires_at_ms }
 }
 
 #[test_only]

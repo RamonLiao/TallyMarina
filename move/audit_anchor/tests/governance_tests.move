@@ -887,3 +887,183 @@ fun prune_on_old_version_aborts() {
     ts::return_shared(chain);
     finish(sc, clock);
 }
+
+// === Fix round 1: delay restarts after a list change; delay start is an event ===
+
+const HOUR_MS: u64 = 3_600_000;
+
+/// Reviewer's scenario up to the moment before A executes #1, at t = 80h.
+/// t=0: A proposes removing B1 (#1); a one-person decision, delay starts at 0.
+/// t=1h: B adds B2 (A approves); #1 becomes a key rotation.
+/// t=80h: B proposes removing B2 and A approves; B2 is gone, so #1 is a
+/// one-person removal again, but the list changed since its delay started.
+fun restart_setup(): (Scenario, Clock, u64) {
+    let (mut sc, mut clock) = two_members();
+    let remove_b1 = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(HOUR_MS);
+    let add_b2 = propose_add(&mut sc, &clock, B1, B2, REF_B);
+    approve_as(&mut sc, &clock, A1, add_b2);
+    clock.increment_for_testing(79 * HOUR_MS);
+    let remove_b2 = propose_remove(&mut sc, &clock, B1, B2);
+    approve_as(&mut sc, &clock, A1, remove_b2);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B2)));
+    (sc, clock, remove_b1)
+}
+
+#[test]
+/// R16 rev3 (a): the old start (t=0, already 80h > 72h ago) does not count
+/// after the list changed. execute_matured restarts the delay from t=80h
+/// instead of removing B1, emits the restart, and B can still veto.
+fun delay_restarts_after_list_change_and_subject_can_veto() {
+    let (mut sc, clock, remove_b1) = restart_setup();
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    let started = event::events_by_type<aa::RemovalDelayStarted>();
+    let cid = chain_id(&mut sc);
+    let t = 80 * HOUR_MS;
+    assert!(
+        started == vector[
+            aa::removal_delay_started_for_test(
+                cid, remove_b1, t, t + REMOVAL_DELAY_MS, t + REMOVAL_DELAY_MS + PROPOSAL_TTL_MS,
+            ),
+        ],
+    );
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, remove_b1)));
+    veto_as(&mut sc, B1, remove_b1);
+    assert!(!read!(&mut sc, |c| aa::has_proposal(c, remove_b1)));
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::ENotMatured)]
+/// R16 rev3 (b): after the restart, the full 72h must pass again.
+fun restarted_delay_execute_before_new_maturity_aborts() {
+    let (mut sc, mut clock, remove_b1) = restart_setup();
+    execute_as(&mut sc, &clock, A1, remove_b1); // restarts at 80h
+    clock.increment_for_testing(REMOVAL_DELAY_MS - 1);
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    finish(sc, clock);
+}
+
+#[test]
+/// R16 rev3 (b): exactly 72h after the restart, execution succeeds.
+fun restarted_delay_executes_after_new_maturity() {
+    let (mut sc, mut clock, remove_b1) = restart_setup();
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// R16 rev3 (c) + R8: expiry after a restart is restart + 72h + 7d. One
+/// millisecond before it, execution still works (the expiry recorded at t=0
+/// was 72h + 7d, long gone by then).
+fun restarted_delay_live_until_new_expiry() {
+    let (mut sc, mut clock, remove_b1) = restart_setup();
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS + PROPOSAL_TTL_MS - 1);
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test, expected_failure(abort_code = aa::EProposalExpired)]
+/// R16 rev3 (c) + R8: at restart + 72h + 7d the proposal is dead.
+fun restarted_delay_expires_at_new_expiry() {
+    let (mut sc, mut clock, remove_b1) = restart_setup();
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    clock.increment_for_testing(REMOVAL_DELAY_MS + PROPOSAL_TTL_MS);
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    finish(sc, clock);
+}
+
+#[test]
+/// Finding 2: a delay that starts at creation is recorded with its three
+/// times; ProposalCreated keeps the undelayed expiry, superseded by it.
+fun delay_started_event_at_proposal_creation() {
+    let (mut sc, mut clock) = two_members();
+    clock.increment_for_testing(1000);
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    let created = event::events_by_type<aa::ProposalCreated>();
+    let started = event::events_by_type<aa::RemovalDelayStarted>();
+    let cid = chain_id(&mut sc);
+    assert!(created.length() == 1);
+    assert!(
+        started == vector[
+            aa::removal_delay_started_for_test(
+                cid, id, 1000, 1000 + REMOVAL_DELAY_MS, 1000 + REMOVAL_DELAY_MS + PROPOSAL_TTL_MS,
+            ),
+        ],
+    );
+    finish(sc, clock);
+}
+
+#[test]
+/// Finding 2: a delay started by execute_matured (list shrank) is recorded.
+fun delay_started_event_on_execute_matured() {
+    let (mut sc, mut clock) = three_members();
+    let remove_c = propose_remove(&mut sc, &clock, A1, C1);
+    let remove_b = propose_remove(&mut sc, &clock, A1, B1);
+    approve_as(&mut sc, &clock, C1, remove_b);
+    clock.increment_for_testing(5000);
+    execute_as(&mut sc, &clock, A1, remove_c);
+    let started = event::events_by_type<aa::RemovalDelayStarted>();
+    let cid = chain_id(&mut sc);
+    assert!(
+        started == vector[
+            aa::removal_delay_started_for_test(
+                cid, remove_c, 5000, 5000 + REMOVAL_DELAY_MS, 5000 + REMOVAL_DELAY_MS + PROPOSAL_TTL_MS,
+            ),
+        ],
+    );
+    finish(sc, clock);
+}
+
+#[test]
+/// Threshold changes are not list changes: a started delay survives them.
+fun threshold_change_does_not_restart_delay() {
+    let (mut sc, mut clock) = two_members();
+    let id = propose_remove(&mut sc, &clock, A1, B1);
+    let t = propose_thresholds(&mut sc, &clock, A1, 3, 2);
+    approve_as(&mut sc, &clock, B1, t);
+    assert!(read!(&mut sc, |c| aa::admin_threshold(c)) == 3);
+    clock.increment_for_testing(REMOVAL_DELAY_MS);
+    execute_as(&mut sc, &clock, A1, id);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, B1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// Any add is a list change: A adds a second address while B's removal is in
+/// its delay; at 73h the old start no longer counts and the delay restarts.
+fun delay_restarts_after_an_add_only() {
+    let (mut sc, mut clock) = two_members();
+    let remove_b1 = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(HOUR_MS);
+    let add_a2 = propose_add(&mut sc, &clock, A1, A2, REF_A);
+    approve_as(&mut sc, &clock, B1, add_a2);
+    clock.increment_for_testing(72 * HOUR_MS);
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, remove_b1)));
+    finish(sc, clock);
+}
+
+#[test]
+/// Any remove is a list change: A drops its second address while B's removal
+/// is in its delay; at 73h the delay restarts instead of executing.
+fun delay_restarts_after_a_remove_only() {
+    let (mut sc, mut clock) = two_members_a_has_two_addresses();
+    let remove_b1 = propose_remove(&mut sc, &clock, A1, B1);
+    clock.increment_for_testing(HOUR_MS);
+    let remove_a2 = propose_remove(&mut sc, &clock, A1, A2);
+    approve_as(&mut sc, &clock, B1, remove_a2);
+    assert!(!read!(&mut sc, |c| aa::is_signer(c, A2)));
+    clock.increment_for_testing(72 * HOUR_MS);
+    execute_as(&mut sc, &clock, A1, remove_b1);
+    assert!(read!(&mut sc, |c| aa::is_signer(c, B1)));
+    assert!(read!(&mut sc, |c| aa::has_proposal(c, remove_b1)));
+    finish(sc, clock);
+}
