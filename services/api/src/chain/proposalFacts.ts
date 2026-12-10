@@ -90,7 +90,9 @@ export function powers(state: ChainState, p: OpenProposal, f: ProposalFacts, myA
   const mine = [...new Set(myAddresses.map((a) => memberOfAddress(state, a)).filter((m): m is string => m !== null))];
   const live = f.staleReason === null;
   const proposerMember = hex(p.proposerMemberRef);
-  const matured = !f.delayed || (f.delayEndsAtMs !== null && nowMs >= f.delayEndsAtMs);
+  // R16: a delayed removal whose delay is not started or was voided by a list change is accepted by execute_matured: it
+  // (re)starts the 72 h clock and returns without aborting. Only a valid, not yet elapsed delay makes it abort (ENotMatured).
+  const matured = !f.delayed || f.delayEndsAtMs === null || nowMs >= f.delayEndsAtMs;
   return {
     canApprove: live && mine.some((m) => f.eligible.has(m) && !f.approvedMembers.has(m)),
     canWithdraw: mine.includes(proposerMember),

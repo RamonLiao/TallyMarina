@@ -132,6 +132,41 @@ describe('enabling the company chain', () => {
     expect(getEntity(h.db, E)!.chainObjectId).toBeNull();
   });
 
+  it('a chain whose creator left the company before it landed is not adopted (reconcile path), and a remaining member can still enable one', async () => {
+    const h = makeHarness(); h.company(E);
+    const alice = h.person('alice'); h.join(E, alice);
+    const bob = h.person('bob'); h.join(E, bob);
+    const { digest } = await prep(h, alice, { kind: 'createChain' });
+    h.fake.nextExecute('neverLands');
+    expect(await exec(h, alice, digest)).toEqual({ status: 'SUBMITTED' });
+    h.db.prepare('DELETE FROM membership WHERE entity_id = ? AND account_id = ?').run(E, 'alice');   // bob removes alice
+    h.fake.landNow(digest);
+    expect((await view(h, bob)).enabled).toBe(false);
+    expect(getEntity(h.db, E)!.chainObjectId).toBeNull();
+    // the same through the late-adoption lookup of a written-off record
+    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + 1;
+    expect((await view(h, bob)).enabled).toBe(false);
+    expect(getEntity(h.db, E)!.chainObjectId).toBeNull();
+    expect((await run(h, bob, { kind: 'createChain' })).status).toBe('SUCCEEDED');
+    expect(getEntity(h.db, E)!.chainObjectId).not.toBeNull();
+    expect(h.db.prepare('SELECT chain_enabled_by AS by FROM entities WHERE id = ?').get(E)).toEqual({ by: 'bob' });
+  });
+
+  it('a chain whose creator left the company while the execute call was waiting is not adopted (execute path)', async () => {
+    const h = makeHarness(); h.company(E);
+    const alice = h.person('alice'); h.join(E, alice);
+    const bob = h.person('bob'); h.join(E, bob);
+    const { digest } = await prep(h, alice, { kind: 'createChain' });
+    const inner = h.deps.chain;
+    const deps = { ...h.deps, chain: { ...inner, getTxOutcome: async (d: string, pkg: string, o?: { timeoutMs?: number }) => {
+      h.db.prepare('DELETE FROM membership WHERE entity_id = ? AND account_id = ?').run(E, 'alice');   // removed while we wait
+      return inner.getTxOutcome(d, pkg, o);
+    } } };
+    expect(await fails(executeChainTx(deps, { entityId: E, accountId: 'alice', digest, signature: 'sig' }))).toEqual({ status: 409, code: 'INTENT_STATE_MISMATCH' });
+    expect(getEntity(h.db, E)!.chainObjectId).toBeNull();
+    expect((await run(h, bob, { kind: 'createChain' })).status).toBe('SUCCEEDED');
+  });
+
   it('createChain on a company that already has its chain is CHAIN_ALREADY_PROVISIONED and nothing is sponsored', async () => {
     const { h, alice } = await enabled();
     const before = h.fake.sponsorCalls;
@@ -605,6 +640,47 @@ describe('the chain view', () => {
     expect(h.fake.sponsorCalls).toBe(before);
     const done = await run(h, carol, { kind: 'approve', proposalId: vc.proposals[0]!.id });
     expect(done.status === 'SUCCEEDED' && done.chain.signers.map((x) => x.memberAccountId)).toEqual(['alice', 'carol']);
+  });
+
+  it('a delayed removal whose delay was voided by a list change can be re-evaluated: execute_matured restarts the 72 h clock (R16)', async () => {
+    const { h, alice, bob } = await twoPeople();
+    await run(h, alice, { kind: 'proposeRemoveSigner', address: bob.signers[0]!.address });
+    const id = (await view(h, alice)).proposals[0]!.id;
+    const started = (await view(h, alice)).proposals[0]!.delayEndsAt;
+    expect(started).toBe(new Date(h.clock.ms + 72 * HOUR).toISOString());
+    // both agree another list change: alice gets a second address -> the started delay is void
+    h.clock.ms += HOUR;
+    const second = h.credential(alice);
+    await run(h, alice, { kind: 'proposeAddSigner', credentialAddress: second });
+    await run(h, bob, { kind: 'approve', proposalId: (await view(h, bob)).proposals.find((p) => p.action.kind === 'addSigner')!.id });
+    const va = (await view(h, alice)).proposals.find((p) => p.id === id)!;
+    expect([va.delayEndsAt, va.votesHave, va.votesNeeded, va.iCanExecute]).toEqual([null, 1, 1, true]);
+    const prepared = await prep(h, alice, { kind: 'executeMatured', proposalId: id });
+    h.fake.lagReads(1);                       // the first read after the transaction still shows the voided delay
+    const res = await exec(h, alice, prepared.digest);
+    const after = res.status === 'SUCCEEDED' ? res.chain.proposals.find((p) => p.id === id)! : null;
+    expect(after!.delayEndsAt).toBe(new Date(h.clock.ms + 72 * HOUR).toISOString());
+    // now the delay is valid and has not elapsed: the contract would abort (ENotMatured), so nothing is sponsored
+    const before = h.fake.sponsorCalls;
+    expect(after!.iCanExecute).toBe(false);
+    expect(await fails(prep(h, alice, { kind: 'executeMatured', proposalId: id }))).toEqual({ status: 409, code: 'INTENT_STATE_MISMATCH' });
+    expect(h.fake.sponsorCalls).toBe(before);
+  });
+
+  it('executeMatured re-evaluation also applies when the delay never started (the other member\'s approvers left)', async () => {
+    const { h, alice, bob } = await twoPeople();
+    const carol = h.person('carol'); h.join(E, carol);
+    await run(h, alice, { kind: 'proposeAddSigner', credentialAddress: carol.signers[0]!.address });
+    await run(h, bob, { kind: 'approve', proposalId: (await view(h, alice)).proposals[0]!.id });
+    await run(h, alice, { kind: 'proposeRemoveSigner', address: carol.signers[0]!.address });   // eligible {alice,bob}, needs both: not delayed
+    const id = (await view(h, alice)).proposals.find((p) => p.action.kind === 'removeSigner')!.id;
+    // bob's address is removed by alice + carol (carol is not the subject of that proposal)
+    await run(h, alice, { kind: 'proposeRemoveSigner', address: bob.signers[0]!.address });
+    await run(h, carol, { kind: 'approve', proposalId: (await view(h, alice)).proposals.find((p) => p.action.kind === 'removeSigner' && p.id !== id)!.id });
+    const v = (await view(h, alice)).proposals.find((p) => p.id === id)!;
+    expect([v.votesHave, v.votesNeeded, v.delayEndsAt, v.iCanExecute]).toEqual([1, 1, null, true]);
+    const res = await run(h, alice, { kind: 'executeMatured', proposalId: id });
+    expect(res.status === 'SUCCEEDED' && res.chain.proposals.find((p) => p.id === id)!.delayEndsAt).toBe(new Date(h.clock.ms + 72 * HOUR).toISOString());
   });
 
   it('withdraw is only for the proposing member', async () => {

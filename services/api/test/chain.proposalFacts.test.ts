@@ -68,6 +68,14 @@ describe('proposalFacts (mirrors the contract)', () => {
     const late = 10n + REMOVAL_DELAY_MS;
     const f2 = proposalFacts(state(), { ...p, expiresAtMs: late + 1000n }, late);
     expect(powers(state(), { ...p, expiresAtMs: late + 1000n }, f2, [A], late).canExecute).toBe(true);
+    // delay not started, or voided by a list change, with the count met: execute_matured is accepted (it restarts the delay)
+    const unstarted = prop({ action: { kind: 'removeSigner', address: B } });
+    expect(powers(state(), unstarted, proposalFacts(state(), unstarted, NOW), [A], NOW).canExecute).toBe(true);
+    const voided = prop({ action: { kind: 'removeSigner', address: B }, delayStartedAtMs: 10n, delayListVersion: 4n });
+    expect(powers(state(), voided, proposalFacts(state(), voided, NOW), [A], NOW).canExecute).toBe(true);
+    // ... but not when the count is not met (the contract aborts EVotesNotMet)
+    const unmet = prop({ action: { kind: 'removeSigner', address: B }, approvals: [] });
+    expect(powers(state(), unmet, proposalFacts(state(), unmet, NOW), [A], NOW).canExecute).toBe(false);
     // not on the list -> no power at all
     expect(powers(state(), p, f2, [C], late)).toEqual({ canApprove: false, canVeto: false, canWithdraw: false, canExecute: false, canPrune: false });
   });

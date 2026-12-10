@@ -43,7 +43,7 @@ export function getEntity(db: Db, id: string): EntityRow | null {
 }
 
 /**
- * Records the company's chain, once. The `chain_object_id IS NULL` guard (and the unique index on the column) make
+ * Records the company's chain, once. The `chain_object_id IS NULL` guard in the UPDATE makes
  * a second chain impossible even if two enablements race; the caller decides what to do when this returns false.
  */
 export function enableEntityChain(

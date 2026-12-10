@@ -400,7 +400,9 @@ function applySuccess(deps: ChainDeps, row: ChainTxRow, outcome: Extract<TxOutco
   const ok = hex(created.entityRef) === hex(deriveEntityRef(row.entityId))
     && normalizeAddress(created.creator) === row.sender && normalizeAddress(outcome.sender) === row.sender
     && hex(created.memberRef) === hex(deriveMemberRef(row.entityId, row.accountId))
-    && hasActiveCredential(deps.db, row.accountId, normalizeAddress(created.creator));
+    && hasActiveCredential(deps.db, row.accountId, normalizeAddress(created.creator))
+    // credentials outlive membership: a creator who left the company while the transaction was in flight must not become its only signer
+    && isMember(deps.db, row.entityId, row.accountId);
   if (!ok) throw mismatch('the created chain does not belong to this company or was not created by this member');
   const ent = getEntity(deps.db, row.entityId);
   if (ent?.chainObjectId === created.chainId) return;
@@ -497,7 +499,8 @@ function reflects(intent: ClientIntent, events: ChainEvent[], s: ChainState): bo
     }
     case 'executeMatured': {
       const p = s.proposals.find((x) => x.id === BigInt(intent.proposalId));
-      return !p || p.delayStartedAtMs !== null;
+      // A valid delay (started, and the list unchanged since) is what execute_matured leaves behind; a stale read shows none or a voided one.
+      return !p || (p.delayStartedAtMs !== null && p.delayListVersion === s.listVersion);
     }
     default: return !open(BigInt(intent.proposalId)); // withdraw, veto, prune
   }
