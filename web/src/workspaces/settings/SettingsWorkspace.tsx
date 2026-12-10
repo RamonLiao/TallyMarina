@@ -14,7 +14,8 @@ export function SettingsWorkspace() {
     <div className="st-workspace">
       <p className="st-note">Company: <strong>{entity.displayName}</strong></p>
       <MembersPanel entityId={entity.id} selfAccountId={account?.id ?? null} />
-      <SignersPanel entityId={entity.id} selfEmail={account?.email ?? null} />
+      {/* Keyed by company: an open confirm box, a message or a 202 hold never carries over to another company's proposal with the same id. */}
+      <SignersPanel key={entity.id} entityId={entity.id} selfEmail={account?.email ?? null} />
       <AddressesPanel entityId={entity.id} />
       <CredentialsPanel />
     </div>

@@ -7,7 +7,7 @@ import * as api from './endpoints';
 import { ApiClientError, isUserRejection } from './client';
 import { qk } from './hooks';
 import type { ChainTxResultDTO, ChainViewDTO, ClientIntent } from './types';
-import { useSigningCredential } from '../signing/SigningCredentialContext';
+import { SigningUnavailableError, useSigningCredential } from '../signing/SigningCredentialContext';
 import { notifyChainActionDone } from '../data/cockpitSignal';
 
 const REFRESH_MS = 60_000;
@@ -26,6 +26,7 @@ export function useChainView(entityId: string) {
 // ---- Error copy ----
 
 const GENERIC = 'Something went wrong. Try again.';
+const NO_SIGNER_TEXT = 'The credential used for signing cannot sign right now. Restore it and try again.';
 const MESSAGES: Record<string, string> = {
   NOT_A_SIGNER: "The credential used for signing is not on this company's signer list.",
   CREDENTIAL_NOT_OWNED: 'That signing credential is no longer linked to your account. Choose another under Signing credentials.',
@@ -35,6 +36,8 @@ const MESSAGES: Record<string, string> = {
   ANCHOR_SUPERSEDED: 'A newer snapshot of this period has been frozen. Submit that one instead.',
   UNKNOWN_CHAIN_TX: 'That submission is no longer known. Start the action again.',
   CHAIN_UNREACHABLE: 'Could not read the chain. If you just signed, check again in a moment.',
+  // The snapshot is no longer in the state the action expects (e.g. still pending a proposal that has gone stale).
+  ILLEGAL_TRANSITION: 'This changed while you were working on it. The latest state is shown.',
 };
 /** Codes whose server message is the explanation (it carries the reason): shown as it is, never parsed. */
 const SERVER_TEXT = new Set(['INTENT_STATE_MISMATCH', 'CHAIN_TX_ABORTED']);
@@ -90,16 +93,20 @@ export function useChainAction(entityId: string): {
     setError(null);
     setPhase('signing');
     try {
-      const { credential, status, signSponsoredBytes } = latest.current;
-      if (!credential || status !== 'ready') {
-        throw new ChainActionError('NO_SIGNER', 'The credential used for signing cannot sign right now. Restore it and try again.');
-      }
-      const prepared = await api.prepareChainTx(entityId, { sender: credential.address, intent });
+      const { credential, status } = latest.current;
+      if (!credential || status !== 'ready') throw new ChainActionError('NO_SIGNER', NO_SIGNER_TEXT);
+      // This run is bound to this address (the one the confirm box named): it is the sender of the prepared bytes and
+      // the only account asked to sign them, whatever the selection becomes meanwhile.
+      const sender = credential.address;
+      const prepared = await api.prepareChainTx(entityId, { sender, intent });
       let signature: string;
       try {
-        ({ signature } = await signSponsoredBytes(prepared.bytes));
+        ({ signature } = await latest.current.signSponsoredBytes(prepared.bytes, sender));
         if (typeof signature !== 'string' || signature === '') throw new TypeError('the wallet returned no signature');
       } catch (cause) {
+        if (cause instanceof SigningUnavailableError) {
+          throw new ChainActionError(cause.code, cause.code === 'NO_SIGNER' ? NO_SIGNER_TEXT : MESSAGES[cause.code]!, cause);
+        }
         throw isUserRejection(cause)
           ? new ChainActionError('SIGNING_CANCELLED', 'Signing was cancelled. Nothing was submitted.', cause)
           : new ChainActionError('SIGNING_FAILED', GENERIC, cause);

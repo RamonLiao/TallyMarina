@@ -41,6 +41,16 @@ describe('ActionSignerBridge', () => {
     expect(h['x-action-signature']).toBe('sig-from-signing-credential');
   });
 
+  it('the address it reports is the address it asks to sign as: one read, never one credential named and another signing', async () => {
+    // WHY: the server checks the signature against the reported address; a signature by another credential than the
+    // one reported is either refused or, worse, attributed to the wrong credential.
+    render(ui({ available: [GOOGLE_CRED, WALLET_CRED], selected: WALLET_CRED.address }));
+    const h = await approveAndCaptureHeaders();
+    expect(signPersonalMessage).toHaveBeenCalledTimes(1);
+    expect(signPersonalMessage.mock.calls[0]![1]).toBe(WALLET_CRED.address);
+    expect(h['x-action-address']).toBe(WALLET_CRED.address);
+  });
+
   it('after the user selects another credential signs with it and reports its address', async () => {
     // WHY: a stale closure would report one credential's address next to another's signature; the server rejects it
     // or, worse, attributes the approval to the wrong credential.

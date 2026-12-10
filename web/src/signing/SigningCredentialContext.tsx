@@ -20,8 +20,23 @@ export interface SigningCredentialValue {
   select(address: string): void;
   /** needsReauth / none: Google sign-in again. walletNotAuthorized: connect the external wallet again. Rejects when not completed. */
   restore(): Promise<void>;
-  signPersonalMessage(message: Uint8Array): Promise<{ signature: string }>;
-  signSponsoredBytes(bytesB64: string): Promise<{ signature: string }>;
+  /**
+   * Sign as `address`, which must be one of `available` and ready in this browser at call time; otherwise this rejects
+   * with SigningUnavailableError and no wallet is asked. The current selection plays no part: a caller that named a
+   * credential (the confirm box) passes its address, so a later change of selection never changes who signs.
+   */
+  signPersonalMessage(message: Uint8Array, address: string): Promise<{ signature: string }>;
+  signSponsoredBytes(bytesB64: string, address: string): Promise<{ signature: string }>;
+}
+
+/** Signing was asked for an address that cannot sign now. `CREDENTIAL_NOT_OWNED`: not one of the account's credentials. `NO_SIGNER`: no wallet in this browser exposes it. */
+export class SigningUnavailableError extends Error {
+  readonly code: 'CREDENTIAL_NOT_OWNED' | 'NO_SIGNER';
+  constructor(code: 'CREDENTIAL_NOT_OWNED' | 'NO_SIGNER', message: string) {
+    super(message);
+    this.name = 'SigningUnavailableError';
+    this.code = code;
+  }
 }
 
 /** Internal: the hook's value plus whether this account's /auth/me has been read (not part of the documented hook shape). */
@@ -97,7 +112,7 @@ export function SigningCredentialProvider({ children }: { children: ReactNode })
     if (accountId && credential && ownerName) writeWalletHint(accountId, credential.address, ownerName);
   }, [accountId, credential, ownerName]);
 
-  // Signing and restoring read the latest selection at call time, not the render that created the callback.
+  // Restoring reads the latest selection at call time; signing reads the latest credentials and wallets at call time.
   const live = useRef({ credential, available, accountId, login });
   live.current = { credential, available, accountId, login };
 
@@ -109,22 +124,24 @@ export function SigningCredentialProvider({ children }: { children: ReactNode })
     bump((n) => n + 1);
   }, []);
 
-  const target = useCallback(() => {
-    const c = live.current.credential;
-    if (!c) throw new Error('There is no signing credential for this account.');
+  // The account that signs is the wallet account of exactly `address`, or none: never the selection as it is now.
+  const target = useCallback((address: string) => {
+    // The account's credentials as they are NOW: one revoked (or a sign-out) since the action started must not sign.
+    const c = live.current.available.find((x) => sameAddress(x.address, address));
+    if (!c) throw new SigningUnavailableError('CREDENTIAL_NOT_OWNED', 'That signing credential is no longer linked to your account. Choose another under Signing credentials.');
     // Looked up in the wallets as they are NOW: a wallet that dropped the account since the last render must not sign.
     const ref = findAccountOwner(dAppKit.stores.$wallets.get(), c.address, c.kind);
-    if (!ref) throw new Error(`${c.label} is not available for signing in this browser.`);
+    if (!ref) throw new SigningUnavailableError('NO_SIGNER', `${c.label} is not available for signing in this browser.`);
     return { ref, chain: `sui:${dAppKit.stores.$currentNetwork.get()}` as const };
   }, [dAppKit]);
 
-  const signPersonalMessage = useCallback(async (message: Uint8Array) => {
-    const { ref, chain } = target();
+  const signPersonalMessage = useCallback(async (message: Uint8Array, address: string) => {
+    const { ref, chain } = target(address);
     return signPersonalMessageWith(ref, message, chain);
   }, [target]);
 
-  const signSponsoredBytes = useCallback(async (bytesB64: string) => {
-    const { ref, chain } = target();
+  const signSponsoredBytes = useCallback(async (bytesB64: string, address: string) => {
+    const { ref, chain } = target(address);
     return signTransactionWith(ref, bytesB64, chain);
   }, [target]);
 

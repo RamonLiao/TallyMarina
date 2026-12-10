@@ -12,6 +12,7 @@ import { ApiClientError } from './client';
 import { createAppQueryClient } from './queryClient';
 import { describeChainError, useChainAction, useChainView } from './chain';
 import { StubSigningCredentialProvider, GOOGLE_CRED, WALLET_CRED, type StubSigningProps } from '../signing/testUtils';
+import { useSigningCredential } from '../signing/SigningCredentialContext';
 import { chainView, type Spy } from '../test/chainFixtures';
 
 vi.mock('@mysten/dapp-kit-react', () => ({ useDAppKit: () => ({}), useWallets: () => [], useCurrentAccount: () => null }));
@@ -63,6 +64,29 @@ describe('useChainAction.run', () => {
     const { result } = setup({ selected: GOOGLE_CRED.address });
     await act(async () => { await result.current.run({ kind: 'createChain' }); });
     expect(prepare).toHaveBeenCalledWith(ENTITY, expect.objectContaining({ sender: GOOGLE_CRED.address }));
+  });
+
+  it('signs as the credential the run started with, even when the selection changes while the server prepares', async () => {
+    // WHY: the prepared bytes name that credential as sender; the confirm box named it. Another credential must not sign.
+    let release!: () => void;
+    prepare.mockImplementationOnce(() => new Promise((r) => { release = () => r(PREPARED); }));
+    const signSponsoredBytes = vi.fn(async (_b: string, address: string) => ({ signature: `SIG-BY-${address}` }));
+    const qc = createAppQueryClient({ retry: false });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}>
+        <StubSigningCredentialProvider available={[GOOGLE_CRED, WALLET_CRED]} selected={WALLET_CRED.address} signSponsoredBytes={signSponsoredBytes}>{children}</StubSigningCredentialProvider>
+      </QueryClientProvider>
+    );
+    const { result } = renderHook(() => ({ action: useChainAction(ENTITY), signing: useSigningCredential() }), { wrapper });
+    let p!: Promise<unknown>;
+    act(() => { p = result.current.action.run({ kind: 'createChain' }); });
+    await waitFor(() => expect(prepare).toHaveBeenCalledWith(ENTITY, { sender: WALLET_CRED.address, intent: { kind: 'createChain' } }));
+    act(() => result.current.signing.select(GOOGLE_CRED.address));
+    await waitFor(() => expect(result.current.signing.credential?.address).toBe(GOOGLE_CRED.address));
+    await act(async () => { release(); await p; });
+    expect(signSponsoredBytes).toHaveBeenCalledTimes(1);
+    expect(signSponsoredBytes).toHaveBeenCalledWith('BYTES-1', WALLET_CRED.address);
+    expect(execute).toHaveBeenCalledWith(ENTITY, { digest: 'DIGEST-1', signature: `SIG-BY-${WALLET_CRED.address}` });
   });
 
   it('a signature the user cancelled sends nothing and leaves a readable message', async () => {
@@ -193,6 +217,7 @@ describe('describeChainError', () => {
     ['UNKNOWN_CHAIN_TX', 'That submission is no longer known. Start the action again.'],
     ['ANCHOR_SUPERSEDED', 'A newer snapshot of this period has been frozen. Submit that one instead.'],
     ['CHAIN_UNREACHABLE', 'Could not read the chain. If you just signed, check again in a moment.'],
+    ['ILLEGAL_TRANSITION', 'This changed while you were working on it. The latest state is shown.'],
     ['SOMETHING_NEW', 'Something went wrong. Try again.'],
   ])('%s', (code, text) => { expect(describeChainError(E(code))).toBe(text); });
 

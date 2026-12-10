@@ -413,6 +413,23 @@ p {
   font-size: var(--text-sm);
 }
 
+/* 769px and up: one row, always (the "Waiting for you" control used to push the account onto a second row at
+   tablet width). Only the account email gives way: it ellipsizes, its full value stays in its title and text. */
+@media (min-width: 769px) {
+  .topbar-inner { flex-wrap: nowrap; }
+  .topbar-brand, .topbar-context, .topbar-approvals, .topbar .account-menu button { flex-shrink: 0; }
+  .topbar-wallet { min-width: 0; }
+}
+/* 769–1023px: the bar's own elements take their compact (mobile) sizes and the company select a shorter cap (its
+   full name stays in the list), so the email keeps some width. */
+@media (min-width: 769px) and (max-width: 1023px) {
+  .topbar-inner { column-gap: var(--space-2); }
+  .topbar-brand-name { font-size: var(--text-lg); }
+  .approvals-toggle { padding: 2px var(--space-2); font-size: var(--text-xs); }
+  .period-pill { padding: var(--space-1) var(--space-2); }
+  .entity-switcher { max-width: 120px; }
+}
+
 /* Mobile (single 768px breakpoint — was 640px, which left 641–768px in a
    hybrid state where the rail had stacked but the topbar had not reflowed).
    Two intentional rows: [☰ + brand] then a single-line mono meta row.

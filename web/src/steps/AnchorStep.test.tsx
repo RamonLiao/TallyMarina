@@ -51,10 +51,16 @@ let prepare: Spy;
 let execute: Spy;
 let signBytes: Fn;
 
+const ENTITY_Y = { id: 'e2', displayName: 'Bolt', chainObjectId: '0xchainy', originalPackageId: '0x3' };
 function Probe() {
   const { activeWorkspace } = useWorkspace();
-  const { step } = useEntityCtx();
-  return <output aria-label="where">{activeWorkspace}|{step}</output>;
+  const { step, setEntity } = useEntityCtx();
+  return (
+    <>
+      <output aria-label="where">{activeWorkspace}|{step}</output>
+      <button type="button" onClick={() => setEntity(ENTITY_Y)}>switch to Bolt</button>
+    </>
+  );
 }
 
 function renderStep(signing: Partial<StubSigningProps> = {}, staleness?: Parameters<typeof AnchorStep>[0]) {
@@ -194,7 +200,7 @@ describe('one step vs submit for review is predicted from anchorVotesNeeded', ()
     await freezeNow();
     await confirmWith('Anchor on-chain', 'Sign and anchor');
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'proposeAnchor', snapshotId: 's1' } }));
-    expect(signBytes).toHaveBeenCalledWith('BYTES');
+    expect(signBytes).toHaveBeenCalledWith('BYTES', GOOGLE_CRED.address);
     expect(execute).toHaveBeenCalledWith('e1', { digest: 'DIGEST', signature: 'SIG' });
     expect(await screen.findByRole('heading', { name: /anchored on-chain/i })).toBeInTheDocument();
     expect(await screen.findAllByText(/seq #1/i)).toHaveLength(1);
@@ -641,6 +647,125 @@ describe('the selected signing credential must be on the signer list', () => {
     await freezeNow();
     await userEvent.click(screen.getByRole('button', { name: 'Change' }));
     expect(where()).toBe('settings|ingest');
+  });
+});
+
+describe('a pending snapshot whose submission expired or went out of date', () => {
+  // WHY: the server keeps the snapshot PENDING_REVIEW while its stale proposal is on the chain, so Submit can only fail
+  // ("Something went wrong"), and nothing on this screen said why or what to do. The way out is to clear the proposal.
+  const PENDING: SnapshotDTO = { ...FROZEN, status: 'PENDING_REVIEW' };
+  const LINES = {
+    expired: 'This proposal expired before it had enough approvals.',
+    seqMoved: 'Another anchor was recorded first, so this one can no longer be applied.',
+  } as const;
+  const staleView = (staleReason: 'expired' | 'seqMoved', over: Partial<Parameters<typeof proposal>[0]> = {}, viewOver: Partial<ChainViewDTO> = {}) =>
+    twoSignerView({ proposals: [anchorProposal({ proposer: byMe, approvals: [{ ...byMe, counted: true }], staleReason, iCanPrune: true, ...over })], ...viewOver });
+  const noSubmit = () => expect(screen.queryByRole('button', { name: /anchor on-chain|submit for review/i })).toBeNull();
+
+  for (const reason of ['expired', 'seqMoved'] as const) {
+    it(`${reason}: explains it in the proposal row's words, offers Clear (no Submit); Clear prunes once, then Freeze and Submit work again`, async () => {
+      view = staleView(reason);
+      snapshotResult = PENDING;
+      execute.mockImplementation(async () => {
+        view = twoSignerView(); // the proposal is gone; the server puts the snapshot back to FROZEN
+        snapshotResult = FROZEN;
+        return { status: 'SUCCEEDED', chain: view, anchor: null };
+      });
+      renderStep();
+      await freezeNow();
+      expect(await screen.findByText(LINES[reason])).toBeInTheDocument();
+      noSubmit();
+      await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+      const box = screen.getByRole('group', { name: `Sign with ${LABEL}?` });
+      expect(within(box).getByText('Clearing removes this expired proposal from the chain.')).toBeInTheDocument();
+      await userEvent.click(within(box).getByRole('button', { name: 'Sign and clear' }));
+      await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'prune', proposalId: '7' } }));
+      expect(await freezeButton()).toBeInTheDocument();
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(LINES[reason])).toBeNull();
+      await freezeNow();
+      expect(screen.getByRole('button', { name: 'Submit for review' })).toBeEnabled();
+    });
+  }
+
+  it('a viewer whose credential is not on the list sees the explanation and the blocked notice, and no live button', async () => {
+    view = staleView('expired', { proposer: { address: OTHER_ADDRESS, memberAccountId: OTHER_ACCOUNT, memberEmail: OTHER_EMAIL }, iCanPrune: false },
+      { signers: [otherSigner(), signer({ address: THIRD_ADDRESS, memberAccountId: 'a-t', memberEmail: 't@x.co' })] });
+    snapshotResult = PENDING;
+    renderStep();
+    await freezeNow();
+    expect(await screen.findByText(LINES.expired)).toBeInTheDocument();
+    expect(screen.getByText(`You sign with ${LABEL}, which is not on this company's signer list. Sign-offs are not affected.`)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+    noSubmit();
+  });
+
+  it('a credential that cannot sign right now: the explanation and the restore line, no Clear button', async () => {
+    view = staleView('seqMoved');
+    snapshotResult = PENDING;
+    renderStep({ status: 'needsReauth' });
+    await freezeNow();
+    expect(await screen.findByText(LINES.seqMoved)).toBeInTheDocument();
+    expect(screen.getByText('Your Google sign-in has expired for signing.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear' })).toBeNull();
+    noSubmit();
+  });
+
+  it('pending, but its proposal is not in the view: no Submit; it re-reads the chain, then offers Freeze again', async () => {
+    view = twoSignerView();
+    snapshotResult = PENDING;
+    renderStep();
+    await loaded();
+    let release: () => void = () => {};
+    getView.mockImplementation(() => new Promise((r) => { release = () => r(view); })); // the re-reads wait
+    await freezeNow();
+    expect(screen.getByText("Checking this company's signer list…")).toHaveAttribute('role', 'status');
+    noSubmit();
+    getView.mockImplementation(async () => view);
+    release(); // still no proposal for this snapshot: the server has put it back to FROZEN
+    expect(await freezeButton()).toBeInTheDocument();
+    snapshotResult = FROZEN;
+    await freezeNow();
+    expect(screen.getByRole('button', { name: 'Submit for review' })).toBeEnabled();
+  });
+
+  it('ILLEGAL_TRANSITION on submit gets its own sentence, not the generic one, and Freeze is offered again', async () => {
+    view = twoSignerView();
+    renderStep();
+    await freezeNow();
+    prepare.mockRejectedValueOnce(new ApiClientError('ILLEGAL_TRANSITION', 'snapshot PENDING_REVIEW, expected FROZEN', 409));
+    await confirmWith('Submit for review', 'Sign and submit');
+    expect(await screen.findByRole('alert')).toHaveTextContent('This changed while you were working on it. The latest state is shown.');
+    noSubmit();
+    expect(await freezeButton()).toBeInTheDocument();
+  });
+});
+
+describe('switching the company', () => {
+  // WHY: the step's local state (the frozen snapshot, the anchored / held state) belongs to one company. Carried over,
+  // company Y would be offered X's snapshot for submission, or shown X's anchored state.
+  it('a snapshot frozen in X is not offered for submission in Y', async () => {
+    renderStep();
+    await freezeNow();
+    expect(screen.getByRole('button', { name: 'Anchor on-chain' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'switch to Bolt' }));
+    await waitFor(() => expect(getView).toHaveBeenCalledWith('e2'));
+    expect(await freezeButton()).toBeInTheDocument();
+    expect(screen.queryByText(/merkleRoot 0xMR/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /anchor on-chain|submit for review/i })).toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('the 202 hold from X does not follow to Y', async () => {
+    execute.mockResolvedValue({ status: 'SUBMITTED' });
+    renderStep();
+    await freezeNow();
+    await confirmWith('Anchor on-chain', 'Sign and anchor');
+    await screen.findByText('Submitted. The chain has not confirmed it yet.');
+    await userEvent.click(screen.getByRole('button', { name: 'switch to Bolt' }));
+    await waitFor(() => expect(getView).toHaveBeenCalledWith('e2'));
+    expect(await freezeButton()).toBeInTheDocument();
+    expect(screen.queryByText('Submitted. The chain has not confirmed it yet.')).toBeNull();
   });
 });
 

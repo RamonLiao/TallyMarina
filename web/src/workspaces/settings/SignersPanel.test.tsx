@@ -82,7 +82,7 @@ describe('states', () => {
     view = chainView();
     await userEvent.click(within(box).getByRole('button', { name: 'Sign and enable' }));
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'createChain' } }));
-    expect(signBytes).toHaveBeenCalledWith('BYTES');
+    expect(signBytes).toHaveBeenCalledWith('BYTES', GOOGLE_CRED.address);
     expect(execute).toHaveBeenCalledWith('e1', { digest: 'DIGEST', signature: 'SIG' });
     expect(await screen.findByText('On-chain anchoring is enabled.')).toBeInTheDocument();
     expect(await screen.findByRole('table', { name: 'On-chain signers' })).toBeInTheDocument();

@@ -15,7 +15,8 @@ export function ActionSignerBridge() {
   useEffect(() => {
     if (address === null) { setActionSigner(null); return; }
     setActionSigner(async (statement) => {
-      const { signature } = await signPersonalMessage(new TextEncoder().encode(statement));
+      // One value, read once: the address reported is the address signed as (never the selection at call time).
+      const { signature } = await signPersonalMessage(new TextEncoder().encode(statement), address);
       return { signature, address };
     });
     return () => setActionSigner(null);

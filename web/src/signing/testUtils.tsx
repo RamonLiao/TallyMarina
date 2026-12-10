@@ -40,8 +40,8 @@ export function StubSigningCredentialProvider({
       select: setPicked,
       loaded,
       restore: restore ?? (async () => {}),
-      signPersonalMessage: signPersonalMessage ?? (async () => ({ signature: `sig-by-${credential?.address}` })),
-      signSponsoredBytes: signSponsoredBytes ?? (async () => ({ signature: `tx-sig-by-${credential?.address}` })),
+      signPersonalMessage: signPersonalMessage ?? (async (_m: Uint8Array, address: string) => ({ signature: `sig-by-${address}` })),
+      signSponsoredBytes: signSponsoredBytes ?? (async (_b: string, address: string) => ({ signature: `tx-sig-by-${address}` })),
     };
   }, [available, picked, status, signPersonalMessage, signSponsoredBytes, restore, loaded]);
   return <SigningCredentialContext.Provider value={value}>{children}</SigningCredentialContext.Provider>;

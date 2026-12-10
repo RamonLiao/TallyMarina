@@ -14,12 +14,12 @@ import { SignConfirm } from '../signing/SignConfirm';
 import { SigningAsLine, SigningRestore } from '../signing/SigningCredentialPicker';
 import { useSigningCredential } from '../signing/SigningCredentialContext';
 import { UNKNOWN_MEMBER, When } from '../workspaces/settings/chainFormat';
-import { STALE_LINE, same } from '../workspaces/settings/ProposalRow';
+import { ROW_VERBS, STALE_BADGE, STALE_LINE, same } from '../workspaces/settings/ProposalRow';
 import type { AnchorDTO, AnchorStaleness, ChainActionDTO, ChainAnchorResultDTO, ChainProposalDTO, ChainSignerDTO, ClientIntent, SnapshotDTO } from '../api/types';
 import '../workspaces/settings/settings.css';
 import './anchorStep.css';
 
-type Verb = 'anchor' | 'submit' | 'approve' | 'withdraw';
+type Verb = 'anchor' | 'submit' | 'approve' | 'withdraw' | 'prune';
 /** How the period ended up anchored, as far as this viewer is concerned. */
 type Done = { by: 'me' | 'other'; anchor: AnchorDTO | null };
 
@@ -46,7 +46,22 @@ function waitingFor(p: ChainProposalDTO, signers: ChainSignerDTO[], mine: (a: st
   return n >= 1 && n < names.length ? `Any ${n} of: ${names.join(', ')}` : names.join(', ');
 }
 
-export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStaleness | null } = {}) {
+type AnchorStepProps = { anchorStaleness?: AnchorStaleness | null };
+
+/**
+ * Keyed by company: the frozen snapshot, an open confirm, a 202 hold and the anchored state belong to one company only,
+ * so any switch of company remounts the step. The first company chosen while it is mounted (the step picks one itself
+ * when none is chosen yet) is not a switch.
+ */
+export function AnchorStep(props: AnchorStepProps = {}) {
+  const { entity } = useEntityCtx();
+  const id = entity?.id ?? null;
+  const first = useRef(id);
+  if (first.current === null) first.current = id;
+  return <AnchorStepFor key={id === first.current ? 'first' : `company:${id ?? ''}`} {...props} />;
+}
+
+function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
   const qc = useQueryClient();
   const { data: entities } = useEntities();
   const { entity, setEntity, periodId, setStep } = useEntityCtx();
@@ -108,6 +123,29 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
   const forFrozen = frozen ? live.find((p) => anchorOf(p).snapshotId === frozen.id) : undefined;
   const main = forFrozen ?? (frozen ? undefined : live.find((p) => p.staleReason !== 'superseded'));
   const superseded = main ? undefined : live.find((p) => p.staleReason === 'superseded');
+  // The frozen snapshot is still pending on the server, but its proposal is not live: Submit would only be refused.
+  const pendingNotLive = votes !== null && frozen?.status === 'PENDING_REVIEW' && !forFrozen;
+  // Its proposal expired or went out of date: it stays pending until somebody clears (prunes) that proposal.
+  const staleFor = pendingNotLive
+    ? (chain?.proposals ?? []).find((p) => p.action.kind === 'anchor' && anchorOf(p).snapshotId === frozen.id
+      && (p.staleReason === 'expired' || p.staleReason === 'seqMoved'))
+    : undefined;
+  // Its proposal is not in the view at all (already cleared, or the view lags): re-read before offering anything.
+  const checkingId = pendingNotLive && !staleFor && !held ? frozen.id : null;
+
+  // Settled from the re-read view: the proposal is back (shown) or gone (the server put the snapshot back to FROZEN, so
+  // Freeze is offered again and reads its current state).
+  useEffect(() => {
+    if (!checkingId) return;
+    let stop = false;
+    void refetchChain().then((r) => {
+      if (stop) return;
+      const back = (r.data?.proposals ?? []).some((p) => p.action.kind === 'anchor' && anchorOf(p).snapshotId === checkingId);
+      if (!back) setFrozen((f) => (f?.id === checkingId ? null : f));
+    });
+    return () => { stop = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkingId]);
 
   /** The period's anchor, if the list holds one for any of these snapshots. */
   async function recorded(ids: string[]): Promise<AnchorDTO | null> {
@@ -132,6 +170,7 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
 
   function intentFor(verb: Verb): ClientIntent | null {
     if (verb === 'anchor' || verb === 'submit') return frozen ? { kind: 'proposeAnchor', snapshotId: frozen.id } : null;
+    if (verb === 'prune') return staleFor ? { kind: 'prune', proposalId: staleFor.id } : null;
     return main ? { kind: verb === 'approve' ? 'approve' : 'withdraw', proposalId: main.id } : null;
   }
 
@@ -155,7 +194,8 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
       setOpen(null);
       const code = e instanceof ChainActionError ? e.code : '';
       // A newer snapshot exists: this one can never be submitted. Offer a fresh Freeze (the explanation stays shown).
-      if (code === 'ANCHOR_SUPERSEDED') setFrozen(null);
+      // The snapshot is not FROZEN any more (e.g. still pending a stale proposal): Freeze again reads its current state.
+      if (code === 'ANCHOR_SUPERSEDED' || code === 'ILLEGAL_TRANSITION') setFrozen(null);
       try {
         // Somebody else got there first: the period is anchored, which is not an error for this viewer.
         if (code === 'ALREADY_ANCHORED') { finished(await recorded(ids), signer); return; }
@@ -239,6 +279,7 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
       submit: { detail: `Submitting ${periodId} for review. It is anchored once ${more} more signer${more === 1 ? ' approves' : 's approve'}.`, label: 'Sign and submit' },
       approve: { detail: `Approving the anchor of ${periodId}, prepared by ${preparer}. If yours is the last approval needed, this records it on the Sui network and cannot be undone.`, label: 'Sign and approve' },
       withdraw: { detail: 'Withdrawing returns the snapshot to frozen. You can submit it again.', label: 'Sign and withdraw', variant: 'danger' },
+      prune: { detail: ROW_VERBS.prune.detail(''), label: ROW_VERBS.prune.confirm },
     };
     return (
       <SignConfirm
@@ -362,7 +403,17 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
       {votes !== null && (
         <>
           {signingNotes}
-          {votes === 1 ? trigger('anchor', 'Anchor on-chain', 'btn-primary') : (
+          {staleFor ? (
+            <>
+              <Badge status="DRAFT" label={STALE_BADGE[staleFor.staleReason as 'expired' | 'seqMoved']} className="as-badge st-badge-ink" />
+              <p className="st-note" id="as-stale">{STALE_LINE[staleFor.staleReason as 'expired' | 'seqMoved']}</p>
+              {staleFor.iCanPrune && onList && ready && (
+                <div className="as-actions">{trigger('prune', ROW_VERBS.prune.button, 'ghost', !canAct, 'as-stale')}</div>
+              )}
+            </>
+          ) : pendingNotLive ? (
+            <p className="st-note" role="status">Checking this company&apos;s signer list…</p>
+          ) : votes === 1 ? trigger('anchor', 'Anchor on-chain', 'btn-primary') : (
             <>
               {trigger('submit', 'Submit for review', 'btn-primary')}
               <p className="st-note">{votes} signers must agree. You count as the first.</p>
@@ -370,6 +421,7 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
           )}
           {confirmBox('anchor')}
           {confirmBox('submit')}
+          {confirmBox('prune')}
           {submitted}
           {(action.phase === 'signing' || action.phase === 'submitting') && (
             <div className="austere" style={{ padding: 'var(--s-4)', display: 'flex', alignItems: 'center', gap: 'var(--s-3)' }}>

@@ -65,6 +65,8 @@ import { AuthProvider } from '../auth/AuthContext';
 import { loginWithGoogle } from '../auth/loginWithGoogle';
 import { SigningRestore } from './SigningCredentialPicker';
 import { SigningCredentialProvider, signingStorageKey, useSigningCredential, type SigningCredentialValue } from './SigningCredentialContext';
+import { useChainAction } from '../api/chain';
+import type { Spy } from '../test/chainFixtures';
 
 const GOOGLE = `0x${'1'.repeat(64)}`;
 const EXT = `0x${'a'.repeat(64)}`;
@@ -188,7 +190,7 @@ describe('the connected wallet does not move the signing credential (C7)', () =>
     await act(async () => { await kit.connectWallet(); setRegistered([...registered]); });
     expect(latest.credential).toEqual(before);
     expect(latest.credential?.address).toBe(GOOGLE);
-    await act(async () => { await latest.signPersonalMessage(new TextEncoder().encode('statement')); });
+    await act(async () => { await latest.signPersonalMessage(new TextEncoder().encode('statement'), GOOGLE); });
     expect(personalSpy(googleWallet)).toHaveBeenCalledTimes(1);
     expect(personalSpy(googleWallet).mock.calls[0]![0].account.address).toBe(GOOGLE);
     expect(personalSpy(slush)).not.toHaveBeenCalled();
@@ -203,7 +205,7 @@ describe('the connected wallet does not move the signing credential (C7)', () =>
     currentAccount = { address: GOOGLE };
     const message = new TextEncoder().encode('statement');
     let out!: { signature: string };
-    await act(async () => { out = await latest.signPersonalMessage(message); });
+    await act(async () => { out = await latest.signPersonalMessage(message, EXT); });
     expect(out.signature).toBe(`sig-by-${EXT}-via-Slush`);
     expect(personalSpy(slush).mock.calls[0]![0].message).toBe(message);
     expect(personalSpy(googleWallet)).not.toHaveBeenCalled();
@@ -226,8 +228,8 @@ describe('status', () => {
     localStorage.setItem(KEY, EXT);
     mount();
     await settled(`${EXT}|walletNotAuthorized`);
-    await expect(latest.signPersonalMessage(new Uint8Array([1]))).rejects.toThrow();
-    await expect(latest.signSponsoredBytes('AAAA')).rejects.toThrow();
+    await expect(latest.signPersonalMessage(new Uint8Array([1]), EXT)).rejects.toThrow();
+    await expect(latest.signSponsoredBytes('AAAA', EXT)).rejects.toThrow();
     expect(personalSpy(slush)).not.toHaveBeenCalled();
     expect(txSpy(slush)).not.toHaveBeenCalled();
     expect(personalSpy(googleWallet)).not.toHaveBeenCalled();
@@ -238,7 +240,7 @@ describe('status', () => {
     slush.accounts = [acct(GOOGLE)];
     mount();
     await settled(`${GOOGLE}|needsReauth`);
-    await expect(latest.signPersonalMessage(new Uint8Array([1]))).rejects.toThrow();
+    await expect(latest.signPersonalMessage(new Uint8Array([1]), GOOGLE)).rejects.toThrow();
     expect(personalSpy(slush)).not.toHaveBeenCalled();
   });
 
@@ -370,7 +372,7 @@ describe('signSponsoredBytes', () => {
     mount();
     await settled(`${GOOGLE}|ready`);
     let out!: { signature: string };
-    await act(async () => { out = await latest.signSponsoredBytes(issued); });
+    await act(async () => { out = await latest.signSponsoredBytes(issued, GOOGLE); });
     expect(out).toEqual({ signature: `tx-sig-by-${GOOGLE}` });
     const arg = txSpy(googleWallet).mock.calls[0]![0] as { account: { address: string }; chain: string; transaction: unknown };
     expect(arg.account.address).toBe(GOOGLE);
@@ -388,15 +390,106 @@ describe('signSponsoredBytes', () => {
     txSpy(googleWallet).mockResolvedValue({ bytes: rebuilt, signature: 'sig-over-other-bytes' });
     mount();
     await settled(`${GOOGLE}|ready`);
-    await expect(latest.signSponsoredBytes(issued)).rejects.toThrow(/different bytes/i);
+    await expect(latest.signSponsoredBytes(issued, GOOGLE)).rejects.toThrow(/different bytes/i);
   });
 
   it('does not touch the wallet when the status is not ready', async () => {
     googleWallet.accounts = [];
     mount();
     await settled(`${GOOGLE}|needsReauth`);
-    await expect(latest.signSponsoredBytes(await buildBytes(1))).rejects.toThrow();
+    await expect(latest.signSponsoredBytes(await buildBytes(1), GOOGLE)).rejects.toThrow();
     expect(txSpy(googleWallet)).not.toHaveBeenCalled();
+  });
+
+  it('refuses an address that is not one of the account\'s credentials, without touching any wallet', async () => {
+    // WHY: the address to sign as comes from the caller; only the account's own credentials may ever sign.
+    slush.accounts = [acct(EXT), acct(OTHER_EXT)];
+    mount();
+    await settled(`${GOOGLE}|ready`);
+    await expect(latest.signSponsoredBytes(await buildBytes(1), OTHER_EXT)).rejects.toThrow();
+    await expect(latest.signPersonalMessage(new Uint8Array([1]), OTHER_EXT)).rejects.toThrow();
+    expect(txSpy(slush)).not.toHaveBeenCalled();
+    expect(personalSpy(slush)).not.toHaveBeenCalled();
+    expect(txSpy(googleWallet)).not.toHaveBeenCalled();
+  });
+});
+
+describe('one chain action is signed by the credential it started with (the one the confirm box named)', () => {
+  // WHY: the server prepared bytes whose sender is the credential named in the confirm box. If another credential's
+  // wallet signed them (the user switched in the picker, or the first one was revoked meanwhile), the chain would refuse
+  // them after a "submitted" message, and for the Google credential the user would never even see a prompt.
+  let issued: string;
+  let release!: () => void;
+  let execute: Spy;
+  let action: ReturnType<typeof useChainAction>;
+  function ActionProbe() { action = useChainAction('e1'); return null; }
+  const mountWithAction = () => {
+    const qc = createAppQueryClient({ retry: false });
+    render(
+      <QueryClientProvider client={qc}><AuthProvider><SigningCredentialProvider><Probe /><ActionProbe /></SigningCredentialProvider></AuthProvider></QueryClientProvider>,
+    );
+    return qc;
+  };
+  beforeEach(async () => {
+    const tx = new Transaction();
+    tx.setSender(EXT);
+    tx.setGasPrice(1000);
+    tx.setGasBudget(1_000_000);
+    tx.setGasPayment([{ objectId: `0x${'c'.repeat(64)}`, version: '1', digest: '11111111111111111111111111111111' }]);
+    tx.moveCall({ target: '0x2::clock::timestamp_ms', arguments: [tx.pure.u64(7)] });
+    issued = toBase64(await tx.build());
+    for (const w of [googleWallet, slush]) {
+      txSpy(w).mockImplementation(async ({ account }: { account: { address: string } }) => ({ bytes: issued, signature: `tx-sig-by-${account.address}-via-${w.name}` }));
+    }
+    vi.spyOn(endpoints, 'getChainView').mockResolvedValue({} as never);
+    vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
+    vi.spyOn(endpoints, 'prepareChainTx').mockImplementation(() => new Promise((r) => { release = () => r({ bytes: issued, digest: 'DIGEST-A' }); }));
+    execute = vi.spyOn(endpoints, 'executeChainTx').mockResolvedValue({ status: 'SUCCEEDED', chain: {} as never, anchor: null });
+  });
+
+  async function startAs(address: string) {
+    localStorage.setItem(KEY, address);
+    const qc = mountWithAction();
+    await settled(`${address}|ready`);
+    let run!: Promise<unknown>;
+    act(() => { run = action.run({ kind: 'createChain' }).catch((e: unknown) => e); });
+    await waitFor(() => expect(endpoints.prepareChainTx).toHaveBeenCalledWith('e1', { sender: address, intent: { kind: 'createChain' } }));
+    return { qc, finish: async () => { let out: unknown; await act(async () => { release(); out = await run; }); return out; } };
+  }
+
+  it('the selection switched A -> B while the server prepared: A\'s wallet signs, and execute carries A\'s signature', async () => {
+    const { finish } = await startAs(EXT);
+    act(() => latest.select(GOOGLE));
+    await settled(`${GOOGLE}|ready`);
+    await finish();
+    expect(txSpy(slush)).toHaveBeenCalledTimes(1);
+    expect((txSpy(slush).mock.calls[0]![0] as { account: { address: string } }).account.address).toBe(EXT);
+    expect(txSpy(googleWallet)).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith('e1', { digest: 'DIGEST-A', signature: `tx-sig-by-${EXT}-via-Slush` });
+  });
+
+  it('A was revoked while the server prepared: nothing is signed or executed, and the reason is readable', async () => {
+    const { qc, finish } = await startAs(EXT);
+    vi.mocked(endpoints.getMe).mockResolvedValue({ ...ME, credentials: [ME.credentials[0]!] });
+    await act(async () => { await qc.refetchQueries({ queryKey: ['me'], type: 'all' }); });
+    await settled(`${GOOGLE}|ready`); // the selection fell back to the Google credential
+    const err = await finish();
+    expect(txSpy(googleWallet)).not.toHaveBeenCalled();
+    expect(txSpy(slush)).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect((err as Error).message).toBe('That signing credential is no longer linked to your account. Choose another under Signing credentials.');
+    await waitFor(() => expect(action.error?.message).toBe((err as Error).message));
+  });
+
+  it('A\'s wallet dropped the account while the server prepared (B selected meanwhile): nothing is signed or executed', async () => {
+    const { finish } = await startAs(EXT);
+    act(() => { latest.select(GOOGLE); setRegistered([googleWallet, { ...slush, accounts: [] }]); });
+    await settled(`${GOOGLE}|ready`);
+    const err = await finish();
+    expect(txSpy(googleWallet)).not.toHaveBeenCalled();
+    expect(txSpy(slush)).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect((err as Error).message).toBe('The credential used for signing cannot sign right now. Restore it and try again.');
   });
 });
 
