@@ -229,31 +229,47 @@ test('a signed approval works through the real browser (prepare, sign, resubmit,
   expect(headers[1]!['x-action-address']).toMatch(/^0x[0-9a-f]{64}$/);
 });
 
-test('Review Focus 2: a session without a connected wallet cannot approve and is told to sign in again', async ({ page }) => {
+test('Review Focus 2: a signing credential that cannot sign is never a dead hint: the restore action is on the sign-off path and works', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await loginAs(page, DEMO_MEMBER);
-  // Session cookie untouched; dApp Kit forgets its selected wallet, so after the reload it has no connected account.
-  await page.evaluate(() => localStorage.removeItem('mysten-dapp-kit:selected-wallet-and-address'));
+  // Session cookie untouched; the Google wallet forgets its own session, so after the reload nothing can sign.
+  await page.evaluate((n) => localStorage.removeItem(`e2e-wallet:${n}`), TEST_GOOGLE_WALLET_NAME);
   await page.reload();
   await expect(page.locator('.account-menu-email')).toHaveText(DEMO_MEMBER.email);
   expect((await apiJson<{ account: { email: string } }>(page, '/auth/me')).status).toBe(200);
 
   const id = await openReview(page);
   const steps = page.locator('details.close-steps-secondary');
+  const restore = steps.getByRole('button', { name: 'Sign in with Google again' });
+  await expect(steps.getByText('Your Google sign-in has expired for signing.')).toBeVisible();
+  await expect(restore).toBeVisible();
+  await shot(page, '07-sign-in-again-restore');
+
+  // Approve is still offered; the server's NO_SIGNER answer does not leave a red dead end, the restore stays.
   await steps.getByLabel('Final event type').fill('DIGITAL_ASSET_RECEIPT');
   await steps.getByLabel('Final purpose').fill('RECEIVABLE_SETTLEMENT');
   await steps.getByRole('button', { name: 'Approve' }).click();
-  const alert = steps.getByRole('alert').filter({ hasText: 'Sign in again with Google to approve this action.' });
-  await expect(alert).toBeVisible();
-  await shot(page, '07-sign-in-again-alert');
+  await expect(restore).toBeVisible();
+  await expect(steps.getByRole('alert')).toHaveCount(0);
   expect(await eventStatus(page, id), 'the approval was not applied').toBe('NEEDS_REVIEW');
   expect((await walletCalls(page)).filter((c) => c.endsWith(':signPersonalMessage'))).toEqual([]);
+
+  // The hint is clickable and fixes it: sign in again (the real login flow), the restore line is gone.
+  await restore.click();
+  await expect(restore).toHaveCount(0, { timeout: 15_000 });
+  // (The approval itself is not repeated: the demo company's fixture has a limited number of events for this file.)
+  await expect(steps.getByRole('button', { name: 'Approve' })).toBeEnabled();
+  await expect(steps.getByRole('alert')).toHaveCount(0);
+  expect(await eventStatus(page, id), 'still open for the next, signed, approval').toBe('NEEDS_REVIEW');
+  expect((await walletCalls(page)).filter((c) => c === `${TEST_GOOGLE_WALLET_NAME}:signPersonalMessage`).length, 'only the login signature').toBe(1);
 });
 
-test('an external wallet can be linked and then signs an approval', async ({ page }) => {
+test('an external wallet can be linked, chosen as the signing credential, and then signs an approval', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await loginAs(page, DEMO_MEMBER);
   await openWorkspace(page, 'Settings');
+  const decideHeaders: Array<Record<string, string>> = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().includes('/decide')) decideHeaders.push(r.headers()); });
 
   await page.getByRole('button', { name: 'Add external wallet' }).click();
   const picker = page.getByRole('group', { name: 'External wallets' });
@@ -270,10 +286,20 @@ test('an external wallet can be linked and then signs an approval', async ({ pag
   const linked = creds.getByRole('row').filter({ hasText: 'External wallet' });
   await expect(linked).toHaveCount(1);
   await expect(linked).toContainText(external);
-  await expect(page.getByText(`Currently connected: ${TEST_EXTERNAL_WALLET_NAME}`)).toBeVisible();
+  // Connecting the wallet did not change who signs: the marker is still on the Google credential.
+  const google = creds.getByRole('row').filter({ hasText: 'Google sign-in' });
+  await expect(google).toContainText('Used for signing');
+  await expect(linked).not.toContainText('Used for signing');
+  await expect(page.getByText(/Currently connected/)).toHaveCount(0);
+
+  // Choose the external credential: the marker moves.
+  const choice = page.getByRole('group', { name: 'Used for signing' });
+  await choice.getByRole('radio', { name: /External wallet/ }).check();
+  await expect(linked).toContainText('Used for signing');
+  await expect(google).not.toContainText('Used for signing');
   await shot(page, '08-signing-credentials-linked');
 
-  // The linked wallet signs an approval.
+  // The chosen credential signs the approval, and the server sees ITS address.
   const id = await openReview(page);
   expect(await eventStatus(page, id)).toBe('NEEDS_REVIEW');
   const steps = page.locator('details.close-steps-secondary');
@@ -282,7 +308,10 @@ test('an external wallet can be linked and then signs an approval', async ({ pag
   await steps.getByRole('button', { name: 'Approve' }).click();
   await expect.poll(() => eventStatus(page, id)).toBe('APPROVED');
   await expect(steps.getByRole('alert')).toHaveCount(0);
-  expect((await walletCalls(page)).filter((c) => c === `${TEST_EXTERNAL_WALLET_NAME}:signPersonalMessage`).length).toBeGreaterThanOrEqual(2);
+  expect(decideHeaders.at(-1)!['x-action-address']).toBe(external);
+  const calls = await walletCalls(page);
+  expect(calls.filter((c) => c === `${TEST_EXTERNAL_WALLET_NAME}:signPersonalMessage`).length).toBeGreaterThanOrEqual(2); // link + approval
+  expect(calls.filter((c) => c === `${TEST_GOOGLE_WALLET_NAME}:signPersonalMessage`).length, 'only the login signature').toBe(1);
 });
 
 test('the Sign out button is legible on the top bar', async ({ page }) => {
@@ -357,7 +386,7 @@ const cellsOf = (page: Page, table: string): Promise<string[]> => page.evaluate(
   });
 }, table);
 
-/** Cells that must stay on one line (Kind, Joined, Ownership) and every button label: all their text sits at one height. */
+/** Cells that must stay on one line (Kind, Joined, Ownership) and every button label: all their text sits at one height (the `.st-mark` line aside). */
 const wrappedTexts = (page: Page): Promise<string[]> => page.evaluate(() => {
   const bad: string[] = [];
   const els = [
@@ -369,6 +398,8 @@ const wrappedTexts = (page: Page): Promise<string[]> => page.evaluate(() => {
     const tops = new Set<number>();
     for (let n = w.nextNode(); n; n = w.nextNode()) {
       if (!(n.textContent ?? '').trim()) continue;
+      // "Used for signing" is a deliberate second line in the Kind cell (UI design A.1), not a wrapped label.
+      if (n.parentElement?.closest('.st-mark')) continue;
       const range = document.createRange();
       range.selectNodeContents(n);
       for (const rect of range.getClientRects()) tops.add(Math.round(rect.top / 4));

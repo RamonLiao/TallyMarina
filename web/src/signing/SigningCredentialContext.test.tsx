@@ -9,14 +9,20 @@ import { Transaction } from '@mysten/sui/transactions';
 import { toBase64 } from '@mysten/sui/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// dApp Kit hands out UI-registry accounts; the wallet-standard feature must receive the wallet's own (raw) account.
+const RAW = new WeakSet<object>();
+const acct = (address: string) => { const raw = { address }; RAW.add(raw); return { address, raw }; };
 interface FakeWallet {
   name: string;
   isEnoki: boolean;
-  accounts: Array<{ address: string }>;
+  accounts: Array<{ address: string; raw: { address: string } }>;
   features: Record<string, unknown>;
 }
 const signPersonalMessageOf = (w: () => FakeWallet) =>
-  vi.fn(async ({ account }: { message: Uint8Array; account: { address: string } }) => ({ bytes: 'b', signature: `sig-by-${account.address}-via-${w().name}` }));
+  vi.fn(async ({ account }: { message: Uint8Array; account: { address: string } }) => {
+    if (!RAW.has(account)) throw new Error('account is not one of the wallet\'s own accounts');
+    return { bytes: 'b', signature: `sig-by-${account.address}-via-${w().name}` };
+  });
 
 let registered: FakeWallet[] = [];
 let currentAccount: { address: string } | null = null;
@@ -41,6 +47,9 @@ vi.mock('@mysten/enoki', () => ({
   isGoogleWallet: (w: FakeWallet) => w.isEnoki,
   getSession: async () => null,
 }));
+vi.mock('@wallet-standard/ui-registry', () => ({
+  getWalletAccountForUiWalletAccount: (a: { raw: object }) => a.raw,
+}));
 vi.mock('@wallet-standard/ui', () => ({
   getWalletFeature: (w: FakeWallet, name: string) => {
     if (!(name in w.features)) throw new Error(`feature ${name} missing on ${w.name}`);
@@ -54,6 +63,7 @@ import { fetchJson } from '../api/client';
 import { createAppQueryClient } from '../api/queryClient';
 import { AuthProvider } from '../auth/AuthContext';
 import { loginWithGoogle } from '../auth/loginWithGoogle';
+import { SigningRestore } from './SigningCredentialPicker';
 import { SigningCredentialProvider, signingStorageKey, useSigningCredential, type SigningCredentialValue } from './SigningCredentialContext';
 
 const GOOGLE = `0x${'1'.repeat(64)}`;
@@ -73,7 +83,7 @@ let googleWallet: FakeWallet;
 let slush: FakeWallet;
 let signTransaction: ReturnType<typeof vi.fn>;
 const mkWallet = (name: string, isEnoki: boolean, addresses: string[]): FakeWallet => {
-  const w: FakeWallet = { name, isEnoki, accounts: addresses.map((address) => ({ address })), features: {} };
+  const w: FakeWallet = { name, isEnoki, accounts: addresses.map(acct), features: {} };
   w.features['sui:signPersonalMessage'] = { signPersonalMessage: signPersonalMessageOf(() => w) };
   w.features['sui:signTransaction'] = { signTransaction: vi.fn() };
   w.features['standard:disconnect'] = { disconnect: vi.fn(async () => { w.accounts = []; }) };
@@ -212,7 +222,7 @@ describe('status', () => {
 
   it('a wallet exposing a different account than the selected address is walletNotAuthorized and is never asked to sign', async () => {
     // WHY: signing with "whatever account the wallet has" would attribute an approval to an address the user did not choose.
-    slush.accounts = [{ address: OTHER_EXT }];
+    slush.accounts = [acct(OTHER_EXT)];
     localStorage.setItem(KEY, EXT);
     mount();
     await settled(`${EXT}|walletNotAuthorized`);
@@ -225,7 +235,7 @@ describe('status', () => {
 
   it('an address exposed only by a wallet of the wrong kind does not count (an external wallet cannot stand in for the Google credential)', async () => {
     googleWallet.accounts = [];
-    slush.accounts = [{ address: GOOGLE }];
+    slush.accounts = [acct(GOOGLE)];
     mount();
     await settled(`${GOOGLE}|needsReauth`);
     await expect(latest.signPersonalMessage(new Uint8Array([1]))).rejects.toThrow();
@@ -237,7 +247,7 @@ describe('status', () => {
     localStorage.setItem(KEY, EXT);
     mount();
     await settled(`${EXT}|walletNotAuthorized`);
-    act(() => setRegistered([googleWallet, { ...slush, accounts: [{ address: EXT }] }]));
+    act(() => setRegistered([googleWallet, { ...slush, accounts: [acct(EXT)] }]));
     await settled(`${EXT}|ready`);
   });
 
@@ -300,7 +310,7 @@ describe('restore', () => {
   });
 
   it('walletNotAuthorized with several wallets: the one that is connected at all is asked again', async () => {
-    slush.accounts = [{ address: OTHER_EXT }];
+    slush.accounts = [acct(OTHER_EXT)];
     const other = mkWallet('Other', false, []);
     setRegistered([googleWallet, other, slush]);
     localStorage.setItem(KEY, EXT);
@@ -353,7 +363,10 @@ describe('signSponsoredBytes', () => {
 
   it('hands the sponsored transaction to the selected credential\'s wallet and returns its signature', async () => {
     const issued = await buildBytes(1_000_000);
-    txSpy(googleWallet).mockImplementation(async ({ account }: { account: { address: string } }) => ({ bytes: issued, signature: `tx-sig-by-${account.address}` }));
+    txSpy(googleWallet).mockImplementation(async ({ account }: { account: { address: string } }) => {
+      if (!RAW.has(account)) throw new Error('account is not one of the wallet\'s own accounts');
+      return { bytes: issued, signature: `tx-sig-by-${account.address}` };
+    });
     mount();
     await settled(`${GOOGLE}|ready`);
     let out!: { signature: string };
@@ -384,5 +397,38 @@ describe('signSponsoredBytes', () => {
     await settled(`${GOOGLE}|needsReauth`);
     await expect(latest.signSponsoredBytes(await buildBytes(1))).rejects.toThrow();
     expect(txSpy(googleWallet)).not.toHaveBeenCalled();
+  });
+});
+
+describe('SigningRestore while the account is not loaded', () => {
+  const mountRestore = () => {
+    const qc = createAppQueryClient({ retry: false });
+    return render(
+      <QueryClientProvider client={qc}><AuthProvider><SigningCredentialProvider><SigningRestore /></SigningCredentialProvider></AuthProvider></QueryClientProvider>,
+    );
+  };
+  const line = /no signing credential|expired for signing|not connected in this browser/;
+
+  it('shows no restore line while /auth/me is still loading', async () => {
+    // WHY: "no credential" is not known yet; the button would start a full Google re-login for nothing.
+    vi.spyOn(endpoints, 'getMe').mockReturnValue(new Promise(() => {}));
+    mountRestore();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText(line)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Sign in with Google again|Reconnect wallet/ })).toBeNull();
+  });
+
+  it('shows no restore line when the credentials could not be read (that is not a credential problem)', async () => {
+    // the shell's credential read is the first /auth/me call (child effects run first), the session check the second
+    vi.spyOn(endpoints, 'getMe').mockRejectedValueOnce(new Error('network')).mockResolvedValue(ME);
+    mountRestore();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it('shows the "no signing credential" line once loaded with no credential', async () => {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue({ ...ME, credentials: [] });
+    mountRestore();
+    expect(await screen.findByText('There is no signing credential for this account.')).toBeInTheDocument();
   });
 });

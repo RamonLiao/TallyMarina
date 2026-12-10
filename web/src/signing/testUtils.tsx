@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { SigningCredentialContext, type SigningCredential, type SigningCredentialValue, type SigningStatus } from './SigningCredentialContext';
+import { SigningCredentialContext, type SigningContextValue, type SigningCredential, type SigningStatus } from './SigningCredentialContext';
 import { credentialLabel } from './labels';
 
 export const GOOGLE_ADDRESS = `0x${'1'.repeat(64)}`;
@@ -15,9 +15,11 @@ export interface StubSigningProps {
   selected?: string;
   /** Default 'ready'. */
   status?: SigningStatus;
-  signPersonalMessage?: SigningCredentialValue['signPersonalMessage'];
-  signSponsoredBytes?: SigningCredentialValue['signSponsoredBytes'];
-  restore?: SigningCredentialValue['restore'];
+  signPersonalMessage?: SigningContextValue['signPersonalMessage'];
+  signSponsoredBytes?: SigningContextValue['signSponsoredBytes'];
+  restore?: SigningContextValue['restore'];
+  /** Whether the account's credentials have been read; default true. False hides the restore line. */
+  loaded?: boolean;
   children: ReactNode;
 }
 
@@ -26,20 +28,21 @@ export interface StubSigningProps {
  * credential (so a test can click a picker and see the result); everything else is what the props say.
  */
 export function StubSigningCredentialProvider({
-  available = [GOOGLE_CRED], selected, status = 'ready', signPersonalMessage, signSponsoredBytes, restore, children,
+  available = [GOOGLE_CRED], selected, status = 'ready', signPersonalMessage, signSponsoredBytes, restore, loaded = true, children,
 }: StubSigningProps) {
   const [picked, setPicked] = useState(selected ?? available[0]?.address ?? null);
-  const value = useMemo<SigningCredentialValue>(() => {
+  const value = useMemo<SigningContextValue>(() => {
     const credential = available.find((c) => c.address === picked) ?? available[0] ?? null;
     return {
       credential: credential && status !== 'none' ? credential : null,
       status: credential ? status : 'none',
       available,
       select: setPicked,
+      loaded,
       restore: restore ?? (async () => {}),
       signPersonalMessage: signPersonalMessage ?? (async () => ({ signature: `sig-by-${credential?.address}` })),
       signSponsoredBytes: signSponsoredBytes ?? (async () => ({ signature: `tx-sig-by-${credential?.address}` })),
     };
-  }, [available, picked, status, signPersonalMessage, signSponsoredBytes, restore]);
+  }, [available, picked, status, signPersonalMessage, signSponsoredBytes, restore, loaded]);
   return <SigningCredentialContext.Provider value={value}>{children}</SigningCredentialContext.Provider>;
 }

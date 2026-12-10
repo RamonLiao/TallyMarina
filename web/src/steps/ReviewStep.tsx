@@ -30,6 +30,9 @@ export function ReviewStep() {
   const [advice, setAdvice] = useState<CopilotAdvice | null>(null);
   const { status: signingStatus } = useSigningCredential();
   const approveArea = useRef<HTMLDivElement>(null);
+  // A "cannot sign" error was replaced by the restore action while the credential could not sign; once it can, drop it.
+  const resetDecide = decide.reset;
+  useEffect(() => { if (signingStatus === 'ready') resetDecide(); }, [signingStatus, resetDecide]);
 
   const current = (queue ?? [])[0];
   const empty = (queue ?? []).length === 0;

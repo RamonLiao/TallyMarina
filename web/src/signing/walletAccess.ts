@@ -6,8 +6,8 @@
  * one the design assumes: pick the registered wallet that exposes the credential's address and call ITS
  * `sui:signPersonalMessage` / `sui:signTransaction` feature with ITS account, never dApp Kit's current account.
  * Unverified, and the reason this seam is isolated:
- *   - V4: that signing through a wallet's own feature leaves dApp Kit's current account untouched, and that a real
- *     external wallet accepts the dApp Kit ui-account object as the `account` argument (Enoki compares `address` only).
+ *   - V4: that signing through a wallet's own feature leaves dApp Kit's current account untouched. The feature gets the
+ *     wallet's own account object (converted from the UI-registry one exactly as dApp Kit does), not the UI handle.
  *   - V1: that Enoki's `signTransaction` (which rebuilds the Transaction) returns the bytes it was given;
  *     `signTransactionWith` therefore compares them and the caller refuses to use a signature over other bytes.
  */
@@ -16,6 +16,8 @@ import { isEnokiWallet } from '@mysten/enoki';
 import { Transaction } from '@mysten/sui/transactions';
 import { fromBase64, normalizeSuiAddress } from '@mysten/sui/utils';
 import { getWalletFeature } from '@wallet-standard/ui';
+// Not a declared dependency of web: it is the package dApp Kit itself uses (dapp-kit-core depends on it), hoisted.
+import { getWalletAccountForUiWalletAccount } from '@wallet-standard/ui-registry';
 
 export interface WalletAccountRef { wallet: UiWallet; account: UiWalletAccount }
 
@@ -33,12 +35,13 @@ export function findAccountOwner(wallets: readonly UiWallet[], address: string, 
   return null;
 }
 
-type SignPersonalMessageFeature = { signPersonalMessage(i: { message: Uint8Array; account: UiWalletAccount; chain: `${string}:${string}` }): Promise<{ signature: string }> };
-type SignTransactionFeature = { signTransaction(i: { transaction: Transaction; account: UiWalletAccount; chain: `${string}:${string}` }): Promise<{ bytes: string; signature: string }> };
+type WalletStandardAccount = ReturnType<typeof getWalletAccountForUiWalletAccount>;
+type SignPersonalMessageFeature = { signPersonalMessage(i: { message: Uint8Array; account: WalletStandardAccount; chain: `${string}:${string}` }): Promise<{ signature: string }> };
+type SignTransactionFeature = { signTransaction(i: { transaction: Transaction; account: WalletStandardAccount; chain: `${string}:${string}` }): Promise<{ bytes: string; signature: string }> };
 
 export async function signPersonalMessageWith(ref: WalletAccountRef, message: Uint8Array, chain: `${string}:${string}`): Promise<{ signature: string }> {
   const feature = getWalletFeature(ref.wallet, 'sui:signPersonalMessage') as SignPersonalMessageFeature;
-  const { signature } = await feature.signPersonalMessage({ message, account: ref.account, chain });
+  const { signature } = await feature.signPersonalMessage({ message, account: getWalletAccountForUiWalletAccount(ref.account), chain });
   return { signature };
 }
 
@@ -54,7 +57,7 @@ const sameBytes = (a: string, b: string) => {
  */
 export async function signTransactionWith(ref: WalletAccountRef, bytesB64: string, chain: `${string}:${string}`): Promise<{ signature: string }> {
   const feature = getWalletFeature(ref.wallet, 'sui:signTransaction') as SignTransactionFeature;
-  const signed = await feature.signTransaction({ transaction: Transaction.from(bytesB64), account: ref.account, chain });
+  const signed = await feature.signTransaction({ transaction: Transaction.from(bytesB64), account: getWalletAccountForUiWalletAccount(ref.account), chain });
   if (!sameBytes(signed.bytes, bytesB64)) {
     throw new Error('The wallet signed different bytes than the server issued, so the signature was discarded. Nothing was submitted.');
   }

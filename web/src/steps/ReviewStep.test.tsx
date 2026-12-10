@@ -202,3 +202,16 @@ it('any other error is still shown even while the credential cannot sign', async
   await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('This approval was already submitted.');
 });
+
+it('after a restore the earlier "cannot sign" error does not come back as a dead red line', async () => {
+  // WHY: the error was hidden because the restore action replaced it; once the credential can sign again it must be gone, not revealed.
+  seed(new ApiClientError('NO_SIGNER', 'raw', 0));
+  const view = render(wrap(<ReviewStep />, { status: 'needsReauth' }));
+  await screen.findByText('e9');
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(endpoints.decide).toHaveBeenCalled());
+  expect(screen.queryByRole('alert')).toBeNull();
+  view.rerender(wrap(<ReviewStep />, { status: 'ready' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Google again' })).toBeNull());
+  expect(screen.queryByRole('alert')).toBeNull();
+});

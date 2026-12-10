@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Button } from '../components/ui';
-import { useSigningCredential, type SigningCredential } from './SigningCredentialContext';
+import { useSigningContext, useSigningCredential, type SigningCredential } from './SigningCredentialContext';
 import '../workspaces/settings/settings.css';
 
 /** One radio per credential of the account; choosing one applies at once (no Save). Shown only when there is a choice. */
@@ -35,12 +35,13 @@ const LINE: Record<'needsReauth' | 'none', string> = {
  * can sign. `focusTarget` names the sign button of the surface; it gets focus after a restore that completed.
  */
 export function SigningRestore({ focusTarget }: { focusTarget?(): HTMLElement | null | undefined }) {
-  const { status, credential, restore } = useSigningCredential();
+  const { status, credential, restore, loaded } = useSigningContext();
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
   const inFlight = useRef(false); // set synchronously: two quick clicks must open one sign-in
 
-  if (status === 'ready') return null;
+  // Until this account's credentials are known (loading, or the read failed) there is nothing to restore.
+  if (status === 'ready' || !loaded) return null;
 
   async function onRestore() {
     if (inFlight.current) return;

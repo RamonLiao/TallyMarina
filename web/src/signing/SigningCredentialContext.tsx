@@ -24,7 +24,9 @@ export interface SigningCredentialValue {
   signSponsoredBytes(bytesB64: string): Promise<{ signature: string }>;
 }
 
-export const SigningCredentialContext = createContext<SigningCredentialValue | null>(null);
+/** Internal: the hook's value plus whether this account's /auth/me has been read (not part of the documented hook shape). */
+export type SigningContextValue = SigningCredentialValue & { loaded: boolean };
+export const SigningCredentialContext = createContext<SigningContextValue | null>(null);
 
 export const signingStorageKey = (accountId: string) => `subledger.signingCredential.${accountId}`;
 
@@ -141,15 +143,20 @@ export function SigningCredentialProvider({ children }: { children: ReactNode })
     await dAppKit.connectWallet({ wallet: pool[0]! });
   }, [dAppKit]);
 
-  const value = useMemo<SigningCredentialValue>(
-    () => ({ credential, status, available, select, restore, signPersonalMessage, signSponsoredBytes }),
-    [credential, status, available, select, restore, signPersonalMessage, signSponsoredBytes],
+  const value = useMemo<SigningContextValue>(
+    () => ({ credential, status, available, select, restore, signPersonalMessage, signSponsoredBytes, loaded }),
+    [credential, status, available, select, restore, signPersonalMessage, signSponsoredBytes, loaded],
   );
   return <SigningCredentialContext.Provider value={value}>{children}</SigningCredentialContext.Provider>;
 }
 
-export function useSigningCredential(): SigningCredentialValue {
+export function useSigningContext(): SigningContextValue {
   const v = useContext(SigningCredentialContext);
   if (!v) throw new Error('useSigningCredential must be used inside <SigningCredentialProvider>');
   return v;
+}
+
+export function useSigningCredential(): SigningCredentialValue {
+  const { loaded: _loaded, ...value } = useSigningContext();
+  return value;
 }
