@@ -4,7 +4,7 @@ import { ApiClientError, describeApprovalError } from '../api/client';
 import { useEntityCtx } from '../app/EntityContext';
 import { CopilotDock } from '../components/chrome/CopilotDock';
 import { DecideForm } from '../components/data/DecideForm';
-import { useSigningCredential } from '../signing/SigningCredentialContext';
+import { useSigningContext } from '../signing/SigningCredentialContext';
 import { SigningRestore } from '../signing/SigningCredentialPicker';
 import type { CopilotAdvice } from '../api/types';
 import type { MascotPose } from '../components/chrome/Mascot';
@@ -28,11 +28,20 @@ export function ReviewStep() {
   const copilot = useCopilot();
   const decide = useDecide(entity?.id ?? '');
   const [advice, setAdvice] = useState<CopilotAdvice | null>(null);
-  const { status: signingStatus } = useSigningCredential();
+  const { status: signingStatus, loaded: signingLoaded } = useSigningContext();
   const approveArea = useRef<HTMLDivElement>(null);
-  // A "cannot sign" error was replaced by the restore action while the credential could not sign; once it can, drop it.
+  // A signer error is replaced by the restore action, and only while that action is actually shown (SigningRestore
+  // renders nothing until the account's credentials are loaded; hiding the error then would leave Approve silent).
+  const restoreShown = signingStatus !== 'ready' && signingLoaded;
+  const signerError = decide.isError && decide.error instanceof ApiClientError && SIGNER_ERRORS.has(decide.error.code);
+  // When the credential becomes ready, a signer error that was hidden must not appear as a stale red line.
+  // Only that error: a running approval or a real error is left alone.
   const resetDecide = decide.reset;
-  useEffect(() => { if (signingStatus === 'ready') resetDecide(); }, [signingStatus, resetDecide]);
+  const wasReady = useRef(signingStatus === 'ready');
+  useEffect(() => {
+    if (signingStatus === 'ready' && !wasReady.current && signerError) resetDecide();
+    wasReady.current = signingStatus === 'ready';
+  }, [signingStatus, signerError, resetDecide]);
 
   const current = (queue ?? [])[0];
   const empty = (queue ?? []).length === 0;
@@ -83,7 +92,7 @@ export function ReviewStep() {
           }
         />
         </div>
-        {decide.isError && !(signingStatus !== 'ready' && decide.error instanceof ApiClientError && SIGNER_ERRORS.has(decide.error.code)) && (
+        {decide.isError && !(restoreShown && signerError) && (
           <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(decide.error)}</p>
         )}
       </div>

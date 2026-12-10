@@ -152,7 +152,7 @@ export function SigningCredentialProvider({ children }: { children: ReactNode })
 
 export function useSigningContext(): SigningContextValue {
   const v = useContext(SigningCredentialContext);
-  if (!v) throw new Error('useSigningCredential must be used inside <SigningCredentialProvider>');
+  if (!v) throw new Error('useSigningCredential / SigningRestore must be used inside <SigningCredentialProvider>');
   return v;
 }
 

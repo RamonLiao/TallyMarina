@@ -16,7 +16,7 @@ import { isEnokiWallet } from '@mysten/enoki';
 import { Transaction } from '@mysten/sui/transactions';
 import { fromBase64, normalizeSuiAddress } from '@mysten/sui/utils';
 import { getWalletFeature } from '@wallet-standard/ui';
-// Not a declared dependency of web: it is the package dApp Kit itself uses (dapp-kit-core depends on it), hoisted.
+// The package dApp Kit itself uses for this conversion; declared in web/package.json.
 import { getWalletAccountForUiWalletAccount } from '@wallet-standard/ui-registry';
 
 export interface WalletAccountRef { wallet: UiWallet; account: UiWalletAccount }

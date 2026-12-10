@@ -215,3 +215,38 @@ it('after a restore the earlier "cannot sign" error does not come back as a dead
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Google again' })).toBeNull());
   expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it('credentials could not be read: Approve that cannot be signed still says why (no restore line is shown, so the error must be)', async () => {
+  // WHY: hiding the error is only allowed when the restore action replaces it; otherwise Approve silently does nothing.
+  seed(new ApiClientError('NO_SIGNER', 'raw', 0));
+  render(wrap(<ReviewStep />, { status: 'none', loaded: false }));
+  await screen.findByText('e9');
+  expect(screen.queryByRole('button', { name: 'Sign in with Google again' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Sign in again with Google to approve this action.');
+});
+
+it('an approval that is still running is not reset when the credential becomes ready', async () => {
+  // WHY: reset() detaches the running request: Approve would re-enable and its real result would never be shown.
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
+  vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
+  vi.spyOn(endpoints, 'decide').mockReturnValue(new Promise(() => {}));
+  const view = render(wrap(<ReviewStep />, { status: 'needsReauth' }));
+  await screen.findByText('e9');
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole('button', { name: 'Approving…' })).toBeDisabled();
+  view.rerender(wrap(<ReviewStep />, { status: 'ready' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Google again' })).toBeNull());
+  expect(screen.getByRole('button', { name: 'Approving…' })).toBeDisabled();
+});
+
+it('a real (non-signer) error is not cleared when the credential becomes ready', async () => {
+  seed(new ApiClientError('ACTION_NONCE_USED', 'raw', 409));
+  const view = render(wrap(<ReviewStep />, { status: 'needsReauth' }));
+  await screen.findByText('e9');
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This approval was already submitted.');
+  view.rerender(wrap(<ReviewStep />, { status: 'ready' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Google again' })).toBeNull());
+  expect(screen.getByRole('alert')).toHaveTextContent('This approval was already submitted.');
+});
