@@ -93,7 +93,10 @@ export interface ChainViewDTO {
   signers: ChainSignerDTO[];
   proposals: ChainProposalDTO[];
   unrecordedAnchors: boolean;
-  /** Unrevoked credentials of current members that could be proposed as a signer now (same rule as prepare); [] if not enabled. */
+  /**
+   * Unrevoked credentials of current members that could be proposed as a signer now (same rule as prepare); [] if not enabled.
+   * A viewer holding an address on the signer list sees all members' candidates; any other member sees only their own.
+   */
   addCandidates: AddCandidateDTO[];
   /** Votes an anchor proposal created now would need; null if the chain is not enabled. */
   anchorVotesNeeded: number | null;
@@ -309,7 +312,7 @@ function buildView(deps: ChainDeps, ent: EntityRow, accountId: string, state: Ch
     signers, proposals,
     // Set by the last reconciliation: anchors on chain this service has no row for (design §5.2).
     unrecordedAnchors: getUnrecordedAnchors(deps.db, ent.id),
-    addCandidates: addCandidates(deps, ent.id, state),
+    addCandidates: addCandidates(deps, ent.id, state, accountId, mine.some((a) => memberOfAddress(state, a) !== null)),
     anchorVotesNeeded: anchorVotesNeeded(state),
   };
 }
@@ -318,11 +321,12 @@ function buildView(deps: ChainDeps, ent: EntityRow, accountId: string, state: Ch
  * Credentials a signer may propose to add: each one must pass the very lookup prepare uses for proposeAddSigner
  * (unrevoked credential of a current member), and not be on the list or the target of an open add-signer proposal.
  */
-function addCandidates(deps: ChainDeps, entityId: string, state: ChainState): AddCandidateDTO[] {
+function addCandidates(deps: ChainDeps, entityId: string, state: ChainState, viewer: string, viewerIsSigner: boolean): AddCandidateDTO[] {
   const taken = new Set(state.signers.map((s) => s.address));
   for (const p of state.proposals) if (p.action.kind === 'addSigner') taken.add(p.action.address);
   const out: AddCandidateDTO[] = [];
   for (const m of listMembers(deps.db, entityId)) {
+    if (!viewerIsSigner && m.accountId !== viewer) continue; // non-signers learn nobody else's credential address
     for (const c of listCredentials(deps.db, m.accountId)) {
       const address = normalizeAddress(c.address);
       if (taken.has(address) || findCompanyCredentialOwner(deps.db, entityId, address) === null) continue;

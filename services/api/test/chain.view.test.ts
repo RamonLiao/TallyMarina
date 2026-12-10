@@ -123,3 +123,25 @@ describe('anchorVotesNeeded', () => {
     expect(before).toBe(2);
   });
 });
+
+describe('addCandidates: who sees other members\' credentials', () => {
+  it('a member who holds no signer address sees only their own candidates; a signer sees everyone\'s', async () => {
+    const { h, alice } = await enabled();
+    const bob = h.person('bob', 'bob@corp.test'); h.join(E, bob);
+    const carol = h.person('carol', 'carol@corp.test'); h.join(E, carol);
+    const second = h.credential(bob);
+    const asBob = await view(h, bob);
+    expect(asBob.addCandidates.map((c) => c.memberAccountId)).toEqual(['bob', 'bob']);
+    expect(asBob.addCandidates.map((c) => c.address).sort()).toEqual([n(bob.signers[0]!.address), n(second)].sort());
+    expect(JSON.stringify(asBob)).not.toContain(carol.signers[0]!.address.slice(2));
+    const asAlice = await view(h, alice);
+    expect(asAlice.addCandidates.map((c) => c.memberAccountId)).toEqual(['bob', 'bob', 'carol']);
+  });
+
+  it('a non-signer with no candidate credentials gets []', async () => {
+    const { h } = await enabled();
+    const bob = h.person('bob'); h.join(E, bob);
+    revokeCredential(h.db, 'bob', bob.signers[0]!.address, h.clock.ms);
+    expect((await view(h, bob)).addCandidates).toEqual([]);
+  });
+});
