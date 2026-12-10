@@ -509,3 +509,71 @@ export interface AddressRowDTO {
   addedAt: string;
   ownership: { verified: boolean; verifiedAt: string | null };
 }
+
+// ---- On-chain signer list and proposals (sub-project 1b; mirrors services/api/src/chain/chainService.ts) ----
+
+export interface MemberLabelDTO { memberAccountId: string | null; memberEmail: string | null }
+export interface ChainSignerDTO extends MemberLabelDTO {
+  address: string;
+  credentialKind: 'zklogin' | 'wallet' | null;
+  credentialRevoked: boolean;
+}
+export type ChainActionDTO =
+  | ({ kind: 'addSigner'; address: string } & MemberLabelDTO)
+  | { kind: 'removeSigner'; address: string }
+  | { kind: 'setThresholds'; admin: number; anchor: number }
+  | {
+      kind: 'anchor'; manifestHash: string; merkleRoot: string; periodId: string; baseSeq: number; supersedesSeq: number;
+      /** The company's snapshot with exactly this content; null = it matches none (approval is refused). */
+      snapshotId: string | null;
+    };
+export type ChainStaleReason = 'expired' | 'seqMoved' | 'superseded';
+export interface ChainProposalDTO {
+  id: string;
+  action: ChainActionDTO;
+  proposer: { address: string } & MemberLabelDTO;
+  approvals: ({ address: string; counted: boolean } & MemberLabelDTO)[];
+  expiresAt: string;
+  delayEndsAt: string | null;
+  votesHave: number;
+  votesNeeded: number;
+  iCanApprove: boolean;
+  iCanVeto: boolean;
+  iCanWithdraw: boolean;
+  iCanExecute: boolean;
+  iCanPrune: boolean;
+  staleReason: ChainStaleReason | null;
+}
+export interface AddCandidateDTO {
+  address: string; memberAccountId: string; memberEmail: string; credentialKind: 'zklogin' | 'wallet';
+}
+export interface ChainViewDTO {
+  enabled: boolean;
+  chainObjectId: string | null;
+  seq: number;
+  adminThreshold: number;
+  anchorThreshold: number;
+  signers: ChainSignerDTO[];
+  proposals: ChainProposalDTO[];
+  unrecordedAnchors: boolean;
+  /** A viewer holding an address on the signer list sees all members' candidates; any other member sees only their own. */
+  addCandidates: AddCandidateDTO[];
+  /** Votes an anchor proposal created now would need; null if the chain is not enabled. */
+  anchorVotesNeeded: number | null;
+}
+/** The anchor a chain transaction completed (server `AnchorDTO` of services/api/src/http/anchorService.ts). */
+export interface ChainAnchorResultDTO {
+  id: string; snapshotId: string; seq: number; link: string; digest: string; explorerUrl: string; anchoredAt: string;
+  proposalId: string | null; preparer: string | null; approvers: string[]; legacy: boolean;
+}
+export type ChainTxResultDTO =
+  | { status: 'SUCCEEDED'; chain: ChainViewDTO; anchor: ChainAnchorResultDTO | null }
+  | { status: 'SUBMITTED' };
+/** What the client may ask for; the server builds the transaction (it never accepts transaction content). */
+export type ClientIntent =
+  | { kind: 'createChain' }
+  | { kind: 'proposeAddSigner'; credentialAddress: string }
+  | { kind: 'proposeRemoveSigner'; address: string }
+  | { kind: 'proposeSetThresholds'; admin: number; anchor: number }
+  | { kind: 'proposeAnchor'; snapshotId: string }
+  | { kind: 'approve' | 'withdraw' | 'veto' | 'executeMatured' | 'prune'; proposalId: string };

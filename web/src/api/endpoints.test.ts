@@ -35,3 +35,33 @@ it('getAnchors passes idempotencyKey as a query param', async () => {
   await api.getAnchors('acme:pilot-001', 'key-1');
   expect(String(spy.mock.calls[0]![0])).toContain('idempotencyKey=key-1');
 });
+
+// ---- Chain: the view and the two-step sponsored transaction ----
+const VIEW = { enabled: true, chainObjectId: '0xc', seq: 0, adminThreshold: 2, anchorThreshold: 1, signers: [], proposals: [], unrecordedAnchors: false, addCandidates: [], anchorVotesNeeded: 1 };
+
+it('getChainView reads the view of the company and refuses an answer of the wrong shape', async () => {
+  mockOnce(VIEW);
+  expect((await api.getChainView('e 1')).enabled).toBe(true);
+  mockOnce({ enabled: true });
+  await expect(api.getChainView('e1')).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+  mockOnce(null);
+  await expect(api.getChainView('e1')).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+});
+
+it('prepareChainTx posts sender and intent as they are and returns bytes and digest; an answer without a digest is refused', async () => {
+  const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ bytes: 'B', digest: 'D' }), { status: 200 }));
+  expect(await api.prepareChainTx('e1', { sender: '0x1', intent: { kind: 'createChain' } })).toEqual({ bytes: 'B', digest: 'D' });
+  expect(String(spy.mock.calls[0]![0])).toMatch(/\/entities\/e1\/chain\/tx$/);
+  expect(JSON.parse(String((spy.mock.calls[0]![1] as RequestInit).body))).toEqual({ sender: '0x1', intent: { kind: 'createChain' } });
+  mockOnce({ bytes: 'B' });
+  await expect(api.prepareChainTx('e1', { sender: '0x1', intent: { kind: 'createChain' } })).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+});
+
+it('executeChainTx: 200 is the settled result, 202 is SUBMITTED (not an error)', async () => {
+  mockOnce({ status: 'SUCCEEDED', chain: VIEW, anchor: null });
+  expect((await api.executeChainTx('e1', { digest: 'D', signature: 'S' })).status).toBe('SUCCEEDED');
+  mockOnce({ status: 'SUBMITTED' }, 202);
+  expect(await api.executeChainTx('e1', { digest: 'D', signature: 'S' })).toEqual({ status: 'SUBMITTED' });
+  mockOnce({ status: 'WHAT' });
+  await expect(api.executeChainTx('e1', { digest: 'D', signature: 'S' })).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+});

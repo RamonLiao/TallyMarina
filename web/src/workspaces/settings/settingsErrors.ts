@@ -1,4 +1,5 @@
 import { ApiClientError } from '../../api/client';
+import { describeChainError } from '../../api/chain';
 
 const MESSAGES: Record<string, string> = {
   ALREADY_INVITED: 'That person is already a member or already invited.',
@@ -9,9 +10,19 @@ const MESSAGES: Record<string, string> = {
   INVALID_SIGNATURE: 'The wallet signature could not be verified.',
 };
 
+/** Codes of the chain routes: their copy lives with the chain actions (`describeChainError`). */
+const CHAIN_CODES = new Set([
+  'NOT_A_SIGNER', 'CREDENTIAL_NOT_OWNED', 'INTENT_STATE_MISMATCH', 'CHAIN_TX_ABORTED', 'SPONSOR_UNAVAILABLE', 'RATE_LIMITED',
+  'CHAIN_NOT_PROVISIONED', 'ANCHOR_SUPERSEDED', 'UNKNOWN_CHAIN_TX', 'CHAIN_UNREACHABLE',
+]);
+
 /** The one place the company/settings area turns an error into UI copy. */
 export function describeSettingsError(e: unknown): string {
   if (e instanceof ApiClientError && Object.hasOwn(MESSAGES, e.code)) return MESSAGES[e.code]!;
+  // Removing a member or leaving is refused while they are on the signer list or a proposal to add them is open; the
+  // server's sentence says which, so it is shown as it is.
+  if (e instanceof ApiClientError && e.code === 'MEMBER_IS_SIGNER' && e.message) return e.message;
+  if (e instanceof ApiClientError && CHAIN_CODES.has(e.code)) return describeChainError(e);
   return (e instanceof Error && e.message) || 'Something went wrong. Try again.';
 }
 

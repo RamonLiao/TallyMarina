@@ -13,6 +13,8 @@ import {
   useRunRules,
   useConfirmAnchor,
   useDisposition,
+  useLinkWallet,
+  useRevokeCredential,
   qk,
 } from './hooks';
 import * as endpoints from './endpoints';
@@ -229,4 +231,20 @@ it('useDecide: a cancelled signature errors without applying anything — no fin
   await act(async () => { result.current.mutate({ eventId: 'ev-1', finalEventType: 'T', finalPurpose: 'P' }); });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   cleanupSignedServer();
+});
+
+// The signer list offers "credentials that could be added" and marks removed ones; both change with the account's credentials.
+it('linking or removing a signing credential refreshes the account AND the chain view', async () => {
+  vi.spyOn(endpoints, 'postCredentialChallenge').mockResolvedValue({ nonce: 'n', statement: 's', expiresAt: 1 });
+  vi.spyOn(endpoints, 'bindCredential').mockResolvedValue({ address: '0x1', kind: 'wallet' });
+  vi.spyOn(endpoints, 'revokeCredential').mockResolvedValue(undefined);
+  const { qc, wrapper } = makeWrapper();
+  const spy = vi.spyOn(qc, 'invalidateQueries');
+  const link = renderHook(() => useLinkWallet(), { wrapper });
+  await act(async () => { await link.result.current.mutateAsync({ address: '0x1', sign: async () => 'sig' }); });
+  const revoke = renderHook(() => useRevokeCredential(), { wrapper });
+  await act(async () => { await revoke.result.current.mutateAsync('0x1'); });
+  const keys = spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey));
+  expect(keys.filter((k) => k === JSON.stringify(['me']))).toHaveLength(2);
+  expect(keys.filter((k) => k === JSON.stringify(['chain']))).toHaveLength(2);
 });

@@ -37,3 +37,54 @@
 .st-restore .st-note { color: var(--ink); overflow-wrap: anywhere; }
 /* Inside a plain .card (the Review step) there is no flex gap to space the restore line. */
 .card > .st-restore, .card > .st-error { margin-bottom: var(--space-2); }
+
+/* On-chain signers (Task 10). */
+.st-soft { color: var(--ink-soft); }
+.st-when { font-family: var(--font-mono); font-size: var(--text-sm); }
+.st-select { max-width: 100%; min-width: 0; }
+/* "Needs you", not "broken": the blocked notice and the removal warning for the person being removed. */
+.st-blocked {
+  display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-width: 0;
+  padding: var(--space-1) var(--space-2); border-left: 3px solid var(--warn); border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 8%, var(--paper-card)); color: var(--ink); font-size: var(--text-sm);
+}
+.st-blocked .st-note { color: var(--ink); overflow-wrap: anywhere; }
+.st-kv { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 4px var(--space-2); margin: 0; }
+.st-kv dt { color: var(--ink-soft); font-size: var(--text-sm); }
+.st-kv dd { margin: 0; color: var(--ink); font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.st-submitted { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.st-submitted .st-note { overflow-wrap: anywhere; }
+/* The proposal list: one hairline frame, rows stack by the list's own width. */
+.st-proposals { list-style: none; margin: 0; padding: 0; container-type: inline-size; }
+.st-proposal {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-1) var(--space-2);
+  padding: var(--space-2); border: 1px solid var(--paper-line); background: var(--paper-card); min-width: 0;
+}
+.st-proposal + .st-proposal { border-top: 0; }
+.st-proposal:first-child { border-top-left-radius: var(--radius-md); border-top-right-radius: var(--radius-md); }
+.st-proposal:last-child { border-bottom-left-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
+.st-proposal--stale .st-proposal__body { color: var(--ink-soft); }
+.st-proposal--stale .st-proposal__what { font-weight: 500; }
+.st-proposal__body { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.st-proposal__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin: 0; }
+.st-proposal__what { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.st-proposal__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+.st-proposal__confirm, .st-proposal__msg, .st-proposal > .st-submitted { grid-column: 1 / -1; }
+.st-proposal .st-note { overflow-wrap: anywhere; }
+@container (max-width: 519px) {
+  .st-proposal { grid-template-columns: minmax(0, 1fr); border-left: 0; border-right: 0; border-radius: 0; }
+  .st-proposal__actions { justify-content: flex-end; }
+}
+/* Amber badges carry ink text: the warn colour on its own tint is about 2.8:1. Badge.module.css is untouched. */
+.st-proposal .st-badge-ink { color: var(--ink); }
+/* Opens under whatever opened it: it reads as the row opening, not as a dialog. */
+.st-signconfirm {
+  display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
+  padding: var(--space-2); border-top: 1px solid var(--paper-line);
+  background: color-mix(in srgb, var(--paper-line) 25%, var(--paper-card));
+}
+.st-signconfirm__title { margin: 0; font-size: var(--text-sm); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.st-signconfirm .st-note { overflow-wrap: anywhere; }
+.st-signconfirm__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
+/* aria-disabled buttons keep focus and clicks, so they look disabled themselves. */
+.st-panel button[aria-disabled="true"], .st-signconfirm button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }

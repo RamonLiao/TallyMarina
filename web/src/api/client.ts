@@ -70,7 +70,7 @@ function isNoWalletError(e: unknown): boolean {
     /^No account with address \S+ (?:is connected to|is authorized for) /.test(e.message);
 }
 
-function isUserRejection(e: unknown): boolean {
+export function isUserRejection(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
   const ctx = (e as { context?: { __code?: unknown } }).context;
   if (e.name === 'WalletStandardError' && ctx?.__code === WALLET_STANDARD_USER_REJECTED) return true;
