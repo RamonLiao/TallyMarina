@@ -12,11 +12,11 @@ const fixture = require('../src/fixtures/acme-pilot-001.events.json') as unknown
 import { loadConfig } from '../src/config.js';
 import type { FixtureBundle } from '../src/deps/ingestion.js';
 import { insertSnapshot } from '../src/store/snapshotStore.js';
-import { insertEntity } from '../src/store/entityStore.js';
-import { deriveEntityRef } from '../src/deps/anchorSvc.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
-import { buildSessionApp } from './helpers/app.js';
+import { buildSessionApp, type TestApp } from './helpers/app.js';
+import { buildChainApp, createCompany } from './support/chainApp.js';
+import type { FakeChain } from './support/fakeChain.js';
 
 // Fixture recon breaks that need dismissal before any snapshot can proceed.
 const RECON_BREAKS = [
@@ -268,6 +268,22 @@ describe('REST contract', () => {
     expect((second.json() as { error: { code: string } }).error.code).toBe('ALREADY_ANCHORED');
   });
 
+  it('re-freeze with the same books while the snapshot is PENDING_REVIEW returns that snapshot as it stands (1b)', async () => {
+    // WHY: its anchor proposal is waiting for approval. "Already anchored" would be false, and a new version would
+    // supersede the one under review for no change in content.
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
+    dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
+    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2');
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    const { snapshot } = first.json() as { snapshot: { id: string; seq: number } };
+    db.prepare("UPDATE snapshots SET status='PENDING_REVIEW', proposal_id='7' WHERE id=?").run(snapshot.id);
+    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    expect(second.statusCode).toBe(200);
+    expect((second.json() as { snapshot: { id: string; seq: number; status: string } }).snapshot).toMatchObject({ id: snapshot.id, seq: snapshot.seq, status: 'PENDING_REVIEW' });
+  });
+
   it('GET /entities/:id/journal returns JournalDTO shape', async () => {
     // Run through classify → run-rules first
     await app.inject({ method: 'POST', url: '/events/evt-001/classify', payload: {} });
@@ -300,16 +316,18 @@ describe('REST contract', () => {
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
   });
 
-  it('POST /entities/:id/anchor/prepare returns 400 if params missing', async () => {
-    const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/anchor/prepare', payload: {} });
-    expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+  it('POST /entities/:id/chain/tx and /chain/tx/execute return 400 if params missing (anchoring goes through them, 1b)', async () => {
+    for (const url of ['/entities/acme:pilot-001/chain/tx', '/entities/acme:pilot-001/chain/tx/execute']) {
+      const r = await app.inject({ method: 'POST', url, payload: {} });
+      expect(r.statusCode).toBe(400);
+      expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+    }
   });
 
-  it('POST /entities/:id/anchor/confirm returns 400 if params missing', async () => {
-    const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/anchor/confirm', payload: {} });
-    expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+  it('the old anchor/prepare and anchor/confirm routes are gone (404)', async () => {
+    for (const url of ['/entities/acme:pilot-001/anchor/prepare', '/entities/acme:pilot-001/anchor/confirm']) {
+      expect((await app.inject({ method: 'POST', url, payload: {} })).statusCode).toBe(404);
+    }
   });
 
   it('GET /entities/:id/anchors returns empty anchors list', async () => {
@@ -320,20 +338,17 @@ describe('REST contract', () => {
     expect(body.inclusionProof).toBeNull();
   });
 
-  // I3: null adapter → 502 CHAIN_UNREACHABLE (fail-closed, no null-deref TypeError)
-  it('I3: anchor/prepare with null adapter → 502 CHAIN_UNREACHABLE envelope', async () => {
+  // I3: no chain adapter configured → 502 CHAIN_UNREACHABLE (fail-closed, no null-deref TypeError)
+  it('I3: a company with a chain and no chain adapter → GET chain and proposeAnchor answer 502 CHAIN_UNREACHABLE envelopes', async () => {
+    db.prepare("UPDATE entities SET chain_object_id = ? WHERE id = 'acme:pilot-001'").run('0x' + '12'.repeat(32));
+    insertSnapshot(db, { id: 'snap-x', entityId: 'acme:pilot-001', periodId: '2026-Q2', manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), leafCount: 1, supersedesSeq: 0, seq: 1 });
+    const view = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/chain' });
+    expect(view.statusCode).toBe(502);
+    expect((view.json() as { error: { code: string } }).error.code).toBe('CHAIN_UNREACHABLE');
+    const signer = (app as unknown as { session: { signer: { address: string } } }).session.signer.address;
     const r = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/anchor/prepare',
-      payload: { snapshotId: 'snap-x', walletAddress: '0x' + '11'.repeat(32) },
-    });
-    expect(r.statusCode).toBe(502);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('CHAIN_UNREACHABLE');
-  });
-
-  it('I3: anchor/confirm with null adapter → 502 CHAIN_UNREACHABLE envelope', async () => {
-    const r = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/anchor/confirm',
-      payload: { snapshotId: 'snap-x', digest: 'D', expectedSeq: 1 },
+      method: 'POST', url: '/entities/acme:pilot-001/chain/tx',
+      payload: { sender: signer, intent: { kind: 'proposeAnchor', snapshotId: 'snap-x' } },
     });
     expect(r.statusCode).toBe(502);
     expect((r.json() as { error: { code: string } }).error.code).toBe('CHAIN_UNREACHABLE');
@@ -364,142 +379,62 @@ describe('REST contract', () => {
   });
 });
 
-// ---- Anchor route tests with working fakeAdapter (I1, I2) ----
-const PKG_ID = '0x' + 'af'.repeat(32);
-const CHAIN_OBJ = '0x' + '12'.repeat(32);
-const CAP_OBJ = '0x' + '34'.repeat(32);
-const WALLET_ADDR = '0x' + '56'.repeat(32);
-const VALID_HASH = 'ab'.repeat(32);
-const VALID_ROOT = 'cd'.repeat(32);
-const ANCHOR_ENTITY = 'anchor-test-entity';
-
-const cfgAnchor = loadConfig({
-  SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'g',
-  ANCHOR_PACKAGE_ID: PKG_ID,
-  ANCHOR_ORIGINAL_PACKAGE_ID: '0x' + '78'.repeat(32),
-  ENTITY_ID: ANCHOR_ENTITY, ENTITY_CHAIN_ID: CHAIN_OBJ, ENTITY_CAP_ID: CAP_OBJ,
-  GEMINI_API_KEY: 'k', AI_MODEL_CLASSIFY: 'm', AI_MODEL_COPILOT: 'm',
-  AI_CONFIDENCE_THRESHOLD: '0.85', PORT: '8787', DB_PATH: ':memory:',
-  EXPLORER_BASE: 'https://suiscan.xyz/testnet',
-});
-
-function buildFakeAdapter(over: Partial<{ seq: bigint; seqMismatch: boolean }> = {}) {
-  const seq = over.seq ?? 0n;
-  const headSeq = over.seqMismatch ? seq + 99n : seq + 1n;
-  return {
-    async getChainState() {
-      return { entityRef: deriveEntityRef(ANCHOR_ENTITY), latestLink: new Uint8Array(32), seq, capEpoch: 0n };
-    },
-    async getCapOwner() { return WALLET_ADDR; },
-    async waitForTransaction() { return; },
-    async getAnchorEvent() { return { seq: headSeq, link: new Uint8Array([7]) }; },
-  } as never;
-}
-
-describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
-  let anchorDb: Db;
-  let anchorApp: FastifyInstance;
+// ---- Anchoring over HTTP with the fake chain/sponsor (I1, I2, M2) — 1b: proposeAnchor through /chain/tx ----
+describe('anchor routes (I1, I2) — through the chain routes', () => {
+  let chainApp: TestApp;
+  let fake: FakeChain;
+  let id: string;
+  const tx = (payload: unknown) => chainApp.inject({ method: 'POST', url: `/entities/${id}/chain/tx`, payload: payload as object });
+  const execute = (digest: string) => chainApp.inject({ method: 'POST', url: `/entities/${id}/chain/tx/execute`, payload: { digest, signature: 'sig' } });
 
   beforeEach(async () => {
-    anchorDb = openDb(':memory:');
-    insertEntity(anchorDb, {
-      id: ANCHOR_ENTITY, displayName: 'Anchor Test', chainObjectId: CHAIN_OBJ,
-      capObjectId: CAP_OBJ, originalPackageId: '0x' + '78'.repeat(32),
-    });
-    insertSnapshot(anchorDb, {
-      id: 'snap-anchor-1', entityId: ANCHOR_ENTITY, periodId: '2026-Q2',
-      manifestJson: '{}', manifestHash: VALID_HASH, merkleRoot: VALID_ROOT,
+    ({ app: chainApp, fake } = await buildChainApp());
+    id = await createCompany(chainApp, 'Anchor Test');
+    const created = await tx({ sender: chainApp.session.signer.address, intent: { kind: 'createChain' } });
+    await execute(created.json().digest);
+    insertSnapshot(chainApp._db, {
+      id: 'snap-anchor-1', entityId: id, periodId: '2026-Q2',
+      manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32),
       leafCount: 1, supersedesSeq: 0, seq: 1,
     });
-    anchorApp = buildSessionApp({
-      db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
-      anchorAdapter: buildFakeAdapter(),
-      mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
-    });
-    await anchorApp.ready();
   });
 
-  // I1: CLIENT_HASH_REJECTED — route rejects client-supplied hash fields
-  it('I1: prepare with manifestHash in body → 400 CLIENT_HASH_REJECTED', async () => {
-    const r = await anchorApp.inject({
-      method: 'POST', url: `/entities/${ANCHOR_ENTITY}/anchor/prepare`,
-      payload: { snapshotId: 'snap-anchor-1', walletAddress: WALLET_ADDR, manifestHash: 'deadbeef'.repeat(8) },
-    });
-    expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('CLIENT_HASH_REJECTED');
+  // I1: the client cannot supply hashes — the intent schema refuses the fields outright (was CLIENT_HASH_REJECTED)
+  it('I1: proposeAnchor with manifestHash or merkleRoot in the intent → 400 VALIDATION, nothing sponsored', async () => {
+    const before = fake.sponsorCalls;
+    for (const extra of [{ manifestHash: 'deadbeef'.repeat(8) }, { merkleRoot: 'cafebabe'.repeat(8) }]) {
+      const r = await tx({ sender: chainApp.session.signer.address, intent: { kind: 'proposeAnchor', snapshotId: 'snap-anchor-1', ...extra } });
+      expect(r.statusCode).toBe(400);
+      expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+    }
+    expect(fake.sponsorCalls).toBe(before);
   });
 
-  it('I1: prepare with merkleRoot in body → 400 CLIENT_HASH_REJECTED', async () => {
-    const r = await anchorApp.inject({
-      method: 'POST', url: `/entities/${ANCHOR_ENTITY}/anchor/prepare`,
-      payload: { snapshotId: 'snap-anchor-1', walletAddress: WALLET_ADDR, merkleRoot: 'cafebabe'.repeat(8) },
-    });
-    expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('CLIENT_HASH_REJECTED');
-  });
-
-  // I2: prepare returns expected shape
-  it('I2: prepare returns {txKind, expectedSeq, chainId, capId}', async () => {
-    const r = await anchorApp.inject({
-      method: 'POST', url: `/entities/${ANCHOR_ENTITY}/anchor/prepare`,
-      payload: { snapshotId: 'snap-anchor-1', walletAddress: WALLET_ADDR },
-    });
+  // I2: prepare → {bytes, digest}; execute → {status, chain, anchor: AnchorDTO}
+  it('I2: prepare returns {bytes, digest}; execute returns the anchor (one-person company)', async () => {
+    const r = await tx({ sender: chainApp.session.signer.address, intent: { kind: 'proposeAnchor', snapshotId: 'snap-anchor-1' } });
     expect(r.statusCode).toBe(200);
-    const body = r.json() as { txKind: string; expectedSeq: number; chainId: string; capId: string };
-    expect(typeof body.txKind).toBe('string');
-    expect(body.expectedSeq).toBe(1);
-    expect(body.chainId).toBe(CHAIN_OBJ);
-    expect(body.capId).toBe(CAP_OBJ);
+    const { bytes, digest } = r.json() as { bytes: string; digest: string };
+    expect([typeof bytes, typeof digest]).toEqual(['string', 'string']);
+    const done = await execute(digest);
+    expect(done.statusCode).toBe(200);
+    const body = done.json() as { status: string; anchor: { digest: string; explorerUrl: string; seq: number; legacy: boolean; approvers: string[] } };
+    expect(body.status).toBe('SUCCEEDED');
+    expect(body.anchor.digest).toBe(digest);
+    expect(body.anchor.explorerUrl).toContain(`/tx/${digest}`);
+    expect([typeof body.anchor.seq, body.anchor.legacy, body.anchor.approvers.length]).toEqual(['number', false, 1]);
+    const list = (await chainApp.inject({ method: 'GET', url: `/entities/${id}/anchors` })).json() as { anchors: { digest: string; legacy: boolean; preparer: string }[] };
+    expect(list.anchors.map((a) => [a.digest, a.legacy])).toEqual([[digest, false]]);
   });
+});
 
-  // I2: confirm with matching seq returns AnchorDTO — adapter must return seq=1 (matching expectedSeq=1)
-  it('I2: confirm with matching seq returns {anchor: AnchorDTO}', async () => {
-    const confirmApp = buildSessionApp({
-      db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
-      anchorAdapter: buildFakeAdapter({ seq: 1n }), // getChainState returns seq=1, expectedSeq=1
-      mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
-    });
-    await confirmApp.ready();
-    const r = await confirmApp.inject({
-      method: 'POST', url: `/entities/${ANCHOR_ENTITY}/anchor/confirm`,
-      payload: { snapshotId: 'snap-anchor-1', digest: 'DIGEST-OK', expectedSeq: 1 },
-    });
-    expect(r.statusCode).toBe(200);
-    const body = r.json() as { anchor: { digest: string; explorerUrl: string; seq: number } };
-    expect(body.anchor.digest).toBe('DIGEST-OK');
-    expect(body.anchor.explorerUrl).toContain('/tx/DIGEST-OK');
-    expect(typeof body.anchor.seq).toBe('number');
-  });
-
-  // I2: confirm with seq mismatch → 409 SEQ_MISMATCH; snapshot stays FROZEN
-  it('I2: confirm with seq mismatch → 409 SEQ_MISMATCH; snapshot stays FROZEN', async () => {
-    const mismatchApp = buildSessionApp({
-      db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
-      anchorAdapter: buildFakeAdapter({ seqMismatch: true }),
-      mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
-      memory: new OffMemory(),
-    });
-    await mismatchApp.ready();
-    const r = await mismatchApp.inject({
-      method: 'POST', url: `/entities/${ANCHOR_ENTITY}/anchor/confirm`,
-      payload: { snapshotId: 'snap-anchor-1', digest: 'DIGEST-MISMATCH', expectedSeq: 1 },
-    });
-    expect(r.statusCode).toBe(409);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('SEQ_MISMATCH');
-    // Snapshot must still be FROZEN
-    const { getSnapshot: getSnap } = await import('../src/store/snapshotStore.js');
-    const snap = getSnap(anchorDb, 'snap-anchor-1');
-    expect(snap?.status).toBe('FROZEN');
-  });
-
+describe('M2: generic 500 envelope', () => {
   // M2: 500 handler sends generic message, not err.message
   it('M2: 500 error envelope has generic "Internal error" message (not raw err.message)', async () => {
     // Cause an unhandled error by making the mutex throw a plain Error (not ApiError/AnchorError/StateError/SnapshotError)
     const throwingApp = buildSessionApp({
-      db: anchorDb, cfg: cfgAnchor, classifyClient: classifyClient, copilotClient: classifyClient,
-      anchorAdapter: buildFakeAdapter(),
+      db: openDb(':memory:'), cfg, classifyClient: classifyClient, copilotClient: classifyClient,
+      anchorAdapter: null as never,
       mutex: {
         run: (_k: string, _fn: () => Promise<never>) => {
           throw new Error('SECRET internal message do not expose');
@@ -508,9 +443,10 @@ describe('anchor routes (I1, I2) — with working fakeAdapter', () => {
       memory: new OffMemory(),
     });
     await throwingApp.ready();
+    const created = await throwingApp.inject({ method: 'POST', url: '/entities', payload: { displayName: 'M2' } });
     const r = await throwingApp.inject({
-      method: 'POST', url: `/entities/${ANCHOR_ENTITY}/anchor/prepare`,
-      payload: { snapshotId: 'snap-anchor-1', walletAddress: WALLET_ADDR },
+      method: 'POST', url: `/entities/${created.json().entity.id}/chain/tx`,
+      payload: { sender: throwingApp.session.signer.address, intent: { kind: 'createChain' } },
     });
     expect(r.statusCode).toBe(500);
     const body = r.json() as { error: { message: string; code: string } };

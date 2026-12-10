@@ -13,7 +13,7 @@ function manifest(root: string) {
     policyVersions: ['demo-ps-1'], createdAtLogical: 100,
   };
 }
-function seed(db: Db) { insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0xp' }); }
+function seed(db: Db) { insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0xp' }); }
 
 describe('SqliteSnapshotRepo — AuditSnapshotRepo contract', () => {
   let db: Db;

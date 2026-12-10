@@ -324,6 +324,7 @@ export function makeFakeChain(o: { now: () => number }): FakeChain {
       const s = sponsored.get(digest);
       if (!s) throw new Error('fakeChain: unknown digest');
       if (!signature) throw new Error('fakeChain: missing signature');
+      if (outcomes.has(digest)) return; // a digest lands once; executing it again changes nothing on chain
       const { m, code } = mode; mode = { m: 'ok', code: 'EProposalNotFound' };
       if (m === 'neverLands') throw new Error('enoki: timeout');
       if (m === 'aborts') { outcomes.set(digest, { status: 'aborted', abortCode: code, sender: s.sender }); return; }

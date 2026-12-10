@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS entities (
   original_package_id TEXT,
   chain_enabled_by TEXT,
   chain_enabled_at TEXT,
-  chain_enabled_digest TEXT
+  chain_enabled_digest TEXT,
+  unrecorded_anchors INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -45,8 +46,11 @@ CREATE TABLE IF NOT EXISTS snapshots (
   affected_amount_estimate TEXT,
   restatement_requested_by TEXT,
   restatement_approved_by TEXT,
+  proposal_id TEXT,
   UNIQUE (entity_id, period_id, seq)
 );
+-- package_id: the package (call-target id) the anchor was made under; rows of another package are legacy (1b §9).
+-- The unique index on (entity_id, package_id, seq) is created in db.ts, after the one-time migration adds the column.
 CREATE TABLE IF NOT EXISTS anchors (
   id TEXT PRIMARY KEY,
   entity_id TEXT NOT NULL REFERENCES entities(id),
@@ -55,7 +59,11 @@ CREATE TABLE IF NOT EXISTS anchors (
   link TEXT NOT NULL,
   digest TEXT NOT NULL,
   explorer_url TEXT NOT NULL,
-  anchored_at TEXT NOT NULL
+  anchored_at TEXT NOT NULL,
+  package_id TEXT,
+  proposal_id TEXT,
+  preparer TEXT,
+  approvers_json TEXT
 );
 CREATE TABLE IF NOT EXISTS exception_disposition (
   category    TEXT NOT NULL,

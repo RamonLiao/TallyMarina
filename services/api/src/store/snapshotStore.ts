@@ -9,6 +9,8 @@ export interface SnapshotRow {
   restatementReasonCode: string | null; restatementReason: string | null;
   affectedAmountEstimate: string | null;
   restatementRequestedBy: string | null; restatementApprovedBy: string | null;
+  /** The open anchor proposal (u64, decimal) while PENDING_REVIEW; kept once ANCHORED; null otherwise. */
+  proposalId: string | null;
 }
 
 function rowFrom(r: Record<string, unknown>): SnapshotRow {
@@ -23,13 +25,14 @@ function rowFrom(r: Record<string, unknown>): SnapshotRow {
     affectedAmountEstimate: (r.affected_amount_estimate as string | null) ?? null,
     restatementRequestedBy: (r.restatement_requested_by as string | null) ?? null,
     restatementApprovedBy: (r.restatement_approved_by as string | null) ?? null,
+    proposalId: (r.proposal_id as string | null) ?? null,
   };
 }
 
 export function insertSnapshot(
   db: Db,
   r: Omit<SnapshotRow, 'status' | 'restatementReasonCode' | 'restatementReason'
-    | 'affectedAmountEstimate' | 'restatementRequestedBy' | 'restatementApprovedBy'>
+    | 'affectedAmountEstimate' | 'restatementRequestedBy' | 'restatementApprovedBy' | 'proposalId'>
     & {
       status?: SnapshotStatus;
       restatementReasonCode?: string | null; restatementReason?: string | null;
@@ -81,6 +84,28 @@ export function setSnapshotStatus(db: Db, id: string, to: SnapshotStatus): void 
   if (!cur) throw new Error(`SNAPSHOT_NOT_FOUND: ${id}`);
   assertSnapshotTransition(cur.status, to);
   db.prepare('UPDATE snapshots SET status=? WHERE id=?').run(to, id);
+}
+
+/** FROZEN -> PENDING_REVIEW with the anchor proposal that now waits for approval. */
+export function markSnapshotPendingReview(db: Db, id: string, proposalId: string): void {
+  setSnapshotStatus(db, id, 'PENDING_REVIEW');
+  db.prepare('UPDATE snapshots SET proposal_id = ? WHERE id = ?').run(proposalId, id);
+}
+
+/** PENDING_REVIEW -> FROZEN: the proposal left the chain without anchoring this snapshot; it may be submitted again. */
+export function revertSnapshotToFrozen(db: Db, id: string): void {
+  setSnapshotStatus(db, id, 'FROZEN');
+  db.prepare('UPDATE snapshots SET proposal_id = NULL WHERE id = ?').run(id);
+}
+
+export function listSnapshotsByStatus(db: Db, entityId: string, status: SnapshotStatus): SnapshotRow[] {
+  return (db.prepare('SELECT * FROM snapshots WHERE entity_id = ? AND status = ? ORDER BY rowid')
+    .all(entityId, status) as Record<string, unknown>[]).map(rowFrom);
+}
+
+export function hasPendingReviewSnapshotForPeriod(db: Db, entityId: string, periodId: string): boolean {
+  return db.prepare("SELECT 1 FROM snapshots WHERE entity_id = ? AND period_id = ? AND status = 'PENDING_REVIEW' LIMIT 1")
+    .get(entityId, periodId) !== undefined;
 }
 
 export function hasAnchoredSnapshot(db: Db, entityId: string): boolean {

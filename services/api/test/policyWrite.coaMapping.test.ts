@@ -31,7 +31,7 @@ let db: Db;
 
 beforeEach(async () => {
   db = openDb(':memory:');
-  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xchain', capObjectId: '0xcap', originalPackageId: '0xpkg' });
+  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xchain', originalPackageId: '0xpkg' });
   ensurePolicySeed(db);
   app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,

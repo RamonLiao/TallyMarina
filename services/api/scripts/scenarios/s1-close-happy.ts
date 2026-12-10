@@ -4,13 +4,12 @@ import { listJournal } from '../../src/store/journalStore.js';
 import type { JournalEntry } from '../../src/deps/rulesEngine.js';
 
 export async function run(): Promise<void> {
-  const hasSigner = !!process.env.SUI_PK;
-  const { app, db, cfg, grpc } = await buildApp({ realChain: hasSigner });
+  const { app, db, cfg } = await buildApp();
   const entity = encodeURIComponent(cfg.entityId);
   const periodId = '2026-Q2';
 
   // ── Pipeline: classify → journal → snapshot ──
-  const { snapId } = await runPipeline(db, cfg, stubClassify, { periodId });
+  await runPipeline(db, cfg, stubClassify, { periodId });
 
   // ── Accounting invariants ──
   const jeRows = listJournal(db, cfg.entityId);
@@ -65,33 +64,8 @@ export async function run(): Promise<void> {
   assert(lockRes.status === 200, `period lock failed: ${JSON.stringify(lockRes.body)}`);
   assert(lockRes.body.lock?.status === 'LOCKED', `expected LOCKED, got ${lockRes.body.lock?.status}`);
 
-  if (!hasSigner) {
-    console.log('(S1) SUI_PK unset → verified pipeline through journal+snapshot+lock; anchor skipped.');
-    return;
-  }
-
-  // ── Chain write (SUI_PK-gated) ──
-  const prep = await inject(app, 'POST', `/entities/${entity}/anchor/prepare`, {
-    snapshotId: snapId, walletAddress: grpc!.walletAddress,
-  });
-  assert(prep.status === 200, `prepare failed: ${JSON.stringify(prep.body)}`);
-
-  const { Transaction } = await import('@mysten/sui/transactions');
-  const { Ed25519Keypair } = await import('@mysten/sui/keypairs/ed25519');
-  const { decodeSuiPrivateKey } = await import('@mysten/sui/cryptography');
-  const { secretKey } = decodeSuiPrivateKey(process.env.SUI_PK!);
-  const keypair = Ed25519Keypair.fromSecretKey(secretKey);
-  const tx = Transaction.from(prep.body.txKind);
-  tx.setSender(keypair.toSuiAddress());
-  const result = await grpc!.grpc.core.signAndExecuteTransaction({ transaction: tx, signer: keypair });
-  const r = result as Record<string, unknown>;
-  const digest = (r?.['digest'] ?? (r?.['Transaction'] as Record<string, unknown> | undefined)?.['digest']) as string | undefined;
-  assert(digest, 'no digest from sign+execute');
-
-  const conf = await inject(app, 'POST', `/entities/${entity}/anchor/confirm`, {
-    snapshotId: snapId, digest, expectedSeq: prep.body.expectedSeq,
-  });
-  assert(conf.status === 200, `confirm failed: ${JSON.stringify(conf.body)}`);
-  assert(typeof conf.body.anchor?.link === 'string' && conf.body.anchor?.seq >= 1, 'anchor confirm missing link/seq');
-  console.log(`(S1) ANCHORED seq=${conf.body.anchor.seq} digest=${digest}`);
+  // 1b: anchoring is an on-chain proposal signed by a company signer with their own credential and sponsored by the
+  // server (POST /entities/:id/chain/tx → sign → /chain/tx/execute). The server holds no signing key, so this scenario
+  // stops at the lock; the anchoring flow is covered by the API chain tests and the browser E2E.
+  console.log('(S1) verified pipeline through journal+snapshot+lock; anchoring is a signer action (not driven here).');
 }

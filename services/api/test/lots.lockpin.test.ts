@@ -77,7 +77,7 @@ function seedAuto(db: Db, id: string, raw: RawOver): void {
 }
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
-  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   addTestMember(app._db, E);
   // D14: real price_points rows for both event dates in this test — the buildRuleInput.js
   // mock above OVERRIDES the resulting unitPriceMinor at call-time, so the seeded value

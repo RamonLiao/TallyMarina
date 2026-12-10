@@ -13,7 +13,7 @@ let db: Db;
 const E = 'acme:pilot-001';
 beforeEach(() => {
   db = openDb(':memory:');
-  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
+  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' });
 });
 
 async function signFor(kp: Ed25519Keypair | Secp256k1Keypair, now = 1000) {

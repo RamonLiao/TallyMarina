@@ -7,7 +7,7 @@ import {
 
 const E = 'ent-1', P = '2026-Q2';
 function seed(db: Db) {
-  insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
+  insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' });
 }
 function row(seq: number, root: string, extra: Partial<Record<string, unknown>> = {}) {
   return {

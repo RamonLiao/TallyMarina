@@ -197,7 +197,7 @@ describe('MONKEY 4: DB forgery', () => {
   let db: Db;
   beforeEach(() => {
     db = openDb(':memory:');
-    insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
+    insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' });
   });
 
   it('hand-edited merkle_root: deriveAnchorStaleness reports stale (recompute catches the tamper)', () => {
@@ -253,7 +253,7 @@ describe('MONKEY 5: id string craft — delimiter collision on snap-{entity}-{pe
   const collidingId = `snap-${E1}-${P1}-1`;
 
   let db: Db;
-  beforeEach(() => { db = openDb(':memory:'); insertEntity(db, { id: E1, displayName: 'X', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }); insertEntity(db, { id: E2, displayName: 'Y', chainObjectId: '0x4', capObjectId: '0x5', originalPackageId: '0x6' }); });
+  beforeEach(() => { db = openDb(':memory:'); insertEntity(db, { id: E1, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' }); insertEntity(db, { id: E2, displayName: 'Y', chainObjectId: '0x4', originalPackageId: '0x6' }); });
 
   it('sanity: the two distinct (entity,period) tuples really do render the same id string', () => {
     expect(`snap-${E2}-${P2}-1`).toBe(collidingId);

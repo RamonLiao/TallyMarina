@@ -40,9 +40,9 @@ export interface Harness {
   join(entityId: string, p: Person): void;
 }
 
-export function makeHarness(cfgExtra: Partial<ApiConfig> = {}): Harness {
+export function makeHarness(cfgExtra: Partial<ApiConfig> = {}, o: { db?: Db } = {}): Harness {
   const clock = { ms: T0 };
-  const db = openDb(':memory:');
+  const db = o.db ?? openDb(':memory:');
   const fake = makeFakeChain({ now: () => clock.ms });
   const sponsorLog: Harness['sponsorLog'] = [];
   const outcomeLog: Harness['outcomeLog'] = [];
@@ -62,7 +62,7 @@ export function makeHarness(cfgExtra: Partial<ApiConfig> = {}): Harness {
   const h: Harness = {
     db, fake, deps, clock, sponsorLog, outcomeLog,
     company(entityId) {
-      insertEntity(db, { id: entityId, displayName: entityId, chainObjectId: null, capObjectId: null, originalPackageId: null });
+      insertEntity(db, { id: entityId, displayName: entityId, chainObjectId: null, originalPackageId: null });
       return entityId;
     },
     person(accountId, email = `${accountId}@corp.test`) {

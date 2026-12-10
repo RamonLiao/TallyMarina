@@ -59,7 +59,7 @@ function seedAuto(db: Db, id: string, raw: RawOver): void {
 }
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
-  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase).
@@ -207,7 +207,7 @@ describe('monkey: lot ledger integrity under garbage, concurrency, restart (C4 T
     try {
       // First process lifetime: post, capture the persisted count.
       let db = openDb(dbPath);
-      insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+      insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
       addTestMember(db, E);
       // D14: RECEIPT/PAYMENT need a price on their event date (this test builds its own db,
       // bypassing freshApp's seeding above).

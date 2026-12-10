@@ -14,7 +14,7 @@ export function seed(
   if (getEntity(db, cfg.entityId)) return; // idempotent
   insertEntity(db, {
     id: cfg.entityId, displayName: 'Acme Pilot 001',
-    chainObjectId: null, capObjectId: null, originalPackageId: cfg.originalPackageId,
+    chainObjectId: null, originalPackageId: cfg.originalPackageId,
   });
 
   // Master data FIRST — declared, not inferred from the events below (D1). The seeder runs

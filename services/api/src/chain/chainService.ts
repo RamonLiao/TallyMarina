@@ -5,14 +5,21 @@ import { z } from 'zod';
 import type { Db } from '../store/db.js';
 import type { ApiConfig } from '../config.js';
 import {
-  allChainMoveCallTargets, buildChainTx, deriveEntityRef, normalizeAddress,
+  AnchorError, allChainMoveCallTargets, buildAnchorArgs, buildChainTx, deriveEntityRef, normalizeAddress,
   type ChainEvent, type ChainIntent, type ChainState, type OpenProposal, type ProposalAction, type TxOutcome,
 } from '@subledger/anchor-svc';
 import { ApiError, entityNotFound } from '../http/errors.js';
-import { enableEntityChain, getChainEnabledDigest, getEntity, type EntityRow } from '../store/entityStore.js';
+import {
+  enableEntityChain, getChainEnabledDigest, getEntity, getUnrecordedAnchors, setUnrecordedAnchors, type EntityRow,
+} from '../store/entityStore.js';
 import { isMember, listMembers } from '../store/tenancyStore.js';
 import { hasActiveCredential, listCredentials } from '../store/authStore.js';
-import { listAnchors } from '../store/anchorStore.js';
+import { getAnchorBySeq, insertAnchor, listAnchorsOfPackage, type AnchorRow } from '../store/anchorStore.js';
+import {
+  getLatestSnapshotSeq, getSnapshot, listSnapshotsByStatus, listSnapshotsForPeriod, markSnapshotPendingReview,
+  revertSnapshotToFrozen, setSnapshotStatus, type SnapshotRow,
+} from '../store/snapshotStore.js';
+import { computeSupersedesChainSeq, toAnchorDTO, type AnchorDTO } from '../http/anchorService.js';
 import {
   countChainTxSince, getChainTx, insertChainTx, listChainTxByStatus, transitionChainTx, type ChainTxRow,
 } from '../store/chainTxStore.js';
@@ -49,7 +56,9 @@ export type ChainActionDTO =
   | ({ kind: 'addSigner'; address: string } & MemberLabelDTO)
   | { kind: 'removeSigner'; address: string }
   | { kind: 'setThresholds'; admin: number; anchor: number }
-  | { kind: 'anchor'; manifestHash: string; merkleRoot: string; periodId: string; baseSeq: number; supersedesSeq: number };
+  | { kind: 'anchor'; manifestHash: string; merkleRoot: string; periodId: string; baseSeq: number; supersedesSeq: number;
+      /** The company's snapshot with exactly this content; null = it matches none (approval is refused). */
+      snapshotId: string | null };
 export interface ChainProposalDTO {
   id: string;
   action: ChainActionDTO;
@@ -65,6 +74,11 @@ export interface ChainProposalDTO {
   /** Extensions over the brief: whether execute_matured / prune would do something for this viewer. */
   iCanExecute: boolean;
   iCanPrune: boolean;
+  /**
+   * 'expired' | 'seqMoved': the contract would accept `prune`. 'superseded' (anchor proposals only): the snapshot it is
+   * for is no longer the latest version of its period. That is a database fact the contract cannot see, so it is NOT
+   * prunable (iCanPrune false) and not approvable; its proposer can withdraw it, otherwise it lapses at expiry.
+   */
   staleReason: StaleReason | null;
 }
 export interface ChainViewDTO {
@@ -77,10 +91,8 @@ export interface ChainViewDTO {
   proposals: ChainProposalDTO[];
   unrecordedAnchors: boolean;
 }
-/** Task 7 fills this in; shape matches `AnchorDTO` of http/anchorService.ts. */
-export interface AnchorResultDTO {
-  id: string; snapshotId: string; seq: number; link: string; digest: string; explorerUrl: string; anchoredAt: string;
-}
+/** The anchor a transaction completed (proposeAnchor in a one-person company, or the approval that met the count). */
+export type AnchorResultDTO = AnchorDTO;
 export type ChainTxResultDTO =
   | { status: 'SUCCEEDED'; chain: ChainViewDTO; anchor: AnchorResultDTO | null }
   | { status: 'SUBMITTED' };
@@ -172,6 +184,65 @@ async function readState(deps: ChainDeps, entityId: string, chainId: string): Pr
   return s;
 }
 
+// ---- anchors: snapshot <-> chain content ----
+
+type AnchorContent = { manifestHash: Uint8Array; merkleRoot: Uint8Array; periodId: Uint8Array };
+type AnchoredEvent = Extract<ChainEvent, { type: 'SnapshotAnchored' }>;
+const plainHex = (s: string) => s.toLowerCase().replace(/^0x/, '');
+const utf8 = (b: Uint8Array) => Buffer.from(b).toString('utf8');
+const sameChain = (a: string, b: string | null) => b !== null && normalizeAddress(a) === normalizeAddress(b);
+
+/** Manifest hash, merkle root and period all equal the snapshot's. */
+function sameContent(s: SnapshotRow, a: AnchorContent): boolean {
+  return plainHex(s.manifestHash) === hex(a.manifestHash) && plainHex(s.merkleRoot) === hex(a.merkleRoot) && s.periodId === utf8(a.periodId);
+}
+
+/**
+ * The company's snapshot an anchor proposal or event is about: the one recorded with that proposal id, else the one with
+ * exactly that content. A recorded snapshot whose content differs is NOT replaced by another: the answer is none.
+ */
+function snapshotFor(db: Db, entityId: string, a: AnchorContent, proposalId: bigint): SnapshotRow | null {
+  const linked = db.prepare('SELECT id FROM snapshots WHERE entity_id = ? AND proposal_id = ? ORDER BY rowid DESC LIMIT 1')
+    .get(entityId, proposalId.toString()) as { id: string } | undefined;
+  if (linked) {
+    const s = getSnapshot(db, linked.id)!;
+    return sameContent(s, a) ? s : null;
+  }
+  return listSnapshotsForPeriod(db, entityId, utf8(a.periodId)).find((s) => sameContent(s, a)) ?? null;
+}
+
+const isSuperseded = (db: Db, s: SnapshotRow) => s.seq < getLatestSnapshotSeq(db, s.entityId, s.periodId);
+
+/**
+ * Writes ANCHORED and the anchors row for one SnapshotAnchored event, and only when ALL hold (design §5.2 確認): the event
+ * is about this company's chain, and its manifest hash, merkle root and period are those of a snapshot of this company
+ * (`expected` when the transaction was built for one). The caller obtained the event filtered by the ORIGINAL package id.
+ * Anything else writes nothing and returns null. A chain seq already recorded is returned as is (idempotent; the unique
+ * (entity_id, package_id, seq) index backs this up). Status and row are one DB transaction.
+ */
+function recordAnchor(deps: ChainDeps, ent: EntityRow, ev: AnchoredEvent, digest: string, expected?: string): AnchorRow | null {
+  if (!sameChain(ev.chainId, ent.chainObjectId)) return null;
+  const pkg = deps.cfg.anchorPackageId;
+  const seq = Number(ev.seq);
+  const snap = expected !== undefined ? getSnapshot(deps.db, expected) : snapshotFor(deps.db, ent.id, ev, ev.proposalId);
+  if (!snap || snap.entityId !== ent.id || !sameContent(snap, ev)) return null;
+  const existing = getAnchorBySeq(deps.db, ent.id, pkg, seq);
+  if (existing) return existing.snapshotId === snap.id ? existing : null;
+  if (snap.status !== 'FROZEN' && snap.status !== 'PENDING_REVIEW' && snap.status !== 'ANCHORED') return null;
+  const row: AnchorRow = {
+    id: `anchor-${ent.id}-${pkg}-${seq}`, entityId: ent.id, snapshotId: snap.id, seq, link: hex(ev.link), digest,
+    explorerUrl: `${deps.cfg.explorerBase}/tx/${digest}`, anchoredAt: deps.now().toISOString(),
+    packageId: pkg, proposalId: ev.proposalId.toString(), preparer: normalizeAddress(ev.preparer),
+    approvers: ev.approvers.map((a) => normalizeAddress(a)),
+  };
+  deps.db.transaction(() => {
+    if (snap.status !== 'ANCHORED') setSnapshotStatus(deps.db, snap.id, 'ANCHORED');
+    deps.db.prepare('UPDATE snapshots SET proposal_id = ? WHERE id = ?').run(row.proposalId, snap.id);
+    insertAnchor(deps.db, row);
+  })();
+  return row;
+}
+
 // ---- view ----
 
 function viewLabels(deps: ChainDeps, entityId: string): (memberHex: string) => MemberLabelDTO {
@@ -207,30 +278,34 @@ function buildView(deps: ChainDeps, ent: EntityRow, accountId: string, state: Ch
   const proposals = state.proposals.map((p): ChainProposalDTO => {
     const f = proposalFacts(state, p, nowMs);
     const pw = powers(state, p, f, mine, nowMs);
+    // Anchor proposals are compared with the database: approvable only for an unanchored snapshot of exactly this content
+    // that is still the latest version of its period (the same checks prepare makes).
+    const snap = p.action.kind === 'anchor' ? snapshotFor(deps.db, ent.id, p.action, p.id) : null;
+    const superseded = snap !== null && f.staleReason === null && isSuperseded(deps.db, snap);
+    const approvable = p.action.kind !== 'anchor' || (snap !== null && snap.status !== 'ANCHORED' && !superseded);
     return {
       id: p.id.toString(),
-      action: actionDTO(p, label),
+      action: actionDTO(p, label, snap?.id ?? null),
       proposer: { address: p.proposer, ...label(hex(p.proposerMemberRef)) },
       approvals: p.approvals.map((a) => ({ address: a.address, counted: f.countedAddresses.has(a.address), ...label(hex(a.memberRef)) })),
       expiresAt: iso(p.expiresAtMs),
       delayEndsAt: f.delayEndsAtMs === null ? null : iso(f.delayEndsAtMs),
       votesHave: f.votesHave, votesNeeded: f.votesNeeded,
-      iCanApprove: pw.canApprove, iCanVeto: pw.canVeto, iCanWithdraw: pw.canWithdraw,
-      iCanExecute: pw.canExecute, iCanPrune: pw.canPrune,
-      staleReason: f.staleReason,
+      iCanApprove: pw.canApprove && approvable, iCanVeto: pw.canVeto, iCanWithdraw: pw.canWithdraw,
+      iCanExecute: pw.canExecute, iCanPrune: pw.canPrune, // canPrune comes from the chain rules only: never for 'superseded'
+      staleReason: superseded ? 'superseded' : f.staleReason,
     };
   });
-  const recorded = listAnchors(deps.db, ent.id).length;
   return {
     enabled: true, chainObjectId: ent.chainObjectId, seq: Number(state.seq),
     adminThreshold: Number(state.adminThreshold), anchorThreshold: Number(state.anchorThreshold),
     signers, proposals,
-    // One anchor the database lacks can be recovered from the object's last-anchor record; two or more cannot (design §5.2).
-    unrecordedAnchors: Number(state.seq) - recorded >= 2,
+    // Set by the last reconciliation: anchors on chain this service has no row for (design §5.2).
+    unrecordedAnchors: getUnrecordedAnchors(deps.db, ent.id),
   };
 }
 
-function actionDTO(p: OpenProposal, label: (h: string) => MemberLabelDTO): ChainActionDTO {
+function actionDTO(p: OpenProposal, label: (h: string) => MemberLabelDTO, snapshotId: string | null): ChainActionDTO {
   const a = p.action;
   switch (a.kind) {
     case 'addSigner': return { kind: 'addSigner', address: a.address, ...label(hex(a.memberRef)) };
@@ -239,6 +314,7 @@ function actionDTO(p: OpenProposal, label: (h: string) => MemberLabelDTO): Chain
     case 'anchor': return {
       kind: 'anchor', manifestHash: hex(a.manifestHash), merkleRoot: hex(a.merkleRoot),
       periodId: Buffer.from(a.periodId).toString('utf8'), baseSeq: Number(a.baseSeq), supersedesSeq: Number(a.supersedesSeq),
+      snapshotId,
     };
   }
 }
@@ -250,10 +326,11 @@ const DISABLED_VIEW: ChainViewDTO = {
 export async function getChainView(deps: ChainDeps, entityId: string, accountId: string): Promise<ChainViewDTO> {
   const ent = getEntity(deps.db, entityId);
   if (!ent || !isMember(deps.db, entityId, accountId)) throw entityNotFound(entityId);
-  await reconcileEntity(deps, entityId);
+  const state = await reconcileEntity(deps, entityId);
   const fresh = getEntity(deps.db, entityId)!;
   if (fresh.chainObjectId === null) return { ...DISABLED_VIEW };
-  return buildView(deps, fresh, accountId, await readState(deps, entityId, fresh.chainObjectId));
+  // The state reconciliation read is the one shown; if it could not read, read again here so the error surfaces.
+  return buildView(deps, fresh, accountId, state ?? await readState(deps, entityId, fresh.chainObjectId));
 }
 
 // ---- prepare ----
@@ -309,10 +386,38 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
     case 'proposeSetThresholds':
       assertCanPropose(st, member);
       return { stored: intent, chainIntent: { kind: 'proposeSetThresholds', chainObjectId, admin: BigInt(intent.admin), anchor: BigInt(intent.anchor) } };
-    case 'proposeAnchor':
-      throw validation('proposeAnchor is not available yet');
+    case 'proposeAnchor': {
+      const snap = getSnapshot(deps.db, intent.snapshotId)!; // checked by checkAnchorSnapshot before the chain read
+      // One open proposal per snapshot (design §5.2): a live one with this content (made here or straight on chain) is approved, not repeated.
+      if (st.proposals.some((p) => p.action.kind === 'anchor' && sameContent(snap, p.action) && proposalFacts(st, p, nowMs).staleReason === null)) {
+        throw mismatch('an open proposal already anchors this snapshot; approve that one');
+      }
+      assertCanPropose(st, member);
+      let args;
+      try {
+        // Hashes and period come from the SERVER snapshot row, never from the client.
+        args = buildAnchorArgs({
+          manifestHash: snap.manifestHash, merkleRoot: snap.merkleRoot, periodId: snap.periodId,
+          supersedesSeq: computeSupersedesChainSeq(deps.db, ent.id, snap.periodId, deps.cfg.anchorPackageId),
+        });
+      } catch (e) {
+        if (e instanceof AnchorError) throw new ApiError(400, e.code, e.message);
+        throw e;
+      }
+      return { stored: intent, chainIntent: { kind: 'proposeAnchor', chainObjectId, args, baseSeq: st.seq } };
+    }
     default: {
       const p = findProposal(st, intent.proposalId);
+      if (intent.kind === 'approve' && p.action.kind === 'anchor') {
+        // Approve only what the database holds: what the approver sees is what the chain executes (ids are never reused,
+        // content is immutable), so the comparison is made here, before anything is sponsored.
+        const snap = snapshotFor(deps.db, ent.id, p.action, p.id);
+        if (!snap) throw mismatch(`anchor proposal ${intent.proposalId} does not match any snapshot of this company (manifest hash, merkle root or period differ)`);
+        if (snap.status === 'ANCHORED') throw mismatch(`snapshot ${snap.id} is already anchored`);
+        if (isSuperseded(deps.db, snap)) {
+          throw new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot ${snap.id} is no longer the latest version of ${snap.periodId}; propose the latest one`);
+        }
+      }
       const f = proposalFacts(st, p, nowMs);
       const pw = powers(st, p, f, [sender], nowMs);
       const need = { approve: pw.canApprove, withdraw: pw.canWithdraw, veto: pw.canVeto, executeMatured: pw.canExecute, prune: pw.canPrune }[intent.kind];
@@ -322,12 +427,24 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
   }
 }
 
+/** The checks the old anchor prepare made on the snapshot, in its order (404 before the chain is even looked at). */
+function checkAnchorSnapshot(db: Db, entityId: string, snapshotId: string): void {
+  const snap = getSnapshot(db, snapshotId);
+  // A snapshot of another company is indistinguishable from one that does not exist.
+  if (!snap || snap.entityId !== entityId) throw new ApiError(404, 'SNAPSHOT_NOT_FOUND', `no snapshot ${snapshotId}`);
+  if (snap.status !== 'FROZEN') throw new ApiError(409, 'ILLEGAL_TRANSITION', `snapshot ${snap.status}, expected FROZEN`);
+  // S-F2: a superseded version would make a known-stale root an on-chain fact.
+  const latestSeq = getLatestSnapshotSeq(db, snap.entityId, snap.periodId);
+  if (snap.seq < latestSeq) {
+    throw new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot seq ${snap.seq} superseded by seq ${latestSeq}; anchor the latest`);
+  }
+}
+
 export async function prepareChainTx(
   deps: ChainDeps,
   a: { entityId: string; accountId: string; sender: string; intent: ClientIntent },
 ): Promise<{ bytes: string; digest: string }> {
   const intent = parseClientIntent(a.intent);
-  if (intent.kind === 'proposeAnchor') throw validation('proposeAnchor is not available yet');
   const sender = normAddr(a.sender, 'sender');
   return deps.mutex.run(a.entityId, async () => {
     const ent = getEntity(deps.db, a.entityId);
@@ -348,6 +465,7 @@ export async function prepareChainTx(
     reserve(accKey); reserve(entKey);
     try {
       let state: ChainState | null = null;
+      if (intent.kind === 'proposeAnchor') checkAnchorSnapshot(deps.db, ent.id, intent.snapshotId);
       if (intent.kind === 'createChain') {
         if (ent.chainObjectId !== null) throw new ApiError(409, 'CHAIN_ALREADY_PROVISIONED', 'this company already has its chain');
       } else {
@@ -388,13 +506,13 @@ export async function prepareChainTx(
 // ---- outcomes ----
 
 /**
- * What a successful transaction changes in the database. Only chain creation does, today. Idempotent: the same
- * transaction applied twice gives the same rows. A chain is accepted only when the event says it is THIS company's
- * (entity_ref), created by an unrevoked credential of the requesting member, under that member's code.
+ * What a successful transaction changes in the database. Idempotent: the same transaction applied twice gives the same
+ * rows. A chain is accepted only when the event says it is THIS company's (entity_ref), created by an unrevoked credential
+ * of the requesting member, under that member's code. Anchoring: see applyAnchorOutcome.
  */
 function applySuccess(deps: ChainDeps, row: ChainTxRow, outcome: Extract<TxOutcome, { status: 'success' }>): void {
   const intent = JSON.parse(row.intentJson) as ClientIntent;
-  if (intent.kind !== 'createChain') return;
+  if (intent.kind !== 'createChain') { applyAnchorOutcome(deps, row, intent, outcome); return; }
   const created = outcome.events.find((e): e is Extract<ChainEvent, { type: 'ChainCreated' }> => e.type === 'ChainCreated');
   if (!created) throw mismatch('the transaction did not create a chain');
   const ok = hex(created.entityRef) === hex(deriveEntityRef(row.entityId))
@@ -414,6 +532,39 @@ function applySuccess(deps: ChainDeps, row: ChainTxRow, outcome: Extract<TxOutco
 }
 
 /**
+ * Snapshot states from a landed transaction of this company (design §5.2 table):
+ * - proposeAnchor: the proposal on THIS company's chain either executed at once (its SnapshotAnchored is confirmed against
+ *   the snapshot the transaction was built for) or waits: FROZEN -> PENDING_REVIEW with its id;
+ * - approve (and anything else): a SnapshotAnchored for that proposal is confirmed against the company's snapshot;
+ * - a ProposalCancelled on this chain returns the snapshot pending on that proposal to FROZEN.
+ * A confirmation that fails writes nothing and is reported as INTENT_STATE_MISMATCH (never a partial repair).
+ */
+function applyAnchorOutcome(deps: ChainDeps, row: ChainTxRow, intent: ClientIntent, outcome: Extract<TxOutcome, { status: 'success' }>): void {
+  const ent = getEntity(deps.db, row.entityId);
+  if (!ent || ent.chainObjectId === null) return;
+  const ours = outcome.events.filter((e) => sameChain(e.chainId, ent.chainObjectId));
+  for (const e of ours) {
+    if (e.type !== 'ProposalCancelled') continue;
+    for (const s of listSnapshotsByStatus(deps.db, ent.id, 'PENDING_REVIEW')) if (s.proposalId === e.proposalId.toString()) revertSnapshotToFrozen(deps.db, s.id);
+  }
+  const anchored = (id: bigint) => outcome.events.find((e): e is AnchoredEvent => e.type === 'SnapshotAnchored' && e.proposalId === id);
+  const refused = () => mismatch('the anchor this transaction made does not match the snapshot on this company\'s chain; nothing was recorded');
+  if (intent.kind === 'proposeAnchor') {
+    const created = ours.find((e): e is Extract<ChainEvent, { type: 'ProposalCreated' }> => e.type === 'ProposalCreated');
+    if (!created || normalizeAddress(outcome.sender) !== row.sender) throw mismatch('the transaction did not open an anchor proposal on this company\'s chain');
+    const ev = anchored(created.proposalId);
+    if (ev) { if (!recordAnchor(deps, ent, ev, row.digest, intent.snapshotId)) throw refused(); return; }
+    const snap = getSnapshot(deps.db, intent.snapshotId);
+    if (snap?.status === 'FROZEN') markSnapshotPendingReview(deps.db, snap.id, created.proposalId.toString());
+    return;
+  }
+  if (intent.kind === 'approve' || intent.kind === 'executeMatured') {
+    const ev = anchored(BigInt(intent.proposalId));
+    if (ev && !recordAnchor(deps, ent, ev, row.digest)) throw refused();
+  }
+}
+
+/**
  * Settles one record from what the chain says about its digest. Apply and status change are one DB transaction, so a
  * crash cannot leave a landed transaction marked done without its rows (or the other way round).
  * Returns the guard error when the transaction succeeded on chain but was not adopted.
@@ -430,7 +581,8 @@ function settle(deps: ChainDeps, row: ChainTxRow, outcome: TxOutcome, expired: b
   }
   const refused: { err: ApiError | null } = { err: null };
   deps.db.transaction(() => {
-    try { applySuccess(deps, row, outcome); } catch (e) {
+    // Its own savepoint: a refusal leaves none of its writes behind, the status change still happens.
+    try { deps.db.transaction(() => applySuccess(deps, row, outcome))(); } catch (e) {
       if (!(e instanceof ApiError)) throw e;
       refused.err = e;
     }
@@ -446,9 +598,11 @@ const isExpired = (deps: ChainDeps, row: ChainTxRow) => Date.parse(row.expiresAt
  * submitted ones are looked up by digest (final state, or NOT_LANDED once past their lifetime and still not found),
  * and, while the company has no chain, a createChain written off earlier is looked up again (it may have landed late).
  * A lookup that fails is skipped; it is tried again on the next call.
+ * Then, for a company with a chain, the snapshots and anchors follow the chain object (reconcileAnchors), from `known` (a
+ * state the caller already read) or a fresh read. Returns that state, or null when there is no chain or it could not be read.
  */
-export async function reconcileEntity(deps: ChainDeps, entityId: string): Promise<void> {
-  await deps.mutex.run(entityId, async () => {
+export async function reconcileEntity(deps: ChainDeps, entityId: string, known?: ChainState): Promise<ChainState | null> {
+  return deps.mutex.run(entityId, async () => {
     const lookup = async (row: ChainTxRow): Promise<TxOutcome | null> => {
       try { return await deps.chain.getTxOutcome(row.digest, deps.cfg.anchorOriginalPackageId, { timeoutMs: 0 }); } catch { return null; }
     };
@@ -469,7 +623,53 @@ export async function reconcileEntity(deps: ChainDeps, entityId: string): Promis
         if (outcome && outcome.status !== 'notFound') settle(deps, row, outcome, true);
       }
     }
+    const ent = getEntity(deps.db, entityId);
+    if (!ent || ent.chainObjectId === null) return null;
+    let state = known ?? null;
+    if (state === null) {
+      try { state = await readState(deps, entityId, ent.chainObjectId); } catch { return null; }
+    }
+    await reconcileAnchors(deps, ent, state);
+    return state;
   });
+}
+
+/**
+ * Design §5.2 "不經服務、直接呼叫合約的動作": the database catches up with the chain object even without its own records.
+ * 1. The object's last anchor not yet recorded: the events of the transaction it names (lastAnchor.digest, base58, read
+ *    filtered by the ORIGINAL package id) are searched for THE event of that anchor, picked by content (chain, seq,
+ *    proposal id, manifest hash) never by position (one transaction can anchor twice); it is confirmed like any other.
+ * 2. A PENDING_REVIEW snapshot whose proposal is no longer open (withdrawn, vetoed, pruned, executed without being the
+ *    last anchor) goes back to FROZEN.
+ * 3. A FROZEN snapshot with exactly one live open proposal of exactly its content (proposed straight on chain, or a
+ *    read that lagged behind in step 2 earlier) is pending that proposal.
+ * 4. unrecordedAnchors: the chain has more anchors than rows of this package after all that.
+ */
+async function reconcileAnchors(deps: ChainDeps, ent: EntityRow, state: ChainState): Promise<void> {
+  const { db } = deps;
+  const pkg = deps.cfg.anchorPackageId;
+  const last = state.lastAnchor;
+  if (last !== null && state.seq > 0n && !getAnchorBySeq(db, ent.id, pkg, Number(state.seq))) {
+    let outcome: TxOutcome | null = null;
+    try { outcome = await deps.chain.getTxOutcome(last.digest, deps.cfg.anchorOriginalPackageId, { timeoutMs: 0 }); } catch { outcome = null; }
+    if (outcome?.status === 'success') {
+      const hits = outcome.events.filter((e): e is AnchoredEvent => e.type === 'SnapshotAnchored'
+        && sameChain(e.chainId, ent.chainObjectId) && e.seq === state.seq && e.proposalId === last.proposalId
+        && hex(e.manifestHash) === hex(last.manifestHash));
+      if (hits.length === 1) recordAnchor(deps, ent, hits[0]!, last.digest);
+    }
+  }
+  const open = new Set(state.proposals.map((p) => p.id.toString()));
+  for (const s of listSnapshotsByStatus(db, ent.id, 'PENDING_REVIEW')) {
+    if (s.proposalId === null || !open.has(s.proposalId)) revertSnapshotToFrozen(db, s.id);
+  }
+  const nowMs = BigInt(deps.now().getTime());
+  const live = state.proposals.filter((p) => p.action.kind === 'anchor' && proposalFacts(state, p, nowMs).staleReason === null);
+  for (const s of listSnapshotsByStatus(db, ent.id, 'FROZEN')) {
+    const m = live.filter((p) => p.action.kind === 'anchor' && sameContent(s, p.action));
+    if (m.length === 1) markSnapshotPendingReview(db, s.id, m[0]!.id.toString());
+  }
+  setUnrecordedAnchors(db, ent.id, listAnchorsOfPackage(db, ent.id, pkg).length < Number(state.seq));
 }
 
 // ---- execute ----
@@ -482,7 +682,12 @@ const REREAD_MS = 400;
 function reflects(intent: ClientIntent, events: ChainEvent[], s: ChainState): boolean {
   const open = (id: bigint) => s.proposals.some((p) => p.id === id);
   switch (intent.kind) {
-    case 'createChain': case 'proposeAnchor': return true;
+    case 'createChain': return true;
+    case 'proposeAnchor': {
+      // Open (waiting for approval) or executed at once (the object's last anchor is this proposal).
+      const created = events.find((e): e is Extract<ChainEvent, { type: 'ProposalCreated' }> => e.type === 'ProposalCreated');
+      return !created || open(created.proposalId) || s.lastAnchor?.proposalId === created.proposalId;
+    }
     case 'proposeAddSigner': case 'proposeRemoveSigner': case 'proposeSetThresholds': {
       const created = events.find((e): e is Extract<ChainEvent, { type: 'ProposalCreated' }> => e.type === 'ProposalCreated');
       if (!created || open(created.proposalId)) return true;
@@ -493,6 +698,8 @@ function reflects(intent: ClientIntent, events: ChainEvent[], s: ChainState): bo
     }
     case 'approve': {
       const id = BigInt(intent.proposalId);
+      // An approval that anchored: a read showing the proposal gone is not enough (it may predate the proposal); the last anchor must be it.
+      if (events.some((e) => e.type === 'SnapshotAnchored' && e.proposalId === id)) return s.lastAnchor?.proposalId === id;
       const approver = events.find((e): e is Extract<ChainEvent, { type: 'ProposalApproved' }> => e.type === 'ProposalApproved')?.approver;
       const p = s.proposals.find((x) => x.id === id);
       return !p || (approver !== undefined && p.approvals.some((x) => x.address === normalizeAddress(approver))) || (p.delayStartedAtMs !== null);
@@ -506,10 +713,9 @@ function reflects(intent: ClientIntent, events: ChainEvent[], s: ChainState): bo
   }
 }
 
-/** Bounded: at most REREAD_ATTEMPTS reads. A read that still lags is returned as is; the next view reads again. */
-async function viewAfter(deps: ChainDeps, row: ChainTxRow, events: ChainEvent[] | null): Promise<ChainViewDTO> {
-  const ent = getEntity(deps.db, row.entityId)!;
-  const intent = JSON.parse(row.intentJson) as ClientIntent;
+/** Bounded: at most REREAD_ATTEMPTS reads until `done` holds. A read that still lags is returned as is; the next view reads again. */
+async function readUntil(deps: ChainDeps, entityId: string, done: (s: ChainState) => boolean): Promise<ChainState> {
+  const ent = getEntity(deps.db, entityId)!;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   let state: ChainState | null = null;
   let lastErr: unknown = null;
@@ -517,7 +723,7 @@ async function viewAfter(deps: ChainDeps, row: ChainTxRow, events: ChainEvent[] 
     try {
       state = await readState(deps, ent.id, ent.chainObjectId!);
       lastErr = null;
-      if (events === null || reflects(intent, events, state)) break;
+      if (done(state)) break;
     } catch (e) { lastErr = e; }
     if (i < REREAD_ATTEMPTS - 1) await sleep(REREAD_MS);
   }
@@ -525,7 +731,36 @@ async function viewAfter(deps: ChainDeps, row: ChainTxRow, events: ChainEvent[] 
     // The transaction landed and the record is final; only the picture is not readable yet. Retrying this call is safe.
     throw lastErr instanceof ApiError ? lastErr : unreachable(lastErr);
   }
-  return buildView(deps, ent, row.accountId, state);
+  return state;
+}
+
+/** The answer to a final transaction: the chain view after reconciling with that read, and the anchor this transaction made. */
+async function resultAfter(deps: ChainDeps, row: ChainTxRow, events: ChainEvent[] | null): Promise<ChainTxResultDTO> {
+  const intent = JSON.parse(row.intentJson) as ClientIntent;
+  const state = await readUntil(deps, row.entityId, (s) => events === null || reflects(intent, events, s));
+  await reconcileEntity(deps, row.entityId, state);
+  const ent = getEntity(deps.db, row.entityId)!;
+  const made = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorPackageId).find((a) => a.digest === row.digest);
+  return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: made ? toAnchorDTO(made, deps.cfg.anchorPackageId) : null };
+}
+
+/**
+ * Review Focus 1: an approval that aborted because another approval completed the anchor first. Decided from the chain
+ * state read again, never from the abort code (not stable across transports): the proposal is gone AND the object's last
+ * anchor is that proposal AND the anchor is recorded for a snapshot of this company. Then the answer is that anchor.
+ */
+async function completedByAnother(deps: ChainDeps, row: ChainTxRow): Promise<ChainTxResultDTO | null> {
+  const intent = JSON.parse(row.intentJson) as ClientIntent;
+  if (intent.kind !== 'approve') return null;
+  const id = BigInt(intent.proposalId);
+  let state: ChainState;
+  try { state = await readUntil(deps, row.entityId, (s) => !s.proposals.some((p) => p.id === id)); } catch { return null; }
+  if (state.proposals.some((p) => p.id === id) || state.lastAnchor?.proposalId !== id) return null;
+  await reconcileEntity(deps, row.entityId, state);
+  const ent = getEntity(deps.db, row.entityId)!;
+  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorPackageId).find((a) => a.proposalId === intent.proposalId && a.seq === Number(state.seq));
+  if (!done) return null;
+  return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: toAnchorDTO(done, deps.cfg.anchorPackageId) };
 }
 
 export async function executeChainTx(
@@ -539,7 +774,11 @@ export async function executeChainTx(
   let row = getChainTx(deps.db, a.digest);
   if (!row || row.entityId !== a.entityId || row.accountId !== a.accountId || !isMember(deps.db, a.entityId, a.accountId)) throw unknownTx();
 
-  if (row.status === 'ABORTED') throw abortedError(row.abortCode);
+  if (row.status === 'ABORTED') {
+    const won = await completedByAnother(deps, row);
+    if (won) return won;
+    throw abortedError(row.abortCode);
+  }
   if (row.status === 'NOT_LANDED') throw mismatch('this transaction expired or was replaced by a newer request; prepare it again');
   if (row.status === 'AWAITING_SIGNATURE') {
     if (isExpired(deps, row)) {
@@ -557,13 +796,17 @@ export async function executeChainTx(
     try { outcome = await deps.chain.getTxOutcome(row.digest, deps.cfg.anchorOriginalPackageId); } catch (e) { throw unreachable(e); }
     if (outcome.status === 'notFound') return { status: 'SUBMITTED' };
     const refused = await deps.mutex.run(row.entityId, async () => settle(deps, row!, outcome, false));
-    if (outcome.status === 'aborted') throw abortedError(outcome.abortCode);
+    if (outcome.status === 'aborted') {
+      const won = await completedByAnother(deps, row);
+      if (won) return won;
+      throw abortedError(outcome.abortCode);
+    }
     if (refused) throw refused;
-    return { status: 'SUCCEEDED', chain: await viewAfter(deps, row, outcome.events), anchor: null };
+    return resultAfter(deps, row, outcome.events);
   }
   // Already final (a repeat of a call that did succeed): same answer again, read fresh.
   if ((JSON.parse(row.intentJson) as ClientIntent).kind === 'createChain' && getChainEnabledDigest(deps.db, row.entityId) !== row.digest) {
     throw mismatch('the chain this transaction created was not adopted for this company');
   }
-  return { status: 'SUCCEEDED', chain: await viewAfter(deps, row, null), anchor: null };
+  return resultAfter(deps, row, null);
 }

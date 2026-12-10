@@ -21,7 +21,6 @@ export function seedEntity(
     id,
     displayName: overrides?.displayName ?? `display-${id}`,
     chainObjectId: overrides?.chainObjectId ?? '0xchain',
-    capObjectId: overrides?.capObjectId ?? '0xcap',
     originalPackageId: overrides?.originalPackageId ?? '0xpkg',
   });
   addTestMember(db, id);

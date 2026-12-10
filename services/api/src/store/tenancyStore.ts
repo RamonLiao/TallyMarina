@@ -18,7 +18,7 @@ export function addMember(db: Db, entityId: string, accountId: string, now: numb
 export function listEntitiesForAccount(db: Db, accountId: string): EntityRow[] {
   return (db.prepare(
     `SELECT e.id AS id, e.display_name AS displayName, e.chain_object_id AS chainObjectId,
-            e.cap_object_id AS capObjectId, e.original_package_id AS originalPackageId
+            e.original_package_id AS originalPackageId
      FROM entities e JOIN membership m ON m.entity_id = e.id WHERE m.account_id = ? ORDER BY e.id`,
   ).all(accountId) as EntityRow[]);
 }
@@ -57,7 +57,7 @@ export function parseDisplayName(raw: unknown): string {
 export function createEntity(db: Db, displayName: string, creator: { accountId: string; email: string }, now: number): EntityRow {
   const row: EntityRow = {
     id: `ent_${randomBytes(8).toString('hex')}`, displayName: parseDisplayName(displayName),
-    chainObjectId: null, capObjectId: null, originalPackageId: null,
+    chainObjectId: null, originalPackageId: null,
   };
   db.transaction(() => {
     insertEntity(db, row);

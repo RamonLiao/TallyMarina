@@ -1,7 +1,7 @@
 import type { Db } from '../store/db.js';
 import type { PeriodStatus } from './state.js';
 import { getPeriodLock } from './store.js';
-import { hasAnchoredSnapshotForPeriod } from '../store/snapshotStore.js';
+import { hasAnchoredSnapshotForPeriod, hasPendingReviewSnapshotForPeriod } from '../store/snapshotStore.js';
 import { listJournal } from '../store/journalStore.js';
 import { deriveAnchorStaleness, type AnchorStaleness } from './anchorStaleness.js';
 import { collectExceptions } from '../exceptions/collect.js';
@@ -18,6 +18,8 @@ export type LightStatus = 'green' | 'red' | 'stale' | 'mock';
 export interface Light { key: string; status: LightStatus; label: string; real: boolean; note?: string }
 export interface CockpitView {
   lights: Light[]; status: PeriodStatus; anchored: boolean; staleAnchor: boolean;
+  /** 1b: a snapshot of this period is PENDING_REVIEW (its anchor proposal waits for approval). Not anchored yet. */
+  pendingReview: boolean;
   anchorStaleness: AnchorStaleness | null;
   closeable: boolean; reopenCount: number; restatementReason: string | null; reasonCode: string | null;
 }
@@ -187,6 +189,7 @@ export function buildCockpit(db: Db, entityId: string, periodId: string, lowConf
   ];
   const lock = getPeriodLock(db, entityId, periodId);
   const anchored = hasAnchoredSnapshotForPeriod(db, entityId, periodId);
+  const pendingReview = hasPendingReviewSnapshotForPeriod(db, entityId, periodId);
   // staleAnchor: deterministic STALE_ANCHOR derivation (root-compare) — recompute the current
   //   period's merkle root and compare to the latest ANCHORED snapshot's root. Replaces a
   //   coarse reopen-count proxy, which went dark after re-lock even while the anchor was still
@@ -195,7 +198,7 @@ export function buildCockpit(db: Db, entityId: string, periodId: string, lowConf
   const staleAnchor = anchorStaleness?.stale ?? false;
   const closeable = lights.filter((l) => l.status !== 'mock').every((l) => l.status === 'green');
   return {
-    lights, status: lock.status, anchored, staleAnchor, anchorStaleness, closeable,
+    lights, status: lock.status, anchored, pendingReview, staleAnchor, anchorStaleness, closeable,
     reopenCount: lock.reopenCount, restatementReason: lock.restatementReason, reasonCode: lock.reasonCode,
   };
 }

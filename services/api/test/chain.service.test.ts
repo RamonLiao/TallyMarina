@@ -238,10 +238,10 @@ describe('who may get a transaction sponsored (C4)', () => {
     expect(h.fake.sponsorCalls).toBe(0);
   });
 
-  it('proposeAnchor is not available yet (Task 7): 400, nothing sponsored', async () => {
+  it('proposeAnchor for a snapshot the company does not have: 404 SNAPSHOT_NOT_FOUND, nothing sponsored (anchoring cases: chain.anchor.test)', async () => {
     const { h, alice } = await enabled();
     const before = h.fake.sponsorCalls;
-    expect(await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' }))).toEqual({ status: 400, code: 'VALIDATION' });
+    expect(await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' }))).toEqual({ status: 404, code: 'SNAPSHOT_NOT_FOUND' });
     expect(h.fake.sponsorCalls).toBe(before);
   });
 

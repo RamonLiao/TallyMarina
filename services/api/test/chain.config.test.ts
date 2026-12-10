@@ -35,7 +35,8 @@ describe('chain configuration', () => {
   it('the seeded demo company starts without a chain: it enables its own', () => {
     const db = openDb(':memory:');
     seed(db, { entityId: 'acme:pilot-001', originalPackageId: '0xpkg' }, fixture);
-    expect(getEntity(db, 'acme:pilot-001')).toMatchObject({ chainObjectId: null, capObjectId: null });
+    expect(getEntity(db, 'acme:pilot-001')).toMatchObject({ chainObjectId: null });
+    expect(db.prepare('SELECT cap_object_id AS c FROM entities').get()).toEqual({ c: null });
   });
 });
 

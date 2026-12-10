@@ -8,7 +8,7 @@ import { StateError } from '../src/store/stateMachine.js';
 let db: Db;
 beforeEach(() => {
   db = openDb(':memory:');
-  insertEntity(db, { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(db, { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
 });
 
 describe('entityStore', () => {

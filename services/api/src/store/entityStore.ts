@@ -4,21 +4,24 @@ import { ensurePolicySeed } from './policyStore.js';
 export interface EntityRow {
   id: string; displayName: string;
   /** NULL for a company that has no on-chain anchor chain (yet). */
-  chainObjectId: string | null; capObjectId: string | null; originalPackageId: string | null;
+  chainObjectId: string | null; originalPackageId: string | null;
 }
 
-/** The company as every entity-returning route shows it. */
-export function entityDTO(e: EntityRow): EntityRow {
+/**
+ * The company as every entity-returning route shows it. 1b has no caps and nothing reads the old cap column; the key
+ * stays, always null, only because the web client's entity reader still requires it (removed with the web change).
+ */
+export function entityDTO(e: EntityRow): EntityRow & { capObjectId: null } {
   return {
     id: e.id, displayName: e.displayName, chainObjectId: e.chainObjectId,
-    capObjectId: e.capObjectId, originalPackageId: e.originalPackageId,
+    capObjectId: null, originalPackageId: e.originalPackageId,
   };
 }
 
 export function insertEntity(db: Db, e: EntityRow): void {
   db.prepare(
-    'INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES (?, ?, ?, ?, ?)',
-  ).run(e.id, e.displayName, e.chainObjectId, e.capObjectId, e.originalPackageId);
+    'INSERT INTO entities (id, display_name, chain_object_id, original_package_id) VALUES (?, ?, ?, ?)',
+  ).run(e.id, e.displayName, e.chainObjectId, e.originalPackageId);
   // openDb's ensurePolicySeed ran before this entity existed (Task 2 seeding is DB-open-time
   // only) — re-run now so every read-path loader (Task 3: getActivePolicy/getActiveCoaMapping)
   // finds a row for entities created after boot.
@@ -28,7 +31,7 @@ export function insertEntity(db: Db, e: EntityRow): void {
 function map(r: Record<string, unknown>): EntityRow {
   return {
     id: r.id as string, displayName: r.display_name as string,
-    chainObjectId: r.chain_object_id as string | null, capObjectId: r.cap_object_id as string | null,
+    chainObjectId: r.chain_object_id as string | null,
     originalPackageId: r.original_package_id as string | null,
   };
 }
@@ -54,6 +57,15 @@ export function enableEntityChain(
     `UPDATE entities SET chain_object_id = ?, original_package_id = ?, chain_enabled_by = ?, chain_enabled_at = ?, chain_enabled_digest = ?
      WHERE id = ? AND chain_object_id IS NULL`,
   ).run(a.chainObjectId, a.originalPackageId, a.by, a.at, a.digest, entityId).changes === 1;
+}
+
+/** "The chain has anchors this service has no record of" (design §5.2), as the last reconciliation with the chain found. */
+export function setUnrecordedAnchors(db: Db, entityId: string, v: boolean): void {
+  db.prepare('UPDATE entities SET unrecorded_anchors = ? WHERE id = ?').run(v ? 1 : 0, entityId);
+}
+export function getUnrecordedAnchors(db: Db, entityId: string): boolean {
+  const r = db.prepare('SELECT unrecorded_anchors AS u FROM entities WHERE id = ?').get(entityId) as { u: number } | undefined;
+  return r?.u === 1;
 }
 
 /** Digest of the transaction that enabled the company's chain; null = not enabled (or enabled before this was recorded). */

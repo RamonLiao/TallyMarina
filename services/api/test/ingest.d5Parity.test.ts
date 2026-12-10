@@ -60,7 +60,7 @@ function registerSui(db: Db): void {
 
 function newDb(): Db {
   const db = openDb(':memory:');
-  insertEntity(db, { id: ENTITY, displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
+  insertEntity(db, { id: ENTITY, displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' });
   return db;
 }
 
