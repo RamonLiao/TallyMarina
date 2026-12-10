@@ -19,9 +19,10 @@ export interface ApiConfig {
   anchorPackageId: string;
   anchorOriginalPackageId: string;
   entityId: string;
-  entityChainId: string;
-  entityCapId: string;
-  suiPk?: string;
+  /** Enoki private key used ONLY to sponsor gas. Absent -> the app boots and chain writes answer SPONSOR_UNAVAILABLE. */
+  enokiSponsorKey?: string;
+  /** How long a prepared (sponsored) chain transaction may stay unsigned / unconfirmed before it is written off as NOT_LANDED. PROVISIONAL: design §8 V6 has not been measured. */
+  chainTxTtlSeconds: number;
   geminiApiKey: string;
   aiModelClassify: string;
   aiModelCopilot: string;
@@ -66,6 +67,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   if (!Number.isFinite(triageMaterialityThreshold) || triageMaterialityThreshold <= 0) {
     throw new Error(`TRIAGE_MATERIALITY_THRESHOLD must be a positive number, got ${triageMatRaw}`);
   }
+  const ttlRaw = env['CHAIN_TX_TTL_SECONDS'];
+  const chainTxTtlSeconds = ttlRaw === undefined || ttlRaw === '' ? 3600 : Number(ttlRaw);
+  if (!Number.isInteger(chainTxTtlSeconds) || chainTxTtlSeconds <= 0) {
+    throw new Error(`CHAIN_TX_TTL_SECONDS must be a positive integer, got ${ttlRaw}`);
+  }
   const memModeRaw = env['TRIAGE_MEMORY_MODE'];
   const memMode = (memModeRaw === undefined || memModeRaw === '' ? 'off' : memModeRaw) as string;
   if (!['off', 'local', 'memwal'].includes(memMode)) {
@@ -104,9 +110,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     anchorPackageId: req(env, 'ANCHOR_PACKAGE_ID'),
     anchorOriginalPackageId: req(env, 'ANCHOR_ORIGINAL_PACKAGE_ID'),
     entityId: req(env, 'ENTITY_ID'),
-    entityChainId: req(env, 'ENTITY_CHAIN_ID'),
-    entityCapId: req(env, 'ENTITY_CAP_ID'),
-    suiPk: env['SUI_PK'] && env['SUI_PK'] !== '' ? env['SUI_PK'] : undefined,
+    enokiSponsorKey: env['ENOKI_SPONSOR_KEY'] && env['ENOKI_SPONSOR_KEY'] !== '' ? env['ENOKI_SPONSOR_KEY'] : undefined,
+    chainTxTtlSeconds,
     geminiApiKey: req(env, 'GEMINI_API_KEY'),
     aiModelClassify: req(env, 'AI_MODEL_CLASSIFY'),
     aiModelCopilot: req(env, 'AI_MODEL_COPILOT'),

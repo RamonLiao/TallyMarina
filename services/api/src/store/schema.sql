@@ -3,7 +3,10 @@ CREATE TABLE IF NOT EXISTS entities (
   display_name TEXT NOT NULL,
   chain_object_id TEXT,
   cap_object_id TEXT,
-  original_package_id TEXT
+  original_package_id TEXT,
+  chain_enabled_by TEXT,
+  chain_enabled_at TEXT,
+  chain_enabled_digest TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -379,3 +382,19 @@ CREATE TABLE IF NOT EXISTS entity_address (id TEXT PRIMARY KEY, entity_id TEXT N
   chain TEXT NOT NULL CHECK (chain IN ('sui')), address TEXT NOT NULL, label TEXT,
   added_by TEXT NOT NULL, added_at TEXT NOT NULL, removed_at TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS entity_address_active ON entity_address(entity_id, chain, address) WHERE removed_at IS NULL;
+
+-- Sponsored chain transactions (1b): one row per transaction the server built and asked Enoki to sponsor.
+-- The digest is fixed when the sponsorship is granted, so every outcome after submission is decided by looking the digest up on chain.
+CREATE TABLE IF NOT EXISTS chain_tx (
+  digest TEXT PRIMARY KEY,
+  entity_id TEXT NOT NULL REFERENCES entities(id),
+  account_id TEXT NOT NULL REFERENCES account(id),
+  sender TEXT NOT NULL,
+  intent_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('AWAITING_SIGNATURE','SUBMITTED','SUCCEEDED','ABORTED','NOT_LANDED')),
+  abort_code TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chain_tx_entity ON chain_tx(entity_id, created_at);
+CREATE INDEX IF NOT EXISTS chain_tx_account ON chain_tx(account_id, created_at);

@@ -28,7 +28,7 @@ const fixture = require('../../src/fixtures/acme-pilot-001.events.json') as Fixt
 
 const idp = await startFakeIdp(IDP_PORT);
 const db = openDb(':memory:');
-seed(db, { entityId: TEST_ENTITY_ID, entityChainId: '0xchain', entityCapId: '0xcap', originalPackageId: '0xpkg' }, fixture);
+seed(db, { entityId: TEST_ENTITY_ID, originalPackageId: '0xpkg' }, fixture);
 seedDemoMembers(db, TEST_ENTITY_ID, [DEMO_MEMBER_EMAIL], Date.now());
 seedDemoAddresses(db, TEST_ENTITY_ID, Date.now());
 

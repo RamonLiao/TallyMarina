@@ -53,6 +53,7 @@ export function openDb(path: string): Db {
     }
   }
   ensureEntitiesChainNullable(db);
+  ensureEntityChainEnablement(db);
   ensureSnapshotSeqUnique(db);
   backfillPeriodIds(db);
   ensurePolicySeed(db);
@@ -88,6 +89,17 @@ function ensureSnapshotSeqUnique(db: Db): void {
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_entity_period_seq ' +
       'ON snapshots(entity_id, period_id, seq)',
   );
+}
+
+// Who enabled a company's own chain, when, and by which transaction (1b). Runs AFTER ensureEntitiesChainNullable on purpose:
+// that rebuild recreates `entities` with only the original columns and would drop these.
+// "One chain per company" is enforced by the write itself (entityStore.enableEntityChain: UPDATE ... WHERE chain_object_id IS NULL).
+function ensureEntityChainEnablement(db: Db): void {
+  for (const col of ['chain_enabled_by', 'chain_enabled_at', 'chain_enabled_digest']) {
+    try { db.exec(`ALTER TABLE entities ADD COLUMN ${col} TEXT`); } catch (err) {
+      if (!/duplicate column/i.test((err as Error).message)) throw err;
+    }
+  }
 }
 
 // Companies may exist without an on-chain anchor chain, so the three chain columns lose NOT NULL.

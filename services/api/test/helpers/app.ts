@@ -169,11 +169,12 @@ export async function buildTestApp(
   if (seedFixture) {
     seed(db, {
       entityId: TEST_ENTITY_ID,
-      entityChainId: '0xchain',
-      entityCapId: '0xcap',
       originalPackageId: '0xpkg',
     }, fixture as FixtureBundle);
     seedDemoAddresses(db, TEST_ENTITY_ID, Date.now());
+    // seed() no longer writes chain ids (a company enables its own chain, 1b). The anchoring tests that predate that
+    // still expect the fixture company to have one; Task 7 moves anchoring onto the new flow and removes this line.
+    db.prepare("UPDATE entities SET chain_object_id = '0xchain', cap_object_id = '0xcap' WHERE id = ?").run(TEST_ENTITY_ID);
     // D14: the fixture's RECEIPT (2026-06-01) and PAYMENT (2026-06-02) events require
     // valuation — seed prices for both exact dates so every caller of this shared factory
     // keeps posting, same as the old hardcoded-100 behavior (assertions unchanged).

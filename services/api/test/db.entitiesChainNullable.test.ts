@@ -22,8 +22,10 @@ function tableNames(db: Database.Database): string[] {
   return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[])
     .map((r) => r.name);
 }
+// `entities` gained chain_enabled_* columns after this rebuild (1b); the legacy rows are compared on the columns they had.
+const LEGACY_COLUMNS = 'id, display_name, chain_object_id, cap_object_id, original_package_id';
 function tableHash(db: Database.Database, table: string): string {
-  const rows = db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
+  const rows = db.prepare(`SELECT ${table === 'entities' ? LEGACY_COLUMNS : '*'} FROM "${table}" ORDER BY rowid`).all();
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 }
 function hashAll(db: Database.Database, tables: string[]): Record<string, string> {
@@ -70,6 +72,9 @@ describe('ensureEntitiesChainNullable', () => {
       }
       expect(cols.find((x) => x.name === 'display_name')!.notnull).toBe(1);
       expect(hashAll(db, populated)).toEqual(before);
+      // the 1b enablement columns survive the rebuild (it runs first) and are empty for legacy rows
+      for (const c of ['chain_enabled_by', 'chain_enabled_at', 'chain_enabled_digest']) expect(cols.map((x) => x.name)).toContain(c);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM entities WHERE chain_enabled_by IS NOT NULL').get()).toEqual({ n: 0 });
       expect(db.pragma('foreign_key_check')).toEqual([]);
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
       // a company without a chain can now be stored

@@ -12,7 +12,7 @@ const fixture = require('../src/fixtures/acme-pilot-001.events.json') as unknown
 
 function freshDb() {
   const db = openDb(':memory:');
-  seed(db, { entityId: 'acme-pilot-001', entityChainId: 'c', entityCapId: 'k', originalPackageId: 'p' }, fixture as never);
+  seed(db, { entityId: 'acme-pilot-001',originalPackageId: 'p' }, fixture as never);
   return db;
 }
 const feat = { eventType: 'RECEIPT', category: 'RULES_FAILED', amountBand: '1e3' };

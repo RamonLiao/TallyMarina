@@ -41,3 +41,23 @@ export function getEntity(db: Db, id: string): EntityRow | null {
   const r = db.prepare('SELECT * FROM entities WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   return r ? map(r) : null;
 }
+
+/**
+ * Records the company's chain, once. The `chain_object_id IS NULL` guard (and the unique index on the column) make
+ * a second chain impossible even if two enablements race; the caller decides what to do when this returns false.
+ */
+export function enableEntityChain(
+  db: Db, entityId: string,
+  a: { chainObjectId: string; originalPackageId: string; by: string; at: string; digest: string },
+): boolean {
+  return db.prepare(
+    `UPDATE entities SET chain_object_id = ?, original_package_id = ?, chain_enabled_by = ?, chain_enabled_at = ?, chain_enabled_digest = ?
+     WHERE id = ? AND chain_object_id IS NULL`,
+  ).run(a.chainObjectId, a.originalPackageId, a.by, a.at, a.digest, entityId).changes === 1;
+}
+
+/** Digest of the transaction that enabled the company's chain; null = not enabled (or enabled before this was recorded). */
+export function getChainEnabledDigest(db: Db, entityId: string): string | null {
+  const r = db.prepare('SELECT chain_enabled_digest AS d FROM entities WHERE id = ?').get(entityId) as { d: string | null } | undefined;
+  return r?.d ?? null;
+}

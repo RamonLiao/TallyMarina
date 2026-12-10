@@ -7,6 +7,9 @@ import type { SuiGrpcChainAdapter } from '@subledger/anchor-svc';
 import { ApiError, toEnvelope, entityNotFound, eventNotFound, exceptionNotFound, proposalNotFound } from './errors.js';
 import { accountAccess, entityAccess, fromParam, fromQuery, fromBody, fromEventParam, fromExceptionParam, fromProposalParam } from './access.js';
 import type { AuthDeps } from '../auth/ports.js';
+import type { ChainPort, GasSponsorPort } from '../chain/ports.js';
+import { registerChainRoutes } from '../chain/chainRoutes.js';
+import { unavailableSponsor } from '../chain/enokiSponsor.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 import { registerTenancyRoutes } from './tenancyRoutes.js';
@@ -86,6 +89,10 @@ export interface RouteDeps {
   classifyClient: GeminiClient;
   copilotClient: GeminiClient;
   anchorAdapter: SuiGrpcChainAdapter;
+  /** Chain reads for the signer-governance routes; defaults to anchorAdapter (which implements it). */
+  chain?: ChainPort;
+  /** Pays gas for chain transactions; absent = refuses (503 SPONSOR_UNAVAILABLE), never a stand-in. */
+  sponsor?: GasSponsorPort;
   // Optional to mirror anchorAdapter: existing route tests construct RouteDeps without a live
   // gRPC client and never exercise the asset-registration path, which is the only consumer.
   // The POST /assets handler guards on its presence (see routes.ts anchorAdapter precedent).
@@ -321,6 +328,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
   registerTenancyRoutes(app, { db, auth: deps.auth });
   registerAddressRoutes(app, { db, auth: deps.auth });
+  registerChainRoutes(app, {
+    db, cfg, chain: deps.chain ?? deps.anchorAdapter, sponsor: deps.sponsor ?? unavailableSponsor,
+    mutex: deps.mutex, now: () => new Date(deps.auth.now()),
+  });
 
   // GET /policy/active — persisted policy (spec §5). ?entity is required (400 from the access
   // resolver), same as the write endpoints and /policy/history.

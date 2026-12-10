@@ -53,8 +53,6 @@ async function main(): Promise<void> {
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as FixtureBundle;
   seed(db, {
     entityId: cfg.entityId,
-    entityChainId: cfg.entityChainId,
-    entityCapId: cfg.entityCapId,
     originalPackageId: cfg.anchorOriginalPackageId,
   }, fixture);
   console.log('[demo-e2e] DB seeded');

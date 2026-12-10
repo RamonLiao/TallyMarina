@@ -8,13 +8,13 @@ import { DEMO_ASSETS } from '../fixtures/demoAssets.js';
 
 export function seed(
   db: Db,
-  cfg: { entityId: string; entityChainId: string; entityCapId: string; originalPackageId: string },
+  cfg: { entityId: string; originalPackageId: string },
   fixture: FixtureBundle,
 ): void {
   if (getEntity(db, cfg.entityId)) return; // idempotent
   insertEntity(db, {
     id: cfg.entityId, displayName: 'Acme Pilot 001',
-    chainObjectId: cfg.entityChainId, capObjectId: cfg.entityCapId, originalPackageId: cfg.originalPackageId,
+    chainObjectId: null, capObjectId: null, originalPackageId: cfg.originalPackageId,
   });
 
   // Master data FIRST — declared, not inferred from the events below (D1). The seeder runs
