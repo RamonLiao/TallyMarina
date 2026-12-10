@@ -326,12 +326,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
-  registerTenancyRoutes(app, { db, auth: deps.auth });
-  registerAddressRoutes(app, { db, auth: deps.auth });
-  registerChainRoutes(app, {
+  const chainDeps = {
     db, cfg, chain: deps.chain ?? deps.anchorAdapter, sponsor: deps.sponsor ?? unavailableSponsor,
     mutex: deps.mutex, now: () => new Date(deps.auth.now()),
-  });
+  };
+  registerTenancyRoutes(app, { db, auth: deps.auth, chain: chainDeps });
+  registerAddressRoutes(app, { db, auth: deps.auth });
+  registerChainRoutes(app, chainDeps);
 
   // GET /policy/active — persisted policy (spec §5). ?entity is required (400 from the access
   // resolver), same as the write endpoints and /policy/history.

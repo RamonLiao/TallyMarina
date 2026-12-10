@@ -175,7 +175,7 @@ function normalizeState(s: ChainState): ChainState {
   };
 }
 
-async function readState(deps: ChainDeps, entityId: string, chainId: string): Promise<ChainState> {
+export async function readState(deps: ChainDeps, entityId: string, chainId: string): Promise<ChainState> {
   let s: ChainState;
   try { s = normalizeState(await deps.chain.getChainState(chainId)); } catch (e) { throw unreachable(e); }
   if (hex(s.entityRef) !== hex(deriveEntityRef(entityId))) {
