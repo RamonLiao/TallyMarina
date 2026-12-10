@@ -224,6 +224,34 @@ function snapshotFor(db: Db, entityId: string, a: AnchorContent, proposalId: big
 const isSuperseded = (db: Db, s: SnapshotRow) => s.seq < getLatestSnapshotSeq(db, s.entityId, s.periodId);
 
 /**
+ * Why the service must not sponsor a transaction that can EXECUTE this proposal (approve, executeMatured), or null.
+ * The view's iCanApprove / iCanExecute come from the same answer, so the hint and the gate cannot drift.
+ * - anchor: only an unanchored snapshot of this company with exactly this content that is still the latest version of its
+ *   period (S-F2: a superseded version would make a known-stale root an on-chain fact).
+ * - addSigner: the address must be an unrevoked credential of a CURRENT member, under that member's code (the lookup
+ *   proposeAddSigner uses). A proposal made straight on chain for anyone else cannot be prevented, nor its approval by a
+ *   signer paying their own gas; this only makes sure the service never pays for approving or executing it.
+ */
+function executionRefusal(db: Db, entityId: string, p: OpenProposal): ApiError | null {
+  const a = p.action;
+  if (a.kind === 'anchor') {
+    const snap = snapshotFor(db, entityId, a, p.id);
+    if (!snap) return mismatch(`anchor proposal ${p.id} does not match any snapshot of this company (manifest hash, merkle root or period differ)`);
+    if (snap.status === 'ANCHORED') return mismatch(`snapshot ${snap.id} is already anchored`);
+    if (isSuperseded(db, snap)) {
+      return new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot ${snap.id} is no longer the latest version of ${snap.periodId}; propose the latest one`);
+    }
+  }
+  if (a.kind === 'addSigner') {
+    const owner = findCompanyCredentialOwner(db, entityId, a.address);
+    if (owner === null || hex(deriveMemberRef(entityId, owner)) !== hex(a.memberRef)) {
+      return mismatch(`proposal ${p.id} would add someone who is not a member of this company with that unrevoked credential`);
+    }
+  }
+  return null;
+}
+
+/**
  * Writes ANCHORED and the anchors row for one SnapshotAnchored event, and only when ALL hold (design §5.2 確認): the event
  * is about this company's chain, and its manifest hash, merkle root and period are those of a snapshot of this company
  * (`expected` when the transaction was built for one). The caller obtained the event filtered by the ORIGINAL package id.
@@ -288,11 +316,11 @@ function buildView(deps: ChainDeps, ent: EntityRow, accountId: string, state: Ch
   const proposals = state.proposals.map((p): ChainProposalDTO => {
     const f = proposalFacts(state, p, nowMs);
     const pw = powers(state, p, f, mine, nowMs);
-    // Anchor proposals are compared with the database: approvable only for an unanchored snapshot of exactly this content
-    // that is still the latest version of its period (the same checks prepare makes).
+    // Anchor and add-signer proposals are compared with the database: approvable / executable only when prepare would
+    // sponsor it (executionRefusal, the same function prepare uses).
     const snap = p.action.kind === 'anchor' ? snapshotFor(deps.db, ent.id, p.action, p.id) : null;
     const superseded = snap !== null && f.staleReason === null && isSuperseded(deps.db, snap);
-    const approvable = p.action.kind !== 'anchor' || (snap !== null && snap.status !== 'ANCHORED' && !superseded);
+    const approvable = executionRefusal(deps.db, ent.id, p) === null;
     return {
       id: p.id.toString(),
       action: actionDTO(p, label, snap?.id ?? null),
@@ -302,7 +330,7 @@ function buildView(deps: ChainDeps, ent: EntityRow, accountId: string, state: Ch
       delayEndsAt: f.delayEndsAtMs === null ? null : iso(f.delayEndsAtMs),
       votesHave: f.votesHave, votesNeeded: f.votesNeeded,
       iCanApprove: pw.canApprove && approvable, iCanVeto: pw.canVeto, iCanWithdraw: pw.canWithdraw,
-      iCanExecute: pw.canExecute, iCanPrune: pw.canPrune, // canPrune comes from the chain rules only: never for 'superseded'
+      iCanExecute: pw.canExecute && approvable, iCanPrune: pw.canPrune, // canPrune comes from the chain rules only: never for 'superseded'
       staleReason: superseded ? 'superseded' : f.staleReason,
     };
   });
@@ -444,15 +472,11 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
     }
     default: {
       const p = findProposal(st, intent.proposalId);
-      if (intent.kind === 'approve' && p.action.kind === 'anchor') {
-        // Approve only what the database holds: what the approver sees is what the chain executes (ids are never reused,
-        // content is immutable), so the comparison is made here, before anything is sponsored.
-        const snap = snapshotFor(deps.db, ent.id, p.action, p.id);
-        if (!snap) throw mismatch(`anchor proposal ${intent.proposalId} does not match any snapshot of this company (manifest hash, merkle root or period differ)`);
-        if (snap.status === 'ANCHORED') throw mismatch(`snapshot ${snap.id} is already anchored`);
-        if (isSuperseded(deps.db, snap)) {
-          throw new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot ${snap.id} is no longer the latest version of ${snap.periodId}; propose the latest one`);
-        }
+      if (intent.kind === 'approve' || intent.kind === 'executeMatured') {
+        // The two intents that can execute a proposal: sponsor only what the database holds (ids are never reused, content
+        // is immutable, so what is checked here is what the chain executes), before anything is sponsored.
+        const refusal = executionRefusal(deps.db, ent.id, p);
+        if (refusal) throw refusal;
       }
       const f = proposalFacts(st, p, nowMs);
       const pw = powers(st, p, f, [sender], nowMs);
@@ -820,18 +844,37 @@ export async function executeChainTx(
     throw abortedError(row.abortCode);
   }
   if (row.status === 'NOT_LANDED') throw mismatch('this transaction expired or was replaced by a newer request; prepare it again');
-  if (row.status === 'AWAITING_SIGNATURE') {
-    if (isExpired(deps, row)) {
-      transitionChainTx(deps.db, row.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
-      throw mismatch('this transaction expired; prepare it again');
+  // A signer addition is handed to the sponsor only while its target is still an unrevoked credential of a current member
+  // (the lookup prepare used). Checked and moved to SUBMITTED in the company mutex section that member removal also runs
+  // in, which refuses while such a record is in flight (signerGuard): whichever comes first, the other one is refused.
+  const addTargetGone = (r: ChainTxRow) => {
+    const i = JSON.parse(r.intentJson) as ClientIntent;
+    return i.kind === 'proposeAddSigner' && findCompanyCredentialOwner(deps.db, r.entityId, i.credentialAddress) === null;
+  };
+  let handOver = true;
+  const current = row;
+  await deps.mutex.run(current.entityId, async () => {
+    if (current.status === 'AWAITING_SIGNATURE') {
+      if (isExpired(deps, current)) {
+        transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
+        throw mismatch('this transaction expired; prepare it again');
+      }
+      if (addTargetGone(current)) {
+        // Never handed to the sponsor, so it cannot land: final, and cannot be executed later.
+        transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
+        throw mismatch('the person this transaction would add as a signer is no longer a member of this company (or that credential was revoked); nothing was submitted');
+      }
+      transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'SUBMITTED');
+    } else if (current.status === 'SUBMITTED' && addTargetGone(current)) {
+      // Already handed over once (it may have landed): not handed over again; the chain lookup below decides as usual.
+      handOver = false;
     }
-    transitionChainTx(deps.db, row.digest, ['AWAITING_SIGNATURE'], 'SUBMITTED');
-  }
+  });
   row = getChainTx(deps.db, a.digest)!;
 
   if (row.status !== 'SUCCEEDED') {
     // The sponsor may throw or time out although the transaction landed; whatever it says is not used. The chain decides.
-    try { await deps.sponsor.execute({ digest: row.digest, signature: a.signature }); } catch { /* by design */ }
+    if (handOver) { try { await deps.sponsor.execute({ digest: row.digest, signature: a.signature }); } catch { /* by design */ } }
     let outcome: TxOutcome;
     try { outcome = await deps.chain.getTxOutcome(row.digest, deps.cfg.anchorOriginalPackageId); } catch (e) { throw unreachable(e); }
     if (outcome.status === 'notFound') return { status: 'SUBMITTED' };

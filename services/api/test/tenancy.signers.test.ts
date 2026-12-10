@@ -106,6 +106,19 @@ describe('a signer cannot be removed from the company until removed on chain', (
     expect(members(eid)).toContain(carol.accountId);
   });
 
+  it('a signer addition prepared but not yet executed also blocks removal and leaving, with a message saying so', async () => {
+    const { eid } = await aliceAndSignerBob();
+    const carol = await invited(eid, 'carol@corp.test');
+    const p = await call(app.session.cookie, 'POST', `/entities/${eid}/chain/tx`, { sender: app.session.signer.address, intent: { kind: 'proposeAddSigner', credentialAddress: carol.signer.address } });
+    expect(p.statusCode).toBe(200);                       // prepared, not signed: nothing about carol is on chain yet
+    const rm = await del(app.session.cookie, eid, carol.accountId);
+    expect([rm.statusCode, code(rm)]).toEqual([409, 'MEMBER_IS_SIGNER']);
+    expect(message(rm)).toMatch(/being signed or submitted/);
+    const leave = await del(carol.cookie, eid, carol.accountId);
+    expect([leave.statusCode, code(leave)]).toEqual([409, 'MEMBER_IS_SIGNER']);
+    expect(members(eid)).toContain(carol.accountId);
+  });
+
   it('a chain that cannot be read is never "not a signer": 5xx and the member stays', async () => {
     const { eid, bob } = await aliceAndSignerBob();
     fake.breakReads({ state: true });

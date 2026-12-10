@@ -306,6 +306,61 @@ describe('Review Focus 3: a pending snapshot superseded by a newer version', () 
   });
 });
 
+// B2: execute_matured executes an anchor proposal just like the approval that meets the count, so it gets the same
+// database checks; otherwise the service pays to make a known-stale (or foreign) root an on-chain fact.
+describe('every path that can execute an anchor proposal checks the snapshot first', () => {
+  /** alice + bob, alice proposed s1 (pending), then both lowered the anchor threshold to 1: s1's proposal is executable. */
+  async function lowered(o: { supersede: boolean }) {
+    const { h, alice, bob } = await twoPeople();
+    freeze(h, 's1', { seq: 1 });
+    await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' });
+    const p1 = snap(h, 's1').proposalId!;
+    if (o.supersede) freeze(h, 's2', { seq: 2 });
+    await run(h, alice, { kind: 'proposeSetThresholds', admin: 2, anchor: 1 });
+    await run(h, bob, { kind: 'approve', proposalId: (await view(h, bob)).proposals.find((p) => p.action.kind === 'setThresholds')!.id });
+    return { h, alice, bob, p1 };
+  }
+
+  it('reviewer scenario: executeMatured on a superseded proposal is ANCHOR_SUPERSEDED, nothing sponsored, s1 not anchored, s2 can be anchored', async () => {
+    const { h, alice, bob, p1 } = await lowered({ supersede: true });
+    for (const who of [alice, bob]) {
+      const p = (await view(h, who)).proposals.find((x) => x.id === p1)!;
+      expect([p.staleReason, p.iCanApprove, p.iCanExecute]).toEqual(['superseded', false, false]);
+    }
+    const before = h.fake.sponsorCalls;
+    expect(await fails(prep(h, alice, { kind: 'executeMatured', proposalId: p1 }))).toEqual({ status: 409, code: 'ANCHOR_SUPERSEDED' });
+    expect(await fails(prep(h, bob, { kind: 'executeMatured', proposalId: p1 }))).toEqual({ status: 409, code: 'ANCHOR_SUPERSEDED' });
+    expect(h.fake.sponsorCalls).toBe(before);
+    expect(snap(h, 's1').status).toBe('PENDING_REVIEW');
+    expect(anchorRows(h)).toEqual([]);
+    expect(h.fake.stateOf(chainId(h)).seq).toBe(0n);
+
+    await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's2' });     // threshold 1: executes at once
+    expect(snap(h, 's2').status).toBe('ANCHORED');
+    expect(anchorRows(h).map((r) => r.snapshot_id)).toEqual(['s2']);
+  });
+
+  it('control: the same executeMatured on a proposal that is still the latest version anchors it', async () => {
+    const { h, alice, p1 } = await lowered({ supersede: false });
+    expect((await view(h, alice)).proposals.find((x) => x.id === p1)!.iCanExecute).toBe(true);
+    await run(h, alice, { kind: 'executeMatured', proposalId: p1 });
+    expect(snap(h, 's1').status).toBe('ANCHORED');
+  });
+
+  it('executeMatured on an anchor proposal that matches no snapshot of this company is INTENT_STATE_MISMATCH, nothing sponsored, not executable in the view', async () => {
+    const { h, alice, bob } = await twoPeople();
+    await h.fake.direct(alice.signers[0]!.address, anchorOf(h, 'foreign'));      // no snapshot 'foreign' in the database
+    await run(h, alice, { kind: 'proposeSetThresholds', admin: 2, anchor: 1 });
+    await run(h, bob, { kind: 'approve', proposalId: (await view(h, bob)).proposals.find((p) => p.action.kind === 'setThresholds')!.id });
+    const p = (await view(h, alice)).proposals.find((x) => x.action.kind === 'anchor')!;
+    expect([p.iCanApprove, p.iCanExecute]).toEqual([false, false]);
+    const before = h.fake.sponsorCalls;
+    expect(await fails(prep(h, alice, { kind: 'executeMatured', proposalId: p.id }))).toEqual({ status: 409, code: 'INTENT_STATE_MISMATCH' });
+    expect(h.fake.sponsorCalls).toBe(before);
+    expect(h.fake.stateOf(chainId(h)).seq).toBe(0n);
+  });
+});
+
 describe('legacy records (design §9): one-time migration', () => {
   const OLD_PKG = '0x' + '6a'.repeat(32);
   const tmp = () => mkdtempSync(join(tmpdir(), 'anchors-pkg-'));
