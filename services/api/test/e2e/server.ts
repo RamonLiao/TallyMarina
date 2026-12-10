@@ -20,6 +20,7 @@ import type { FixtureBundle } from '../../src/deps/ingestion.js';
 import { cfg as baseCfg, needsReviewClient, TEST_ENTITY_ID } from '../helpers/app.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
 import { makeFakeChain } from '../support/fakeChain.js';
+import type { SuiGrpcClient } from '@mysten/sui/grpc';
 import { E2E_AUDIENCE, startFakeIdp } from './fakeIdp.js';
 
 const API_PORT = 8787;
@@ -40,6 +41,12 @@ seedDemoAddresses(db, TEST_ENTITY_ID, Date.now());
 const cfg = { ...baseCfg, anchorPackageId: `0x${'ab'.repeat(32)}` };
 const chain = makeFakeChain({ now: () => Date.now() });
 
+// Asset registration asks the chain for coin metadata first. No chain here: answer exactly as a coin without
+// metadata does (RpcError NOT_FOUND), which sends registration down its manual branch (decimals + symbol + reason).
+const grpc = { stateService: { getCoinInfo: async () => {
+  throw Object.assign(new Error('coin metadata not found'), { name: 'RpcError', code: 'NOT_FOUND' });
+} } } as unknown as SuiGrpcClient;
+
 const auth: AuthDeps = {
   idToken: makeIdTokenVerifier({ issuers: [idp.issuer], audience: E2E_AUDIENCE, jwks: idp.jwks }),
   // Runs only after idToken.verify accepted the same token, so the claim is signed by the fake IdP.
@@ -56,7 +63,7 @@ const auth: AuthDeps = {
 const app = buildApp({
   db, cfg, auth, classifyClient: needsReviewClient, copilotClient: needsReviewClient,
   anchorAdapter: null as never,
-  chain, sponsor: chain,
+  chain, sponsor: chain, grpc,
   mutex: { run: (_k: string, fn: () => Promise<never>) => fn() },
   memory: new OffMemory(),
   webOrigins: ['http://localhost:5173'],
