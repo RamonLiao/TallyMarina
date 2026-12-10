@@ -4,6 +4,7 @@
  * `isGoogleWallet` accept. Everything after the token (signature check, session, membership) runs for real.
  */
 import { test as base, expect, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { installTestWallets, TEST_EXTERNAL_WALLET_NAME, TEST_GOOGLE_WALLET_NAME } from './wallet';
 
@@ -26,11 +27,11 @@ interface Harness {
 }
 
 const harnesses = new WeakMap<Page, Harness>();
-/** One Ed25519 key per test identity (`sub`) for the whole run: like production, the same Google identity always maps to the same address. */
+/** One Ed25519 key per test identity (`sub`), derived from the sub: like production the same Google identity always maps to the same address, even after a Playwright worker restart (a failed spec restarts the worker, and the API process keeps its credentials). */
 const keysBySub = new Map<string, Ed25519Keypair>();
 function keyForSub(sub: string): Ed25519Keypair {
   let kp = keysBySub.get(sub);
-  if (!kp) { kp = Ed25519Keypair.generate(); keysBySub.set(sub, kp); }
+  if (!kp) { kp = Ed25519Keypair.fromSecretKey(createHash('sha256').update(`e2e-key:${sub}`).digest()); keysBySub.set(sub, kp); }
   return kp;
 }
 let created: Harness[] = [];

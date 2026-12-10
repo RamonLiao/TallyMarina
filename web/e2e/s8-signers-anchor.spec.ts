@@ -184,6 +184,25 @@ const anchorsOf = async (page: Page, id: string): Promise<Anchors['anchors']> =>
   expect(res.status()).toBe(200);
   return ((await res.json()) as Anchors).anchors;
 };
+
+/**
+ * Reloads and waits for the chain view that page asks for AFTER the reload. Absence checks ("no pill", "no chip") are
+ * true on a page that has not loaded yet, so they must never run before this has returned. Also asserts, on the
+ * server's own answer for this viewer, that nothing is left for them to approve or veto.
+ */
+async function reloadAndLoadChain(who: Person, id: string, opts: { nothingToDo: boolean }): Promise<void> {
+  const url = `${API_URL}/entities/${encodeURIComponent(id)}/chain`;
+  const [res] = await Promise.all([
+    who.page.waitForResponse((r) => r.request().method() === 'GET' && r.url().split('?')[0] === url),
+    who.page.reload(),
+  ]);
+  expect(res.status(), `${who.email}: chain view`).toBe(200);
+  if (!opts.nothingToDo) return;
+  const view = (await res.json()) as { enabled: boolean; proposals: Array<{ iCanApprove: boolean; iCanVeto: boolean }> };
+  expect(view.enabled).toBe(true);
+  expect(view.proposals.filter((p) => p.iCanApprove || p.iCanVeto), `${who.email}: proposals still open to them`).toEqual([]);
+}
+
 const lower = (xs: string[]) => xs.map((x) => x.toLowerCase()).sort();
 
 async function expectAnchoredForBoth(a: Person, b: Person, id: string): Promise<void> {
@@ -194,10 +213,14 @@ async function expectAnchoredForBoth(a: Person, b: Person, id: string): Promise<
   expect(newest.legacy).toBe(false);
 
   for (const who of [a, b]) {
-    await who.page.reload();
+    await reloadAndLoadChain(who, id, { nothingToDo: true });
     await openWorkspace(who.page, 'Close');
+    // The cockpit has loaded once its period status shows; only then is "no review chip" evidence.
+    await expect(who.page.locator('.status-chip')).toBeVisible();
     await expect(who.page.locator('.review-chip'), `${who.email}: no longer awaiting review`).toHaveCount(0);
     const steps = await openAnchorStepNoFreeze(who.page);
+    // The celebration heading belongs to the signer who completed it (asserted in the tests); a signer who
+    // reopens the step later sees the anchor chain, so that is what both must show.
     await expect(steps.getByText('seq #1')).toBeVisible();
     await expect(approvals(who.page), `${who.email}: nothing waiting`).toHaveCount(0);
   }
@@ -262,7 +285,7 @@ test('C8: the preparer withdraws before the second signer approves; the snapshot
     await expect(stepsA.getByRole('button', { name: 'Submit for review' })).toBeVisible();
     await expect(stepsA.getByText('Awaiting review', { exact: true })).toHaveCount(0);
     expect(await anchorsOf(a.page, id), 'withdrawing anchors nothing').toEqual([]);
-    await b.page.reload();
+    await reloadAndLoadChain(b, id, { nothingToDo: true });
     await expect(approvals(b.page), 'the withdrawn proposal is gone from B').toHaveCount(0);
 
     // Not stuck: submit again, B approves.
