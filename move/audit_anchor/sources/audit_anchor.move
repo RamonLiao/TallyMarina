@@ -157,8 +157,8 @@ public struct EntityAnchorChain has key {
 /// What a proposal does once its count is met. A new action is one variant
 /// here plus one arm in each `match (action)` below (the compiler lists them):
 /// `threshold_for`, `removal_subject` (only removals recuse), `is_stale`
-/// (only anchors go stale) and `execute`. New variants go last so the BCS
-/// variant indices of the existing ones stay put.
+/// (only anchors go stale) and `execute`. Sui's compatible upgrade rejects
+/// any new variant on a published enum, so a new action needs a fresh publish.
 public enum Action has copy, drop, store {
     AddSigner { addr: address, member_ref: vector<u8> },
     RemoveSigner { addr: address },
