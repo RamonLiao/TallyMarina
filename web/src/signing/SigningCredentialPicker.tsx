@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { Button } from '../components/ui';
+import { useGoTo } from '../app/useGoTo';
 import { useSigningContext, useSigningCredential, type SigningCredential } from './SigningCredentialContext';
 import '../workspaces/settings/settings.css';
 
@@ -68,5 +69,18 @@ export function SigningRestore({ focusTarget }: { focusTarget?(): HTMLElement | 
       </div>
       {failed && <p className="st-error" role="alert">Sign-in was not completed. Nothing was signed.</p>}
     </>
+  );
+}
+
+/** Which credential will sign, with the way to change it. Needs a WorkspaceProvider (Change opens Settings). */
+export function SigningAsLine() {
+  const { credential } = useSigningCredential();
+  const goTo = useGoTo();
+  if (!credential) return null;
+  return (
+    <p className="st-note">
+      Signing with {credential.label}.{' '}
+      <Button variant="ghost" size="sm" onClick={() => goTo('settings', 'signing-credentials')}>Change</Button>
+    </p>
   );
 }

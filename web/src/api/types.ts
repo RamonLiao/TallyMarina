@@ -82,6 +82,11 @@ export interface AnchorDTO {
   periodId: string;   // joined from the anchored snapshot (Task 1, export)
   leafCount: number;  // joined from the anchored snapshot (Task 1, export)
   superseded?: boolean; // true when a later snapshot has since superseded this anchor (H2 T4/T5)
+  // 1b: how the anchor came about (server AnchorDTO). Addresses are normalised; `legacy` = recorded under the pre-1b contract.
+  proposalId: string | null;
+  preparer: string | null;
+  approvers: string[];
+  legacy: boolean;
 }
 
 export interface CopilotDraftLine {
@@ -104,14 +109,10 @@ export interface SnapshotDTO {
   merkleRoot: string;
   leafCount: number;
   supersedesSeq: number | null;
-  status: 'FROZEN';
-}
-
-export interface PrepareDTO {
-  txKind: string;
-  expectedSeq: number;
-  chainId: string;
-  capId: string;
+  /** 'PENDING_REVIEW': its anchor proposal waits for more approvals (1b). The freeze route never answers ANCHORED (it is a 409). */
+  status: 'FROZEN' | 'PENDING_REVIEW';
+  /** The open anchor proposal while PENDING_REVIEW, when the server sends it. */
+  proposalId?: string | null;
 }
 
 export interface InclusionProof {
@@ -228,6 +229,8 @@ export interface CloseCockpitResponse {
   restatementReason: string | null;
   reasonCode: string | null;
   anchorStaleness: AnchorStaleness | null;
+  /** A snapshot of this period is PENDING_REVIEW: its anchor proposal waits for approval. Not anchored yet. */
+  pendingReview: boolean;
 }
 
 // ---- Policy types ----

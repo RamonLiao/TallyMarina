@@ -11,7 +11,6 @@ import {
   useClassify,
   useDecide,
   useRunRules,
-  useConfirmAnchor,
   useDisposition,
   useLinkWallet,
   useRevokeCredential,
@@ -187,25 +186,6 @@ it('useDisposition invalidates exceptions AND triage-proposals — a manual disp
   const invalidatedKeys = invalidateSpy.mock.calls.map((c) => (c[0] as { queryKey: readonly unknown[] }).queryKey);
   expect(invalidatedKeys).toContainEqual(['exceptions', ENTITY_ID]);
   expect(invalidatedKeys).toContainEqual(['triage-proposals', ENTITY_ID]);
-});
-
-it('useConfirmAnchor invalidates anchors — on-chain digest must be visible right after confirmation', async () => {
-  vi.spyOn(endpoints, 'confirmAnchor').mockResolvedValue({
-    id: 'anchor-1', snapshotId: 'snap-1', seq: 1,
-    link: 'sui://x', digest: 'abc', explorerUrl: 'https://x', anchoredAt: '2024-01-01T00:00:00Z', merkleRoot: null, periodId: '', leafCount: 0,
-  });
-  const { qc, wrapper } = makeWrapper();
-  const spy = vi.spyOn(qc, 'invalidateQueries');
-
-  const { result } = renderHook(() => useConfirmAnchor(ENTITY_ID), { wrapper });
-  await act(async () => {
-    result.current.mutate({ snapshotId: 'snap-1', digest: 'abc', expectedSeq: 1 });
-  });
-  await waitFor(() => expect(result.current.isSuccess).toBe(true));
-
-  expect(spy).toHaveBeenCalledWith(expect.objectContaining({
-    queryKey: ['anchors', ENTITY_ID],
-  }));
 });
 
 it('useDecide: a cancelled signature errors without applying anything — no final request, nothing invalidated, retryable', async () => {

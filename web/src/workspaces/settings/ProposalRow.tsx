@@ -27,7 +27,8 @@ export const OK_TEXT: Record<RowVerb, string> = {
   approve: 'Approved.', executeMatured: 'Applied.', veto: 'Vetoed.', withdraw: 'Withdrawn.', prune: 'Cleared.',
 };
 
-const same = (a: string, b: string) => normalizeSuiAddress(a) === normalizeSuiAddress(b);
+/** Do these two addresses name the same account? (Both normalised.) */
+export const same = (a: string, b: string) => normalizeSuiAddress(a) === normalizeSuiAddress(b);
 
 export function proposalTitle(p: ChainProposalDTO, view: ChainViewDTO, mine: (address: string) => boolean): string {
   const a = p.action;
@@ -43,8 +44,8 @@ export function proposalTitle(p: ChainProposalDTO, view: ChainViewDTO, mine: (ad
   }
 }
 
-const STALE_BADGE = { expired: 'Expired', seqMoved: 'Out of date', superseded: 'Superseded' } as const;
-const STALE_LINE = {
+export const STALE_BADGE = { expired: 'Expired', seqMoved: 'Out of date', superseded: 'Superseded' } as const;
+export const STALE_LINE = {
   expired: 'This proposal expired before it had enough approvals.',
   seqMoved: 'Another anchor was recorded first, so this one can no longer be applied.',
   superseded: 'A newer snapshot of this period was frozen after this was submitted. It can no longer be approved.',

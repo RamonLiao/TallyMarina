@@ -138,23 +138,6 @@ export function useSnapshot(entityId: string) {
   });
 }
 
-export function usePrepareAnchor(entityId: string) {
-  return useMutation({
-    mutationFn: (args: { snapshotId: string; walletAddress: string }) =>
-      api.prepareAnchor(entityId, args),
-  });
-}
-
-export function useConfirmAnchor(entityId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (args: { snapshotId: string; digest: string; expectedSeq: number }) =>
-      api.confirmAnchor(entityId, args),
-    // Invalidate anchors so stale anchor list is refetched after on-chain confirmation
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['anchors', entityId] }),
-  });
-}
-
 // ---- Exception Queue hooks ----
 
 export function useExceptions(entityId: string | undefined, periodId = '2026-Q2') {

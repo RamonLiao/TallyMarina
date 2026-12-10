@@ -54,6 +54,10 @@ function makeAnchor(overrides: Partial<AnchorDTO> = {}): AnchorDTO {
     merkleRoot: null,
     periodId: '2026-06',
     leafCount: 1,
+    proposalId: null,
+    preparer: null,
+    approvers: [],
+    legacy: false,
     ...overrides,
   };
 }

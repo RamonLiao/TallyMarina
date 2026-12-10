@@ -21,13 +21,6 @@ it('classifyEvent surfaces degraded flag', async () => {
   expect(out.event.status).toBe('NEEDS_REVIEW');
 });
 
-it('prepareAnchor posts walletAddress + snapshotId and returns txKind', async () => {
-  mockOnce({ txKind: 'IR_BYTES', expectedSeq: 4, chainId: '0xabc', capId: '0x266e' });
-  const out = await api.prepareAnchor('acme:pilot-001', { snapshotId: 's1', walletAddress: '0xwallet' });
-  expect(out.txKind).toBe('IR_BYTES');
-  expect(out.expectedSeq).toBe(4);
-});
-
 it('getAnchors passes idempotencyKey as a query param', async () => {
   const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
     new Response(JSON.stringify({ anchors: [], inclusionProof: null }), { status: 200, headers: { 'content-type': 'application/json' } }),

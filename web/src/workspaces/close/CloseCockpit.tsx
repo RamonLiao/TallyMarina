@@ -44,6 +44,7 @@ export function CloseCockpit({ entityId }: { entityId: string }) {
     <div className="close-cockpit">
       <div className={`period-ribbon${data.status === 'LOCKED' ? ' period-ribbon--locked' : ''}`}>
         <span className={`status-chip status-chip--${data.status.toLowerCase()}`}>{data.status}</span>
+        {data.pendingReview && <span className="review-chip">Awaiting review</span>}
         {data.reopenCount > 0 && <span className="reopen-badge">reopened ×{data.reopenCount}</span>}
         {data.anchorStaleness?.stale && (
           <span className="stale-anchor-chip" role="alert">

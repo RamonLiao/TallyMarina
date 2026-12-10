@@ -326,6 +326,38 @@ p {
 }
 .topbar-wallet { display: flex; align-items: center; }
 
+/* Proposals waiting for this viewer (PendingApprovals): ghost control like Sign-out, count pill, disclosure list. */
+.topbar-approvals { position: relative; z-index: 100; }
+.approvals-toggle {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  background: transparent; color: var(--paper);
+  border: 1px solid var(--paper-line); border-radius: var(--radius-pill);
+  font-family: var(--font-body); font-size: var(--text-sm); cursor: pointer;
+}
+.approvals-toggle:focus-visible, .approvals-item:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.approvals-count {
+  min-width: 20px; padding: 0 6px; text-align: center; border-radius: var(--radius-pill);
+  background: var(--brass-fill); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-xs);
+}
+.approvals-pop {
+  position: absolute; right: 0; top: calc(100% + var(--space-1)); width: min(360px, calc(100vw - 32px));
+  background: var(--paper-card); border: 1px solid var(--paper-line); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md); padding: var(--space-1);
+}
+.approvals-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.approvals-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+  padding: var(--space-1) var(--space-2); background: transparent; color: var(--ink);
+  border: 0; border-radius: var(--radius-sm); font-family: var(--font-body); font-size: var(--text-sm); cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.approvals-item--veto { border-left: 3px solid var(--warn); }
+.approvals-sub { color: var(--ink-soft); font-size: var(--text-xs); }
+@media (hover: hover) {
+  .approvals-item:hover { background: color-mix(in srgb, var(--brass-fill) 18%, var(--paper-card)); }
+}
+
 /* Account menu (signed-in email + Sign out); sits on the navy bar and in the mobile drawer. */
 .account-menu { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .account-menu-email {
@@ -390,6 +422,8 @@ p {
   .topbar-brand { order: 1; }
   .topbar-brand-name { font-size: var(--text-lg); }
   .topbar-wallet { display: none; }
+  .topbar-approvals { order: 2; margin-left: auto; }
+  .approvals-toggle { padding: 2px var(--space-2); font-size: var(--text-xs); }
   .topbar-context {
     order: 3;
     width: 100%;

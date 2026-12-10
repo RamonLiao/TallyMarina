@@ -1,7 +1,7 @@
 import { ApiClientError, fetchJson, fetchJsonWithStatus, signedFetchJson } from './client';
 import type {
   EntityDTO, EventDTO, JournalDTO, AnchorDTO, CopilotAdvice,
-  SnapshotDTO, PrepareDTO, InclusionProof, PolicyActiveDTO,
+  SnapshotDTO, InclusionProof, PolicyActiveDTO,
   OnboardingDTO, ChallengeDTO, VerifyResultDTO,
   PolicyDocDTO, CoaRuleDTO, PolicyHistoryDTO,
   PricePointDTO, RevaluationPreviewDTO, RevaluationRunResultDTO,
@@ -105,26 +105,6 @@ export async function snapshot(entityId: string, periodId: string): Promise<Snap
   return (await fetchJson<{ snapshot: SnapshotDTO }>(`/entities/${enc(entityId)}/snapshot`, {
     method: 'POST', body: JSON.stringify({ periodId }),
   })).snapshot;
-}
-
-// 11. POST /entities/:id/anchor/prepare
-export async function prepareAnchor(
-  entityId: string,
-  body: { snapshotId: string; walletAddress: string },
-): Promise<PrepareDTO> {
-  return fetchJson(`/entities/${enc(entityId)}/anchor/prepare`, {
-    method: 'POST', body: JSON.stringify(body),
-  });
-}
-
-// 12. POST /entities/:id/anchor/confirm
-export async function confirmAnchor(
-  entityId: string,
-  body: { snapshotId: string; digest: string; expectedSeq: number },
-): Promise<AnchorDTO> {
-  return (await fetchJson<{ anchor: AnchorDTO }>(`/entities/${enc(entityId)}/anchor/confirm`, {
-    method: 'POST', body: JSON.stringify(body),
-  })).anchor;
 }
 
 // 13. GET /entities/:id/anchors?idempotencyKey=<k>
