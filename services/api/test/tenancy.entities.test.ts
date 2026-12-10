@@ -33,9 +33,9 @@ describe('POST /entities', () => {
   it('creates a company with the caller as its only member and default policy/CoA/accounts', async () => {
     const res = await create({ displayName: '  Globex Ltd  ' });
     expect(res.statusCode).toBe(201);
-    const { entity } = res.json() as { entity: { id: string; displayName: string; chainObjectId: unknown; capObjectId: unknown; originalPackageId: unknown } };
+    const { entity } = res.json() as { entity: { id: string; displayName: string; chainObjectId: unknown; originalPackageId: unknown } };
     expect(entity.id).toMatch(/^ent_[0-9a-f]{16}$/);
-    expect(entity).toEqual({ id: entity.id, displayName: 'Globex Ltd', chainObjectId: null, capObjectId: null, originalPackageId: null });
+    expect(entity).toEqual({ id: entity.id, displayName: 'Globex Ltd', chainObjectId: null, originalPackageId: null });
     const list = (await app.inject({ method: 'GET', url: '/entities' })).json() as { entities: { id: string }[] };
     expect(list.entities.map((e) => e.id)).toContain(entity.id);
     expect(count('SELECT COUNT(*) AS n FROM policy_sets WHERE entity_id = ?', entity.id)).toBe(1);

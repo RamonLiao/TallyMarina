@@ -16,7 +16,7 @@ vi.mock('../../auth/AuthContext', () => ({
 vi.mock('../../api/hooks', () => ({
   useEntities: () => ({
     data: [
-      { id: 'acme', displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' },
+      { id: 'acme', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' },
     ],
     isLoading: false,
   }),

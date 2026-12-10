@@ -35,8 +35,8 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
   const [confirmed, setConfirmed] = useState<AnchorDTO | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  // A company created in the app has no on-chain anchor chain yet; anchoring needs both objects.
-  const noChain = entity !== null && (entity.chainObjectId === null || entity.capObjectId === null);
+  // A company created in the app has no on-chain anchor chain yet; anchoring needs the chain object.
+  const noChain = entity !== null && entity.chainObjectId === null;
 
   async function anchorNow() {
     if (!entity || noChain || !snapshotId || !wallet.address) return;

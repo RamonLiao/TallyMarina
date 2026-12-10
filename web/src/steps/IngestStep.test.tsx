@@ -12,7 +12,7 @@ function wrap(ui: React.ReactNode) {
 
 it('loads the seeded entity then ingests fixture events', async () => {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
-    { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' },
+    { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' },
   ]);
   vi.spyOn(endpoints, 'ingest').mockResolvedValue({ ingested: 7, events: [] });
 
@@ -38,7 +38,7 @@ it('shows empty state when no entity exists', async () => {
 // it does NOT claim to cover the safe-accessor rendering.
 it('reports the ingested count for event-bearing payloads with mixed normalized shapes', async () => {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
-    { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' },
+    { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' },
   ]);
   vi.spyOn(endpoints, 'ingest').mockResolvedValue({
     ingested: 2,
@@ -56,7 +56,7 @@ it('reports the ingested count for event-bearing payloads with mixed normalized 
 
 it('button label changes to Ingesting… while pending', async () => {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
-    { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' },
+    { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' },
   ]);
   let resolve!: (v: { ingested: number; events: [] }) => void;
   vi.spyOn(endpoints, 'ingest').mockReturnValue(new Promise(r => { resolve = r; }));

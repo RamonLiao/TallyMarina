@@ -34,7 +34,7 @@ function makeWrapper() {
 
 it('useEntities loads entities via the endpoint fn', async () => {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
-    { id: ENTITY_ID, displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' },
+    { id: ENTITY_ID, displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' },
   ]);
   const { wrapper } = makeWrapper();
   const { result } = renderHook(() => useEntities(), { wrapper });

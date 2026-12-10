@@ -9,7 +9,7 @@ function mockOnce(body: unknown, status = 200) {
 beforeEach(() => { vi.restoreAllMocks(); });
 
 it('listEntities returns the entities array', async () => {
-  mockOnce({ entities: [{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }] });
+  mockOnce({ entities: [{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }] });
   const out = await api.listEntities();
   expect(out[0]!.id).toBe('acme:pilot-001');
 });

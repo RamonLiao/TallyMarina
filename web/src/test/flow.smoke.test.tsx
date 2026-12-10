@@ -32,7 +32,7 @@ vi.mock('@mysten/dapp-kit-react', () => ({
   useCurrentAccount: () => null,
 }));
 
-const entity = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+const entity = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' };
 
 // Fresh QueryClient per test to avoid singleton state bleed from appQueryClient
 function freshQC() {

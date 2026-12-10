@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 
 it('snapshot → prepare → wallet sign(txKind) → confirm(digest, expectedSeq) in order', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'prepareAnchor').mockResolvedValue({ txKind: 'IR_KIND', expectedSeq: 4, chainId: '0xC', capId: '0x266e' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
@@ -55,7 +55,7 @@ it('snapshot → prepare → wallet sign(txKind) → confirm(digest, expectedSeq
 });
 
 it('wallet rejection: confirm is NOT called, error is shown, no crash', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'prepareAnchor').mockResolvedValue({ txKind: 'IR_KIND', expectedSeq: 4, chainId: '0xC', capId: '0x266e' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
@@ -72,7 +72,7 @@ it('wallet rejection: confirm is NOT called, error is shown, no crash', async ()
 });
 
 it('hash-chain renders seq blocks from useAnchors', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({
@@ -89,7 +89,7 @@ it('hash-chain renders seq blocks from useAnchors', async () => {
 });
 
 it('HashChain panel has no Mascot', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({
@@ -107,7 +107,7 @@ it('HashChain panel has no Mascot', async () => {
 // C2: inclusion proof renders when useAnchors returns non-null inclusionProof,
 // and useAnchors is called with journal[0].idempotencyKey (not undefined)
 it('renders inclusion proof block when useAnchors returns non-null proof (C2)', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
 
   const journalSpy = vi.spyOn(endpoints, 'getJournal').mockResolvedValue([
@@ -139,7 +139,7 @@ it('renders inclusion proof block when useAnchors returns non-null proof (C2)', 
 });
 
 it('useAnchors called with undefined key (no crash) when journal is empty (C2 guard)', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   const anchorsSpy = vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
@@ -157,7 +157,7 @@ it('useAnchors called with undefined key (no crash) when journal is empty (C2 gu
 // Distinct anchoredSeq (2) vs latestSnapshotSeq (5) so the assertion pins the field
 // CHOICE, not just the +1: reading anchoredSeq would render v3, this expects v6.
 it('stale Freeze CTA reads "Freeze restatement (v{latestSnapshotSeq+1})", using latestSnapshotSeq not anchoredSeq', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
@@ -167,7 +167,7 @@ it('stale Freeze CTA reads "Freeze restatement (v{latestSnapshotSeq+1})", using 
 });
 
 it('a company without an on-chain anchor chain says so and cannot anchor — never crashes or prints "null"', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'new-co', displayName: 'New Co', chainObjectId: null, capObjectId: null, originalPackageId: null }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'new-co', displayName: 'New Co', chainObjectId: null, originalPackageId: null }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
@@ -181,7 +181,7 @@ it('a company without an on-chain anchor chain says so and cannot anchor — nev
   expect(container.textContent).not.toMatch(/null/);
 });
 
-const CHAIN_ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+const CHAIN_ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' };
 const FROZEN = { id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' as const };
 const NOTE = "Anchoring is signed by the wallet that holds this company's anchor capability. Connect that wallet to anchor.";
 
@@ -227,7 +227,7 @@ it('external wallet: no note, no picker, one line naming the wallet and its shor
 
 it('a company without an anchor chain shows neither the note nor the picker', async () => {
   walletState = { address: '0xgoogle', walletName: 'Google', external: false };
-  await freeze({ id: 'new-co', displayName: 'New Co', chainObjectId: null, capObjectId: null, originalPackageId: null });
+  await freeze({ id: 'new-co', displayName: 'New Co', chainObjectId: null, originalPackageId: null });
   expect(screen.getByText('Anchoring is not available for this company yet.')).toBeInTheDocument();
   expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Connect external wallet' })).not.toBeInTheDocument();

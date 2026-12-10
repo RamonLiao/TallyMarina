@@ -18,7 +18,7 @@ vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet',
 
 it('wallet rejection mid-flow surfaces the error and never calls confirmAnchor', async () => {
   const { AnchorStep } = await import('../steps/AnchorStep');
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'prepareAnchor').mockResolvedValue({ txKind: 'IR', expectedSeq: 1, chainId: '0xC', capId: '0x266e' });
   const confirmSpy = vi.spyOn(endpoints, 'confirmAnchor');

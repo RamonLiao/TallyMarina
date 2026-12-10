@@ -17,7 +17,7 @@ vi.mock('./data/useCloseCockpit', () => ({
   useCloseCockpit: () => ({ data: undefined, loading: true, error: undefined, refetch: vi.fn() }),
 }));
 
-const e = (id: string, displayName: string) => ({ id, displayName, chainObjectId: null, capObjectId: null, originalPackageId: null });
+const e = (id: string, displayName: string) => ({ id, displayName, chainObjectId: null, originalPackageId: null });
 
 async function renderApp() {
   vi.spyOn(endpoints, 'getMe').mockResolvedValue({ account: { id: 'a-me', email: 'me@x.co' }, credentials: [] });

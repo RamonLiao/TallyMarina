@@ -84,9 +84,9 @@ describe('REST contract', () => {
   it('GET /entities returns the seeded entity in EntityDTO shape', async () => {
     const r = await app.inject({ method: 'GET', url: '/entities' });
     expect(r.statusCode).toBe(200);
-    const body = r.json() as { entities: Array<{ id: string; capObjectId: string }> };
+    const body = r.json() as { entities: Array<{ id: string }> };
     expect(body.entities[0]?.id).toBe('acme:pilot-001');
-    expect(body.entities[0]).toHaveProperty('capObjectId');
+    expect(body.entities[0]).not.toHaveProperty('capObjectId');
   });
 
   it('GET /entities/:id/events lists ingested events with status INGESTED', async () => {

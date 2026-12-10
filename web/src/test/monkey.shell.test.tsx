@@ -34,7 +34,7 @@ vi.mock('../app/workspaces', () => ({
 async function renderApp() {
   appQueryClient.clear();
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
-    { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null },
+    { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null },
   ]);
   const view = render(<AppProviders><MemoryRouter><App /></MemoryRouter></AppProviders>);
   await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));

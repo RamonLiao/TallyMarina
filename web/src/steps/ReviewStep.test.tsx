@@ -24,7 +24,7 @@ const ev = {
 
 it('asks the copilot and renders red flags, then approves', async () => {
   // seed entity so ctx has an id
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
   vi.spyOn(endpoints, 'copilot').mockResolvedValue({
     explanation: 'Looks like a vendor payment.',
@@ -44,7 +44,7 @@ it('asks the copilot and renders red flags, then approves', async () => {
 
 // KEY TEST: avatar pose maps to hook state (isPending → thinking) — must fail if mapping breaks
 it('avatar pose is "thinking" while copilot isPending, "confident" after advice, "raising-hand" before ask', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
 
   let resolveAdvice!: (v: import('../api/types').CopilotAdvice) => void;
@@ -69,7 +69,7 @@ it('avatar pose is "thinking" while copilot isPending, "confident" after advice,
 
 // KEY TEST: "Adopt" only pre-fills the form, does NOT call decide
 it('Adopt AI draft pre-fills form fields and does NOT call decide', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
   vi.spyOn(endpoints, 'copilot').mockResolvedValue({
     explanation: 'Vendor payment.',
@@ -96,7 +96,7 @@ it('Adopt AI draft pre-fills form fields and does NOT call decide', async () => 
 
 // KEY TEST: Approve calls useDecide with human-entered values (AI has no direct posting path)
 it('Approve calls decide with human-entered final values, not AI values', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
   const decideSpy = vi.spyOn(endpoints, 'decide').mockResolvedValue({ ...ev, status: 'APPROVED', final: { eventType: 'HUMAN_TYPE', purpose: 'HUMAN_PURPOSE' } });
 
@@ -120,7 +120,7 @@ it('Approve calls decide with human-entered final values, not AI values', async 
 
 // AI-unavailable/degraded: copilot error surfaces gracefully
 it('surfaces gracefully when copilot call fails', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
   vi.spyOn(endpoints, 'copilot').mockRejectedValue(new Error('Gemini unavailable'));
 
@@ -136,7 +136,7 @@ it('surfaces gracefully when copilot call fails', async () => {
 
 // Empty queue renders "queue clear" message
 it('renders queue-clear message when reviewQueue is empty', async () => {
-  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' }]);
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([]);
 
   render(wrap(<ReviewStep />));
@@ -145,7 +145,7 @@ it('renders queue-clear message when reviewQueue is empty', async () => {
 });
 
 // ---- the signing credential on the sign-off path ----
-const ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+const ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' };
 function seed(decideError?: unknown) {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
   vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);

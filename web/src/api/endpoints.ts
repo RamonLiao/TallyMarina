@@ -38,7 +38,7 @@ function readAddress(x: unknown): AddressRowDTO {
 }
 function readEntity(x: unknown): EntityDTO {
   need(isObj(x) && isStr(x['id']) && isStr(x['displayName'])
-    && isStrOrNull(x['chainObjectId']) && isStrOrNull(x['capObjectId']) && isStrOrNull(x['originalPackageId']));
+    && isStrOrNull(x['chainObjectId']) && isStrOrNull(x['originalPackageId']));
   return x as unknown as EntityDTO;
 }
 

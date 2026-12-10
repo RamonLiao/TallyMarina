@@ -7,15 +7,9 @@ export interface EntityRow {
   chainObjectId: string | null; originalPackageId: string | null;
 }
 
-/**
- * The company as every entity-returning route shows it. 1b has no caps and nothing reads the old cap column; the key
- * stays, always null, only because the web client's entity reader still requires it (removed with the web change).
- */
-export function entityDTO(e: EntityRow): EntityRow & { capObjectId: null } {
-  return {
-    id: e.id, displayName: e.displayName, chainObjectId: e.chainObjectId,
-    capObjectId: null, originalPackageId: e.originalPackageId,
-  };
+/** The company as every entity-returning route shows it (1b has no caps; the old cap column is not exposed). */
+export function entityDTO(e: EntityRow): EntityRow {
+  return { id: e.id, displayName: e.displayName, chainObjectId: e.chainObjectId, originalPackageId: e.originalPackageId };
 }
 
 export function insertEntity(db: Db, e: EntityRow): void {

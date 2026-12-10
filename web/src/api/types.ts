@@ -11,7 +11,6 @@ export interface EntityDTO {
   displayName: string;
   // null = a company created in the app has no on-chain anchor chain (yet).
   chainObjectId: string | null;
-  capObjectId: string | null;
   originalPackageId: string | null;
 }
 

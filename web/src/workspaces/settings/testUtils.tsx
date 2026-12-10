@@ -8,7 +8,7 @@ import { EntityProvider, useEntityCtx } from '../../app/EntityContext';
 function Seed({ id, name }: { id: string; name: string }) {
   const { entity, setEntity } = useEntityCtx();
   useEffect(() => {
-    setEntity({ id, displayName: name, chainObjectId: null, capObjectId: null, originalPackageId: null });
+    setEntity({ id, displayName: name, chainObjectId: null, originalPackageId: null });
   }, [id, name, setEntity]);
   return <output aria-label="selected">{entity ? entity.id : 'none'}</output>;
 }

@@ -26,7 +26,7 @@ export const down: Reply = () => { throw new TypeError('Failed to fetch'); };
 export const noContent: Reply = () => new Response(null, { status: 204 });
 
 export const ACCOUNT = { id: 'acc-me', email: 'me@x.co' };
-export const COMPANY = { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null };
+export const COMPANY = { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null };
 export const ADDR = `0x${'ab'.repeat(32)}`;
 export const MEMBERS = {
   members: [

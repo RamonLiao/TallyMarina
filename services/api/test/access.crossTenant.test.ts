@@ -167,9 +167,9 @@ describe('cross-tenant isolation', () => {
   it("GET /entities lists only the caller's companies, same DTO shape", async () => {
     const a = await app.rawInject({ method: 'GET', url: '/entities', headers: { cookie: A.cookie } });
     const b = await app.rawInject({ method: 'GET', url: '/entities', headers: { cookie: B.cookie } });
-    expect(a.json()).toEqual({ entities: [{ id: EA, displayName: 'Company A', chainObjectId: '0xa1', capObjectId: null, originalPackageId: '0xa3' }] });
+    expect(a.json()).toEqual({ entities: [{ id: EA, displayName: 'Company A', chainObjectId: '0xa1', originalPackageId: '0xa3' }] });
     expect((b.json().entities as { id: string }[]).map((e) => e.id)).toEqual([EB]);
-    expect(Object.keys(b.json().entities[0]).sort()).toEqual(['capObjectId', 'chainObjectId', 'displayName', 'id', 'originalPackageId']);
+    expect(Object.keys(b.json().entities[0]).sort()).toEqual(['chainObjectId', 'displayName', 'id', 'originalPackageId']);
   });
 
   it("a removed member's every session is refused on the next request (membership is read per request)", async () => {

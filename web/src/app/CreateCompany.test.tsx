@@ -24,7 +24,7 @@ function renderIt() {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const created = { id: 'e-new', displayName: 'Acme Ltd', chainObjectId: null, capObjectId: null, originalPackageId: null };
+const created = { id: 'e-new', displayName: 'Acme Ltd', chainObjectId: null, originalPackageId: null };
 
 it('creates a company with the trimmed name and selects it', async () => {
   const spy = vi.spyOn(endpoints, 'createEntity').mockResolvedValue(created);

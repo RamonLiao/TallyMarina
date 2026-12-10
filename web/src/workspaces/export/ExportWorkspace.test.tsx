@@ -9,7 +9,7 @@ import { WorkspaceProvider } from '../../app/WorkspaceContext';
 
 vi.mock('../../app/EntityContext', () => ({
   useEntityCtx: () => ({
-    entity: { id: 'ent-1', displayName: 'Acme Corp', chainObjectId: '', capObjectId: '', originalPackageId: '' },
+    entity: { id: 'ent-1', displayName: 'Acme Corp', chainObjectId: '', originalPackageId: '' },
     periodId: '2026-Q2',
     step: 'anchor',
     setStep: vi.fn(),

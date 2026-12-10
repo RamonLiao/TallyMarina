@@ -35,7 +35,7 @@ vi.mock('./data/useCloseCockpit', () => ({
 async function renderApp() {
   appQueryClient.clear();
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
-    { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null },
+    { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null },
   ]);
   const view = render(
     <AppProviders>
