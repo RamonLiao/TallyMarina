@@ -24,3 +24,16 @@
 /* The picker's toggle and list lay out as children of the caller's container; in a flex-wrap row the list takes its own row. */
 .st-ext { display: contents; }
 .st-ext > .st-picker { flex-basis: 100%; order: 1; min-width: 0; }
+/* Signing credential: marker, picker, restore (Task 9). */
+.st-mark { display: block; font-size: var(--text-xs); font-weight: 600; color: var(--credit); }
+.st-pick { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; border: 0; }
+.st-field-legend { padding: 0; font-size: var(--text-xs); color: var(--ink-soft); }
+.st-pick label { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; font-size: var(--text-sm); color: var(--ink); overflow-wrap: anywhere; }
+.st-restore {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
+  padding: var(--space-1) var(--space-2); border-left: 3px solid var(--warn); border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 8%, var(--paper-card)); color: var(--ink); font-size: var(--text-sm);
+}
+.st-restore .st-note { color: var(--ink); overflow-wrap: anywhere; }
+/* Inside a plain .card (the Review step) there is no flex gap to space the restore line. */
+.card > .st-restore, .card > .st-error { margin-bottom: var(--space-2); }

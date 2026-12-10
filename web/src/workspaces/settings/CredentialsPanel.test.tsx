@@ -20,20 +20,34 @@ const connectWallet = vi.fn();
 // Fake dApp Kit store: only the registered-wallet list is fake; it is subscribable so late registration can be tested.
 let registered: W[] = [];
 const listeners = new Set<() => void>();
-const setRegistered = (w: W[]) => { registered = w; listeners.forEach((l) => l()); };
+let tick = 0;
+const notify = () => { tick += 1; listeners.forEach((l) => l()); };
+const setRegistered = (w: W[]) => { registered = w; notify(); };
 vi.mock('@mysten/dapp-kit-react', async () => {
   const React = await import('react');
   return {
     useDAppKit: () => ({ signPersonalMessage, connectWallet, stores: { $wallets: { get: () => registered } } }),
     useWallets: () => React.useSyncExternalStore((cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; }, () => registered),
-    useCurrentAccount: () => currentAccount,
-    useCurrentWallet: () => currentWallet,
+    // Subscribed to the same tick so a test can change the connected account and have the panel re-read it.
+    useCurrentAccount: () => { React.useSyncExternalStore((cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; }, () => tick); return currentAccount; },
+    useCurrentWallet: () => { React.useSyncExternalStore((cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; }, () => tick); return currentWallet; },
   };
 });
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: (w: W) => w.isEnoki }));
 
-import { renderSettings } from './testUtils';
+import { renderSettings as renderSettingsBare } from './testUtils';
 import { CredentialsPanel } from './CredentialsPanel';
+import { StubSigningCredentialProvider, cred, type StubSigningProps } from '../../signing/testUtils';
+
+const W3 = `0x${'3'.repeat(64)}`;
+const GOOGLE_CRED = cred('zklogin', ENOKI);
+const W3_CRED = cred('wallet', W3);
+const TWO = [GOOGLE_CRED, W3_CRED];
+/** The panel inside a stub signing provider: `signing` says which credentials exist, which is selected and whether it can sign. */
+function renderSettings(ui: React.ReactElement, signing: Partial<StubSigningProps> = {}) {
+  const view = renderSettingsBare(<StubSigningCredentialProvider available={TWO} {...signing}>{ui}</StubSigningCredentialProvider>);
+  return { ...view, rerender: () => act(() => notify()) };
+}
 
 const me = {
   account: { id: 'a-me', email: 'me@x.co' },
@@ -54,14 +68,14 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-it('lists credentials by kind and explains which wallet signs approvals', async () => {
+it('lists credentials by kind and explains which credential signs', async () => {
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
   renderSettings(<CredentialsPanel />);
   expect(await screen.findByText('Google sign-in')).toBeInTheDocument();
   expect(screen.getByText('External wallet')).toBeInTheDocument();
   // The address is split into a head and a tail span: the whole address element still reads as the full address.
   expect(screen.getByTitle(ENOKI).textContent).toBe(ENOKI);
-  expect(screen.getByText('Approvals are signed with the wallet that is currently connected. An external wallet must be linked here before it can sign.')).toBeInTheDocument();
+  expect(screen.getByText('Sign-offs and on-chain actions are signed with the credential marked "Used for signing". Connecting a wallet elsewhere in the app does not change it.')).toBeInTheDocument();
 });
 
 it('offers removal only for external wallets, and only after a confirm', async () => {
@@ -220,16 +234,104 @@ it('shows a wallet icon only as an img src, never as markup', async () => {
   expect(container.querySelector('b')).toBeNull();
 });
 
-it('names the currently connected signer: Google, another wallet with a short address, or none', async () => {
+it('marks the credential used for signing in its Kind cell; with one credential there is no picker', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue({ ...me, credentials: [me.credentials[0]!] });
+  renderSettings(<CredentialsPanel />, { available: [GOOGLE_CRED] });
+  const row = (await screen.findByText('Google sign-in')).closest('tr, [role="row"], li, div')!;
+  expect(within(row as HTMLElement).getByText('Used for signing')).toBeInTheDocument();
+  expect(screen.queryByRole('group', { name: 'Used for signing' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Currently connected/)).not.toBeInTheDocument();
+});
+
+it('with two credentials a picker applies the choice at once and says what signs now', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  renderSettings(<CredentialsPanel />);
+  const group = await screen.findByRole('group', { name: 'Used for signing' });
+  const radios = within(group).getAllByRole('radio');
+  expect(radios.map((r) => r.closest('label')!.textContent)).toEqual([GOOGLE_CRED.label, W3_CRED.label]);
+  expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual([true, false]);
+  await userEvent.click(within(group).getByRole('radio', { name: W3_CRED.label }));
+  expect(await screen.findByText(`Now signing with ${W3_CRED.label}.`)).toHaveAttribute('role', 'status');
+  expect(within(group).getByRole('radio', { name: W3_CRED.label })).toBeChecked();
+  // the marker moved with the choice
+  expect(screen.getAllByText('Used for signing').filter((e) => e.classList.contains('st-mark'))).toHaveLength(1);
+  expect(screen.getByText('External wallet').parentElement).toHaveTextContent('Used for signing');
+});
+
+it('connecting a different wallet elsewhere does not move the marker', async () => {
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
   const { rerender } = renderSettings(<CredentialsPanel />);
-  expect(await screen.findByText('Currently connected: Google sign-in')).toBeInTheDocument();
+  await screen.findByRole('group', { name: 'Used for signing' });
   currentAccount = { address: EXT };
   currentWallet = SLUSH;
   rerender();
-  expect(await screen.findByText(`Currently connected: Slush (${EXT.slice(0, 6)}…${EXT.slice(-4)})`)).toBeInTheDocument();
-  currentAccount = null;
-  currentWallet = null;
-  rerender();
-  expect(await screen.findByText('No wallet connected — sign in again with Google to approve actions.')).toBeInTheDocument();
+  await screen.findByRole('button', { name: 'Link this wallet' }); // the panel did see the new connection
+  expect(screen.getByText('Google sign-in').parentElement).toHaveTextContent('Used for signing');
+  expect(screen.getByText('External wallet').parentElement).not.toHaveTextContent('Used for signing');
+});
+
+it.each([
+  ['needsReauth', 'Your Google sign-in has expired for signing.', 'Sign in with Google again'],
+  ['walletNotAuthorized', `${W3_CRED.label} is not connected in this browser.`, 'Reconnect wallet'],
+  ['none', 'There is no signing credential for this account.', 'Sign in with Google again'],
+] as const)('status %s shows the restore line and one button that calls restore()', async (status, line, button) => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  const restore = vi.fn(async () => {});
+  renderSettings(<CredentialsPanel />, { status, selected: W3, restore });
+  const notice = await screen.findByText(line);
+  expect(notice.closest('[role="status"]')).not.toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: button }));
+  expect(restore).toHaveBeenCalledTimes(1);
+});
+
+it('a restore that does not complete says nothing was signed and offers the button again', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  const restore = vi.fn(async () => { throw new Error('popup closed'); });
+  renderSettings(<CredentialsPanel />, { status: 'needsReauth', restore });
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign in with Google again' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Sign-in was not completed. Nothing was signed.');
+  expect(screen.getByRole('button', { name: 'Sign in with Google again' })).not.toHaveAttribute('aria-disabled', 'true');
+});
+
+it('while a restore runs the button says Opening… and a second click does not start another', async () => {
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  let done!: () => void;
+  const restore = vi.fn(() => new Promise<void>((r) => { done = r; }));
+  renderSettings(<CredentialsPanel />, { status: 'needsReauth', restore });
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign in with Google again' }));
+  const busy = screen.getByRole('button', { name: 'Opening…' });
+  expect(busy).toHaveAttribute('aria-disabled', 'true');
+  await userEvent.click(busy);
+  expect(restore).toHaveBeenCalledTimes(1);
+  act(() => done());
+});
+
+it('removing the credential used for signing with a Google credential left says signing switched back to it', async () => {
+  vi.spyOn(endpoints, 'revokeCredential').mockResolvedValue(undefined);
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me);
+  renderSettings(<CredentialsPanel />, { selected: W3 });
+  await userEvent.click(await screen.findByRole('button', { name: `Remove ${W3}` }));
+  await userEvent.click(screen.getByRole('button', { name: `Confirm Remove ${W3}` }));
+  expect(await screen.findByText('Removed. Signing switched back to Google sign-in.')).toHaveAttribute('role', 'status');
+});
+
+it('removing the signing wallet when only another wallet remains says now signing with it', async () => {
+  const W4 = `0x${'4'.repeat(64)}`;
+  const W4_CRED = cred('wallet', W4);
+  vi.spyOn(endpoints, 'revokeCredential').mockResolvedValue(undefined);
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue({ ...me, credentials: [{ address: W3, kind: 'wallet', addedAt: 'x' }, { address: W4, kind: 'wallet', addedAt: 'x' }] });
+  renderSettings(<CredentialsPanel />, { available: [W3_CRED, W4_CRED], selected: W3 });
+  await userEvent.click(await screen.findByRole('button', { name: `Remove ${W3}` }));
+  await userEvent.click(screen.getByRole('button', { name: `Confirm Remove ${W3}` }));
+  expect(await screen.findByText(`Removed. Now signing with ${W4_CRED.label}.`)).toHaveAttribute('role', 'status');
+});
+
+it('removing the only credential leaves no "switched" line', async () => {
+  vi.spyOn(endpoints, 'revokeCredential').mockResolvedValue(undefined);
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue({ ...me, credentials: [{ address: W3, kind: 'wallet', addedAt: 'x' }] });
+  renderSettings(<CredentialsPanel />, { available: [W3_CRED], selected: W3 });
+  await userEvent.click(await screen.findByRole('button', { name: `Remove ${W3}` }));
+  await userEvent.click(screen.getByRole('button', { name: `Confirm Remove ${W3}` }));
+  await waitFor(() => expect(endpoints.revokeCredential).toHaveBeenCalled());
+  expect(screen.queryByText(/^Removed\./)).not.toBeInTheDocument();
 });

@@ -4,10 +4,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { EntityProvider } from '../app/EntityContext';
 import { ReviewStep } from './ReviewStep';
 import * as endpoints from '../api/endpoints';
+import { ApiClientError } from '../api/client';
+import { StubSigningCredentialProvider, type StubSigningProps } from '../signing/testUtils';
 
-function wrap(ui: React.ReactNode) {
+function wrap(ui: React.ReactNode, signing: Partial<StubSigningProps> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return <QueryClientProvider client={qc}><EntityProvider>{ui}</EntityProvider></QueryClientProvider>;
+  return (
+    <QueryClientProvider client={qc}>
+      <StubSigningCredentialProvider {...signing}><EntityProvider>{ui}</EntityProvider></StubSigningCredentialProvider>
+    </QueryClientProvider>
+  );
 }
 const ev = {
   id: 'e9', entityId: 'acme:pilot-001', status: 'NEEDS_REVIEW' as const,
@@ -136,4 +142,63 @@ it('renders queue-clear message when reviewQueue is empty', async () => {
   render(wrap(<ReviewStep />));
   await screen.findByText(/review queue clear/i);
   expect(screen.getByRole('button', { name: /post the journal/i })).toBeInTheDocument();
+});
+
+// ---- the signing credential on the sign-off path ----
+const ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+function seed(decideError?: unknown) {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
+  vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([ev]);
+  const decide = vi.spyOn(endpoints, 'decide');
+  if (decideError) decide.mockRejectedValue(decideError); else decide.mockResolvedValue({ ...ev, status: 'APPROVED', final: null });
+  return decide;
+}
+
+it('shows nothing extra while the signing credential can sign', async () => {
+  seed();
+  render(wrap(<ReviewStep />));
+  await screen.findByText('e9');
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Sign in with Google again|Reconnect wallet/ })).toBeNull();
+});
+
+it('when the credential cannot sign, a restore action sits above the form and Approve still works', async () => {
+  // WHY: the server reports NO_SIGNER itself; the user must not be locked out by a client-side guess.
+  const decide = seed();
+  const restore = vi.fn(async () => {});
+  render(wrap(<ReviewStep />, { status: 'needsReauth', restore }));
+  await screen.findByText('e9');
+  expect(screen.getByText('Your Google sign-in has expired for signing.')).toBeInTheDocument();
+  const approve = screen.getByRole('button', { name: 'Approve' });
+  expect(approve).toBeEnabled();
+  await userEvent.click(screen.getByRole('button', { name: 'Sign in with Google again' }));
+  expect(restore).toHaveBeenCalledTimes(1);
+  await userEvent.click(approve);
+  await waitFor(() => expect(decide).toHaveBeenCalled());
+});
+
+it.each(['NO_SIGNER', 'SIGNING_FAILED', 'INVALID_SIGNATURE'])('%s while the credential cannot sign: the restore action replaces the dead error line', async (code) => {
+  seed(new ApiClientError(code, 'raw', 0));
+  render(wrap(<ReviewStep />, { status: 'needsReauth' }));
+  await screen.findByText('e9');
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(endpoints.decide).toHaveBeenCalled());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Sign in with Google again' })).toBeInTheDocument();
+});
+
+it('INVALID_SIGNATURE while the credential looks ready is still shown (nothing else would tell the user)', async () => {
+  seed(new ApiClientError('INVALID_SIGNATURE', 'raw', 401));
+  render(wrap(<ReviewStep />));
+  await screen.findByText('e9');
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('The signature could not be verified. Sign in again with Google and retry.');
+});
+
+it('any other error is still shown even while the credential cannot sign', async () => {
+  seed(new ApiClientError('ACTION_NONCE_USED', 'raw', 409));
+  render(wrap(<ReviewStep />, { status: 'walletNotAuthorized' }));
+  await screen.findByText('e9');
+  await userEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This approval was already submitted.');
 });

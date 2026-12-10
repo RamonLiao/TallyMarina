@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useDAppKit } from '@mysten/dapp-kit-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { setUnauthenticatedHandler } from '../api/client';
@@ -33,12 +33,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // In-memory only (never storage); cleared by the next successful login.
   const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(false);
 
+  // Read by the 401 handler below, which is registered once and must see the status at the time of the 401.
+  const statusRef = useRef<AuthStatus>('loading');
+  statusRef.current = state.status;
+
   useEffect(() => {
     let cancelled = false;
     // Registered before /auth/me so its own 401 flows through the same path.
     setUnauthenticatedHandler(() => {
       // Session lost: the previous account's cached data must not be shown to whoever signs in next.
       queryClient.clear();
+      // The Google (Enoki) session must not outlive the server session. Only when we WERE signed in: the 401 of the
+      // first /auth/me (or of the OAuth callback page) belongs to a login that may be in progress.
+      if (statusRef.current === 'authenticated') void disconnectGoogleWallet(dAppKit).catch(() => { /* local sign-out must still happen */ });
       setState({ status: 'anonymous', account: null });
     });
     getMe().then(
@@ -47,7 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       () => { if (!cancelled) setState({ status: 'anonymous', account: null }); },
     );
     return () => { cancelled = true; setUnauthenticatedHandler(null); };
-  }, [queryClient]);
+  }, [queryClient, dAppKit]);
 
   const login = useCallback(async () => {
     const account = await loginWithGoogle(dAppKit);

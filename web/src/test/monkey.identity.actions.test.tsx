@@ -4,7 +4,7 @@
  * Invariants: no crash, no unhandled rejection, a failed action leaves a usable screen WITH a visible message, and
  * the session-lost path runs only for a 401 whose code is UNAUTHENTICATED.
  */
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -123,15 +123,19 @@ it.each(ACTIONS.filter((a) => a.route.source.includes('e1')).map((a) => [a.name,
 );
 
 it('/auth/me flapping 200 -> 401 -> 200: lost session shows login; signing in again brings the shell back with the same data', async () => {
-  let n = 0;
-  const flap: Reply = () => (++n === 2 ? envelope(401, 'UNAUTHENTICATED')() : json(ME)());
+  let lost = false;
+  const flap: Reply = () => (lost ? envelope(401, 'UNAUTHENTICATED')() : json(ME)());
   on('GET', /^\/auth\/me$/, flap);
-  await openShell(); // call 1 (the session check) is 200
-  await userEvent.click(screen.getAllByRole('button', { name: /^Settings$/ })[0]!); // the Credentials panel's read is call 2 -> 401
+  await openShell(); // the session check and the signing credential's read are 200
+  // The session is lost between two reads: the next /auth/me read (here forced; before, the Credentials panel's own) is 401.
+  lost = true;
+  const { appQueryClient } = await import('../api/queryClient');
+  await act(async () => { await appQueryClient.invalidateQueries({ queryKey: ['me'] }); });
   expect(await screen.findByRole('button', { name: 'Sign in with Google' })).toBeInTheDocument();
   expect(crashed()).toBeNull();
   const { login } = await import('./identityHarness');
   login.loginWithGoogle.mockResolvedValue(ACCOUNT);
+  lost = false;
   await click('Sign in with Google');
   await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe(COMPANY.id));
   expect(crashed()).toBeNull();

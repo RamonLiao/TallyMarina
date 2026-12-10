@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEntities, useReviewQueue, useCopilot, useDecide } from '../api/hooks';
-import { describeApprovalError } from '../api/client';
+import { ApiClientError, describeApprovalError } from '../api/client';
 import { useEntityCtx } from '../app/EntityContext';
 import { CopilotDock } from '../components/chrome/CopilotDock';
 import { DecideForm } from '../components/data/DecideForm';
+import { useSigningCredential } from '../signing/SigningCredentialContext';
+import { SigningRestore } from '../signing/SigningCredentialPicker';
 import type { CopilotAdvice } from '../api/types';
 import type { MascotPose } from '../components/chrome/Mascot';
+
+// The approval errors a signing credential that cannot sign produces; SigningRestore says it and offers the fix.
+const SIGNER_ERRORS = new Set(['NO_SIGNER', 'SIGNING_FAILED', 'INVALID_SIGNATURE']);
 
 // Derive avatar pose from copilot hook state — must be driven by hook, not random.
 function derivePose(isPending: boolean, advice: CopilotAdvice | null): MascotPose {
@@ -23,6 +28,8 @@ export function ReviewStep() {
   const copilot = useCopilot();
   const decide = useDecide(entity?.id ?? '');
   const [advice, setAdvice] = useState<CopilotAdvice | null>(null);
+  const { status: signingStatus } = useSigningCredential();
+  const approveArea = useRef<HTMLDivElement>(null);
 
   const current = (queue ?? [])[0];
   const empty = (queue ?? []).length === 0;
@@ -62,6 +69,8 @@ export function ReviewStep() {
             {copilot.isPending ? 'Asking…' : 'Ask copilot'}
           </button>
         </div>
+        <SigningRestore focusTarget={() => approveArea.current?.querySelector<HTMLElement>('button[type="submit"]:not(:disabled)')} />
+        <div ref={approveArea}>
         <DecideForm
           event={current!}
           draft={draft}
@@ -70,7 +79,10 @@ export function ReviewStep() {
             decide.mutate({ eventId: current!.id, finalEventType, finalPurpose }, { onSuccess: () => setAdvice(null) })
           }
         />
-        {decide.isError && <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(decide.error)}</p>}
+        </div>
+        {decide.isError && !(signingStatus !== 'ready' && decide.error instanceof ApiClientError && SIGNER_ERRORS.has(decide.error.code)) && (
+          <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(decide.error)}</p>
+        )}
       </div>
       <CopilotDock advice={advice} loading={copilot.isPending} pose={pose} />
     </div>

@@ -13,8 +13,13 @@ vi.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({ account: { id: 'a-me', email: 'me@x.co' } }),
 }));
 
-import { renderSettings } from './testUtils';
+import { renderSettings as renderSettingsBare } from './testUtils';
+import { StubSigningCredentialProvider } from '../../signing/testUtils';
 import { SettingsWorkspace } from './SettingsWorkspace';
+
+// Settings reads the signing credential (Credentials panel); a stub provider stands in for the wallet-backed one.
+const renderSettings: typeof renderSettingsBare = (ui, ...rest) =>
+  renderSettingsBare(<StubSigningCredentialProvider>{ui}</StubSigningCredentialProvider>, ...rest);
 
 afterEach(() => { vi.restoreAllMocks(); });
 

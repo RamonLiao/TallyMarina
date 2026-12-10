@@ -27,6 +27,8 @@ vi.mock('@mysten/dapp-kit-react', () => ({
   DAppKitProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   // App mounts ActionSignerBridge, which reads these; no connected account here.
   useDAppKit: () => ({}),
+  // The signing credential provider (mounted by App) lists the registered wallets.
+  useWallets: () => [],
   useCurrentAccount: () => null,
 }));
 

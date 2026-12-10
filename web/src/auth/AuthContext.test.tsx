@@ -65,6 +65,48 @@ it('becomes anonymous when any request reports UNAUTHENTICATED', async () => {
   expect(result.current.account).toBeNull();
 });
 
+it('a session lost mid-use also signs the Enoki (Google) wallet out', async () => {
+  // WHY: Enoki keeps its own session in the browser; if it outlived the server session, the next person on this
+  // browser could be offered the previous person's key.
+  let me = true;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).endsWith('/auth/me') && me ? json(200, ME) : json(401, UNAUTH));
+  const { result } = renderHook(() => useAuth(), { wrapper });
+  await waitFor(() => expect(result.current.status).toBe('authenticated'));
+  expect(disconnectGoogleWallet).not.toHaveBeenCalled();
+  me = false;
+  await act(async () => { await fetchJson('/entities').catch(() => {}); });
+  expect(disconnectGoogleWallet).toHaveBeenCalledTimes(1);
+  expect(disconnectGoogleWallet).toHaveBeenCalledWith(kit);
+  expect(result.current.status).toBe('anonymous');
+});
+
+it('a failing Enoki sign-out on session loss does not stop the local sign-out', async () => {
+  let me = true;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).endsWith('/auth/me') && me ? json(200, ME) : json(401, UNAUTH));
+  vi.mocked(disconnectGoogleWallet).mockRejectedValueOnce(new Error('wallet gone'));
+  const unhandled: unknown[] = [];
+  const onUnhandled = (r: unknown) => { unhandled.push(r); };
+  process.on('unhandledRejection', onUnhandled);
+  const { result } = renderHook(() => useAuth(), { wrapper });
+  await waitFor(() => expect(result.current.status).toBe('authenticated'));
+  me = false;
+  await act(async () => { await fetchJson('/entities').catch(() => {}); });
+  await new Promise((r) => setTimeout(r, 20)); // an unhandled rejection is reported on a later tick
+  process.off('unhandledRejection', onUnhandled);
+  expect(result.current.status).toBe('anonymous');
+  expect(unhandled).toEqual([]);
+});
+
+it('the 401 of the first /auth/me (nobody signed in yet) does not touch the Enoki wallet', async () => {
+  // WHY: the OAuth callback page runs this provider too, while the sign-in that opened it is still in progress.
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json(401, UNAUTH));
+  const { result } = renderHook(() => useAuth(), { wrapper });
+  await waitFor(() => expect(result.current.status).toBe('anonymous'));
+  expect(disconnectGoogleWallet).not.toHaveBeenCalled();
+});
+
 it('logout calls POST /auth/logout, disconnects the wallet, clears the query cache and becomes anonymous', async () => {
   const order: string[] = [];
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
