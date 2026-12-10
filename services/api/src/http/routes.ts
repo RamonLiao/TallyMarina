@@ -1595,7 +1595,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const snap = getSnapshot(db, r.snapshotId);
       const latestSeq = snap ? getLatestSnapshotSeq(db, req.params.id, snap.periodId) : 0;
       return {
-        ...toAnchorDTO(r, cfg.anchorPackageId),
+        ...toAnchorDTO(r, cfg.anchorOriginalPackageId),
         merkleRoot: snap?.merkleRoot ?? null,
         periodId: snap?.periodId ?? '',
         leafCount: snap?.leafCount ?? 0,

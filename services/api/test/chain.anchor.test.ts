@@ -10,7 +10,7 @@ import { normalizeAddress } from '@subledger/anchor-svc';
 import { openDb } from '../src/store/db.js';
 import { enableEntityChain, getEntity, insertEntity } from '../src/store/entityStore.js';
 import { listAnchors } from '../src/store/anchorStore.js';
-import { toAnchorDTO } from '../src/http/anchorService.js';
+import { computeSupersedesChainSeq, toAnchorDTO } from '../src/http/anchorService.js';
 import { buildCockpit } from '../src/periodLock/cockpit.js';
 import { PKG, ORIGINAL_PKG, makeHarness, type Harness } from './support/chainHarness.js';
 import {
@@ -125,7 +125,7 @@ describe('C2: a one-person company anchors in one step', () => {
     const rows = anchorRows(h);
     expect(rows).toHaveLength(1);
     expect([rows[0]!.snapshot_id, rows[0]!.seq, rows[0]!.package_id, rows[0]!.preparer, JSON.parse(rows[0]!.approvers_json!)])
-      .toEqual(['s1', 1, PKG, addr, [addr]]);
+      .toEqual(['s1', 1, ORIGINAL_PKG, addr, [addr]]); // rows are keyed by the ORIGINAL package id
     expect(res.status === 'SUCCEEDED' && res.anchor).toMatchObject({ snapshotId: 's1', seq: 1, preparer: addr, approvers: [addr], legacy: false, proposalId: rows[0]!.proposal_id });
     expect(h.fake.stateOf(chainId(h)).seq).toBe(1n);
   });
@@ -339,7 +339,7 @@ describe('legacy records (design §9): one-time migration', () => {
       expect((db.prepare('SELECT cap_object_id AS c FROM entities WHERE id = ?').get(E) as { c: string | null }).c).toBeNull();
       const rows = listAnchors(db, E);
       expect(rows.map((r) => r.packageId)).toEqual([OLD_PKG]);
-      expect(toAnchorDTO(rows[0]!, PKG).legacy).toBe(true);
+      expect(toAnchorDTO(rows[0]!, ORIGINAL_PKG).legacy).toBe(true);
       const h = makeHarness({}, { db });
       const alice = h.person('alice'); h.join(E, alice);
       expect((await view(h, alice)).enabled).toBe(false);
@@ -406,11 +406,41 @@ describe('legacy records (design §9): one-time migration', () => {
       const ev = seen.find((e): e is Extract<ChainEvent, { type: 'SnapshotAnchored' }> => e.type === 'SnapshotAnchored')!;
       expect([ev.seq, ev.supersedesSeq]).toEqual([1n, 0n]);
       const rows = listAnchors(db, E);
-      expect(rows.map((r) => [r.snapshotId, r.seq, r.packageId])).toEqual([['s-old', 1, OLD_PKG], ['s-new', 1, PKG]]);
-      expect(rows.map((r) => toAnchorDTO(r, PKG).legacy)).toEqual([true, false]);
+      expect(rows.map((r) => [r.snapshotId, r.seq, r.packageId])).toEqual([['s-old', 1, OLD_PKG], ['s-new', 1, ORIGINAL_PKG]]);
+      expect(rows.map((r) => toAnchorDTO(r, ORIGINAL_PKG).legacy)).toEqual([true, false]);
       expect(snap(h, 's-new').status).toBe('ANCHORED');
       db.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('a compatible package upgrade (new call-target id, same original id) changes nothing about recorded anchors', () => {
+  it('1b rows stay non-legacy, reconciliation adds no second row, supersedesSeq still sees the anchored period; old-package rows stay legacy', async () => {
+    const { h, alice } = await enabled();
+    freeze(h, 's1', { seq: 1 });
+    await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' });
+    h.db.prepare(`INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
+                  VALUES ('s-old', ?, '2025-Q4', '{}', ?, ?, 1, 'ANCHORED', 1)`).run(E, sha('m:s-old'), sha('r:s-old'));
+    h.db.prepare(`INSERT INTO anchors (id, entity_id, snapshot_id, seq, link, digest, explorer_url, anchored_at, package_id)
+                  VALUES ('anchor-old', ?, 's-old', 1, 'l', 'OldDigest', 'u', 'then', ?)`).run(E, '0x' + '6a'.repeat(32));
+
+    const UPGRADED = '0x' + 'ef'.repeat(32);
+    h.deps.cfg = { ...h.deps.cfg, anchorPackageId: UPGRADED }; // anchorOriginalPackageId unchanged
+    const v = await view(h, alice);
+    expect(v.unrecordedAnchors).toBe(false);
+    expect(anchorRows(h).map((r) => [r.snapshot_id, r.seq])).toEqual([['s1', 1], ['s-old', 1]]);
+    expect(listAnchors(h.db, E).map((r) => [r.snapshotId, toAnchorDTO(r, h.deps.cfg.anchorOriginalPackageId).legacy]))
+      .toEqual([['s1', false], ['s-old', true]]);
+    expect(computeSupersedesChainSeq(h.db, E, P, h.deps.cfg.anchorOriginalPackageId)).toBe(1);
+
+    // a restatement after the upgrade: the call goes to the upgraded package and supersedes the recorded seq 1
+    freeze(h, 's2', { seq: 2 });
+    const seen = recordOutcomes(h);
+    await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's2' });
+    expect(h.sponsorLog.at(-1)!.allowedMoveCallTargets).toEqual([`${UPGRADED}::audit_anchor::propose_anchor`]);
+    const ev = seen.find((e): e is Extract<ChainEvent, { type: 'SnapshotAnchored' }> => e.type === 'SnapshotAnchored')!;
+    expect([ev.seq, ev.supersedesSeq]).toEqual([2n, 1n]);
+    expect(anchorRows(h).filter((r) => r.package_id === ORIGINAL_PKG).map((r) => r.seq)).toEqual([1, 2]);
   });
 });
 

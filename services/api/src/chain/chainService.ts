@@ -222,7 +222,7 @@ const isSuperseded = (db: Db, s: SnapshotRow) => s.seq < getLatestSnapshotSeq(db
  */
 function recordAnchor(deps: ChainDeps, ent: EntityRow, ev: AnchoredEvent, digest: string, expected?: string): AnchorRow | null {
   if (!sameChain(ev.chainId, ent.chainObjectId)) return null;
-  const pkg = deps.cfg.anchorPackageId;
+  const pkg = deps.cfg.anchorOriginalPackageId; // rows are keyed by the ORIGINAL (type-defining) id: stable across upgrades
   const seq = Number(ev.seq);
   const snap = expected !== undefined ? getSnapshot(deps.db, expected) : snapshotFor(deps.db, ent.id, ev, ev.proposalId);
   if (!snap || snap.entityId !== ent.id || !sameContent(snap, ev)) return null;
@@ -388,6 +388,10 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
       return { stored: intent, chainIntent: { kind: 'proposeSetThresholds', chainObjectId, admin: BigInt(intent.admin), anchor: BigInt(intent.anchor) } };
     case 'proposeAnchor': {
       const snap = getSnapshot(deps.db, intent.snapshotId)!; // checked by checkAnchorSnapshot before the chain read
+      // Anchored on chain already (its outcome not recorded yet): proposing it again would anchor the same content twice.
+      if (st.lastAnchor !== null && plainHex(snap.manifestHash) === hex(st.lastAnchor.manifestHash)) {
+        throw new ApiError(409, 'ALREADY_ANCHORED', `snapshot ${snap.id} is the chain's latest anchor; it is recorded on the next read`);
+      }
       // One open proposal per snapshot (design §5.2): a live one with this content (made here or straight on chain) is approved, not repeated.
       if (st.proposals.some((p) => p.action.kind === 'anchor' && sameContent(snap, p.action) && proposalFacts(st, p, nowMs).staleReason === null)) {
         throw mismatch('an open proposal already anchors this snapshot; approve that one');
@@ -398,7 +402,7 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
         // Hashes and period come from the SERVER snapshot row, never from the client.
         args = buildAnchorArgs({
           manifestHash: snap.manifestHash, merkleRoot: snap.merkleRoot, periodId: snap.periodId,
-          supersedesSeq: computeSupersedesChainSeq(deps.db, ent.id, snap.periodId, deps.cfg.anchorPackageId),
+          supersedesSeq: computeSupersedesChainSeq(deps.db, ent.id, snap.periodId, deps.cfg.anchorOriginalPackageId),
         });
       } catch (e) {
         if (e instanceof AnchorError) throw new ApiError(400, e.code, e.message);
@@ -647,7 +651,7 @@ export async function reconcileEntity(deps: ChainDeps, entityId: string, known?:
  */
 async function reconcileAnchors(deps: ChainDeps, ent: EntityRow, state: ChainState): Promise<void> {
   const { db } = deps;
-  const pkg = deps.cfg.anchorPackageId;
+  const pkg = deps.cfg.anchorOriginalPackageId;
   const last = state.lastAnchor;
   if (last !== null && state.seq > 0n && !getAnchorBySeq(db, ent.id, pkg, Number(state.seq))) {
     let outcome: TxOutcome | null = null;
@@ -661,7 +665,11 @@ async function reconcileAnchors(deps: ChainDeps, ent: EntityRow, state: ChainSta
   }
   const open = new Set(state.proposals.map((p) => p.id.toString()));
   for (const s of listSnapshotsByStatus(db, ent.id, 'PENDING_REVIEW')) {
-    if (s.proposalId === null || !open.has(s.proposalId)) revertSnapshotToFrozen(db, s.id);
+    if (s.proposalId !== null && open.has(s.proposalId)) continue;
+    // §5.2: back to FROZEN only if the chain's last anchor is NOT this snapshot. If it is, its outcome could not be read
+    // yet (step 1 recorded nothing): it stays pending until a later reconcile records it, so it is never re-proposed.
+    if (last !== null && (s.proposalId === last.proposalId.toString() || plainHex(s.manifestHash) === hex(last.manifestHash))) continue;
+    revertSnapshotToFrozen(db, s.id);
   }
   const nowMs = BigInt(deps.now().getTime());
   const live = state.proposals.filter((p) => p.action.kind === 'anchor' && proposalFacts(state, p, nowMs).staleReason === null);
@@ -740,8 +748,8 @@ async function resultAfter(deps: ChainDeps, row: ChainTxRow, events: ChainEvent[
   const state = await readUntil(deps, row.entityId, (s) => events === null || reflects(intent, events, s));
   await reconcileEntity(deps, row.entityId, state);
   const ent = getEntity(deps.db, row.entityId)!;
-  const made = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorPackageId).find((a) => a.digest === row.digest);
-  return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: made ? toAnchorDTO(made, deps.cfg.anchorPackageId) : null };
+  const made = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorOriginalPackageId).find((a) => a.digest === row.digest);
+  return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: made ? toAnchorDTO(made, deps.cfg.anchorOriginalPackageId) : null };
 }
 
 /**
@@ -758,9 +766,9 @@ async function completedByAnother(deps: ChainDeps, row: ChainTxRow): Promise<Cha
   if (state.proposals.some((p) => p.id === id) || state.lastAnchor?.proposalId !== id) return null;
   await reconcileEntity(deps, row.entityId, state);
   const ent = getEntity(deps.db, row.entityId)!;
-  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorPackageId).find((a) => a.proposalId === intent.proposalId && a.seq === Number(state.seq));
+  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorOriginalPackageId).find((a) => a.proposalId === intent.proposalId && a.seq === Number(state.seq));
   if (!done) return null;
-  return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: toAnchorDTO(done, deps.cfg.anchorPackageId) };
+  return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: toAnchorDTO(done, deps.cfg.anchorOriginalPackageId) };
 }
 
 export async function executeChainTx(

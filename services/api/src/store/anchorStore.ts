@@ -2,7 +2,7 @@ import type { Db } from './db.js';
 
 export interface AnchorRow {
   id: string; entityId: string; snapshotId: string; seq: number; link: string; digest: string; explorerUrl: string; anchoredAt: string;
-  /** Package (call-target id) the anchor was made under; null = recorded before 1b and not attributable (legacy). */
+  /** ORIGINAL (type-defining) package id the anchor was made under; null = recorded before 1b and not attributable (legacy). */
   packageId: string | null;
   /** 1b: the anchor proposal (u64, decimal), its preparer and every approver. Null/empty for legacy rows. */
   proposalId: string | null;
@@ -36,7 +36,7 @@ export function listAnchors(db: Db, entityId: string): AnchorRow[] {
   return (db.prepare('SELECT * FROM anchors WHERE entity_id = ? ORDER BY seq, rowid').all(entityId) as Record<string, unknown>[]).map(map);
 }
 
-/** Only the rows made under `packageId` (the current package): the ones a chain seq of this package refers to. */
+/** Only the rows made under `packageId` (the current ORIGINAL package id): the ones a chain seq of this package refers to. */
 export function listAnchorsOfPackage(db: Db, entityId: string, packageId: string): AnchorRow[] {
   return (db.prepare('SELECT * FROM anchors WHERE entity_id = ? AND package_id = ? ORDER BY seq')
     .all(entityId, packageId) as Record<string, unknown>[]).map(map);

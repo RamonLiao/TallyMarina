@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
   proposal_id TEXT,
   UNIQUE (entity_id, period_id, seq)
 );
--- package_id: the package (call-target id) the anchor was made under; rows of another package are legacy (1b §9).
+-- package_id: the ORIGINAL (type-defining) package id the anchor was made under (stable across upgrades); rows of
+-- another package are legacy (1b §9).
 -- The unique index on (entity_id, package_id, seq) is created in db.ts, after the one-time migration adds the column.
 CREATE TABLE IF NOT EXISTS anchors (
   id TEXT PRIMARY KEY,

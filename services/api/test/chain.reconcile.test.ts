@@ -77,6 +77,65 @@ describe('the transaction itself is enough to update the snapshot (no chain obje
   });
 });
 
+// Design §5.2: PENDING_REVIEW -> FROZEN only when the proposal is gone AND the chain's last anchor is not this snapshot.
+// While the outcome of the last anchor cannot be read yet, the snapshot must not look re-proposable (a duplicate anchor).
+describe('the chain anchored the snapshot but its outcome cannot be read yet', () => {
+  it('(a) direct approval: stays PENDING_REVIEW with its proposal id, re-propose refused unsponsored; recorded once readable', async () => {
+    const { h, alice, bob } = await twoPeople();
+    freeze(h, 's1');
+    await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' });
+    const pid = snap(h, 's1').proposalId!;
+    await h.fake.direct(bob.signers[0]!.address, { kind: 'approve', chainObjectId: chainId(h), proposalId: BigInt(pid) });
+    h.fake.breakReads({ outcome: true });
+    await view(h, alice);
+    expect(snap(h, 's1')).toEqual({ status: 'PENDING_REVIEW', proposalId: pid });
+    expect(anchorRows(h)).toHaveLength(0);
+    const before = h.fake.sponsorCalls;
+    expect((await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' }))).status).toBe(409);
+    expect(h.fake.sponsorCalls).toBe(before);
+    h.fake.breakReads({ outcome: false });
+    await view(h, alice);
+    expect(snap(h, 's1').status).toBe('ANCHORED');
+    expect(anchorRows(h)).toHaveLength(1);
+  });
+
+  it('(b) approval through the service (sponsor timed out, outcome unreadable): same', async () => {
+    const { h, alice, bob } = await twoPeople();
+    freeze(h, 's1');
+    await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' });
+    const pid = snap(h, 's1').proposalId!;
+    const { digest } = await prep(h, bob, { kind: 'approve', proposalId: pid });
+    h.fake.nextExecute('timeoutButLands');
+    h.fake.breakReads({ outcome: true });
+    expect(await fails(exec(h, bob, digest))).toEqual({ status: 502, code: 'CHAIN_UNREACHABLE' });
+    await view(h, alice);
+    expect(snap(h, 's1')).toEqual({ status: 'PENDING_REVIEW', proposalId: pid });
+    const before = h.fake.sponsorCalls;
+    expect((await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' }))).status).toBe(409);
+    expect(h.fake.sponsorCalls).toBe(before);
+    h.fake.breakReads({ outcome: false });
+    await view(h, alice);
+    expect(snap(h, 's1').status).toBe('ANCHORED');
+    expect(anchorRows(h)).toHaveLength(1);
+    expect(anchorRows(h)[0]!.digest).toBe(digest);
+  });
+
+  it('a FROZEN snapshot whose content is the chain\'s last anchor cannot be proposed again: 409 ALREADY_ANCHORED, nothing sponsored', async () => {
+    const { h, alice } = await enabled();
+    freeze(h, 's1');
+    await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's1')); // one person: executes at once
+    h.fake.breakReads({ outcome: true });
+    await view(h, alice);
+    expect(snap(h, 's1').status).toBe('FROZEN');
+    const before = h.fake.sponsorCalls;
+    expect(await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' }))).toEqual({ status: 409, code: 'ALREADY_ANCHORED' });
+    expect(h.fake.sponsorCalls).toBe(before);
+    h.fake.breakReads({ outcome: false });
+    await view(h, alice);
+    expect([snap(h, 's1').status, anchorRows(h).length]).toEqual(['ANCHORED', 1]);
+  });
+});
+
 describe('C6a: actions sent straight to the contract', () => {
   it('a direct approval that completes the anchor: the next read writes ANCHORED and the anchors row from lastAnchor.digest', async () => {
     const { h, alice, bob } = await twoPeople();
