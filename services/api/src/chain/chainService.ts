@@ -27,7 +27,7 @@ import type { ChainPort, GasSponsorPort } from './ports.js';
 import { deriveMemberRef } from './memberRef.js';
 import { sponsorUnavailable } from './enokiSponsor.js';
 import {
-  MAX_OPEN_PER_MEMBER, MAX_SIGNERS, hex, memberOfAddress, powers, proposalFacts, type StaleReason,
+  MAX_OPEN_PER_MEMBER, MAX_SIGNERS, anchorVotesNeeded, hex, memberOfAddress, powers, proposalFacts, type StaleReason,
 } from './proposalFacts.js';
 
 export type ClientIntent =
@@ -81,6 +81,9 @@ export interface ChainProposalDTO {
    */
   staleReason: StaleReason | null;
 }
+export interface AddCandidateDTO {
+  address: string; memberAccountId: string; memberEmail: string; credentialKind: NonNullable<ChainSignerDTO['credentialKind']>;
+}
 export interface ChainViewDTO {
   enabled: boolean;
   chainObjectId: string | null;
@@ -90,6 +93,10 @@ export interface ChainViewDTO {
   signers: ChainSignerDTO[];
   proposals: ChainProposalDTO[];
   unrecordedAnchors: boolean;
+  /** Unrevoked credentials of current members that could be proposed as a signer now (same rule as prepare); [] if not enabled. */
+  addCandidates: AddCandidateDTO[];
+  /** Votes an anchor proposal created now would need; null if the chain is not enabled. */
+  anchorVotesNeeded: number | null;
 }
 /** The anchor a transaction completed (proposeAnchor in a one-person company, or the approval that met the count). */
 export type AnchorResultDTO = AnchorDTO;
@@ -302,7 +309,27 @@ function buildView(deps: ChainDeps, ent: EntityRow, accountId: string, state: Ch
     signers, proposals,
     // Set by the last reconciliation: anchors on chain this service has no row for (design §5.2).
     unrecordedAnchors: getUnrecordedAnchors(deps.db, ent.id),
+    addCandidates: addCandidates(deps, ent.id, state),
+    anchorVotesNeeded: anchorVotesNeeded(state),
   };
+}
+
+/**
+ * Credentials a signer may propose to add: each one must pass the very lookup prepare uses for proposeAddSigner
+ * (unrevoked credential of a current member), and not be on the list or the target of an open add-signer proposal.
+ */
+function addCandidates(deps: ChainDeps, entityId: string, state: ChainState): AddCandidateDTO[] {
+  const taken = new Set(state.signers.map((s) => s.address));
+  for (const p of state.proposals) if (p.action.kind === 'addSigner') taken.add(p.action.address);
+  const out: AddCandidateDTO[] = [];
+  for (const m of listMembers(deps.db, entityId)) {
+    for (const c of listCredentials(deps.db, m.accountId)) {
+      const address = normalizeAddress(c.address);
+      if (taken.has(address) || findCompanyCredentialOwner(deps.db, entityId, address) === null) continue;
+      out.push({ address, memberAccountId: m.accountId, memberEmail: m.email, credentialKind: c.kind });
+    }
+  }
+  return out.sort((a, b) => a.memberEmail.localeCompare(b.memberEmail) || a.address.localeCompare(b.address));
 }
 
 function actionDTO(p: OpenProposal, label: (h: string) => MemberLabelDTO, snapshotId: string | null): ChainActionDTO {
@@ -321,6 +348,7 @@ function actionDTO(p: OpenProposal, label: (h: string) => MemberLabelDTO, snapsh
 
 const DISABLED_VIEW: ChainViewDTO = {
   enabled: false, chainObjectId: null, seq: 0, adminThreshold: 0, anchorThreshold: 0, signers: [], proposals: [], unrecordedAnchors: false,
+  addCandidates: [], anchorVotesNeeded: null,
 };
 
 export async function getChainView(deps: ChainDeps, entityId: string, accountId: string): Promise<ChainViewDTO> {

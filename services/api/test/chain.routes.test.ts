@@ -1,5 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
+import { normalizeAddress } from '@subledger/anchor-svc';
 import { loginAs } from './helpers/auth.js';
+import { addMember } from '../src/store/tenancyStore.js';
+import { insertEntity } from '../src/store/entityStore.js';
 import type { TestApp } from './helpers/app.js';
 import { buildChainApp, createCompany } from './support/chainApp.js';
 import type { FakeChain } from './support/fakeChain.js';
@@ -96,5 +99,32 @@ describe('chain routes', () => {
     const r = await tx(id, { sender: eve.signer.address, intent: { kind: 'createChain' } });
     expect([r.statusCode, code(r)]).toEqual([403, 'CREDENTIAL_NOT_OWNED']);
     expect(fake.sponsorCalls).toBe(0);
+  });
+});
+
+describe('chain view: addCandidates / anchorVotesNeeded over HTTP', () => {
+  it('a member sees the candidates; a non-member gets exactly what a missing company gets; other companies\' credentials never show', async () => {
+    ({ app, fake } = await buildChainApp());
+    const id = await createCompany(app);
+    const { digest } = (await tx(id, { sender: app.session.signer.address, intent: { kind: 'createChain' } })).json() as { digest: string };
+    await app.inject({ method: 'POST', url: `/entities/${id}/chain/tx/execute`, payload: { digest, signature: 'sig' } });
+    const bob = await loginAs(app, { email: 'bob@corp.test' });
+    const eve = await loginAs(app, { email: 'eve@corp.test' });
+    addMember(app._db, id, bob.accountId, 1);
+    insertEntity(app._db, { id: 'other-co', displayName: 'Other', chainObjectId: null, originalPackageId: null });
+    addMember(app._db, 'other-co', eve.accountId, 1);
+
+    const mine = (await app.inject({ method: 'GET', url: `/entities/${id}/chain` })).json() as {
+      addCandidates: { address: string; memberEmail: string }[]; anchorVotesNeeded: number | null;
+    };
+    expect(mine.addCandidates.map((c) => [c.address, c.memberEmail])).toEqual([[normalizeAddress(bob.signer.address), 'bob@corp.test']]);
+    expect(mine.anchorVotesNeeded).toBe(1);
+
+    const stranger = await app.rawInject({ method: 'GET', url: `/entities/${id}/chain`, headers: { cookie: eve.cookie } });
+    const missing = await app.rawInject({ method: 'GET', url: '/entities/ent_doesnotexist/chain', headers: { cookie: eve.cookie } });
+    expect(stranger.statusCode).toBe(404);
+    expect(stranger.body.replace(id, 'X')).toBe(missing.body.replace('ent_doesnotexist', 'X'));
+    expect(stranger.body).not.toContain('addCandidates');
+    expect(JSON.stringify(mine)).not.toContain(eve.signer.address.slice(2));
   });
 });

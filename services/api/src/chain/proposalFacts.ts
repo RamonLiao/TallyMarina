@@ -38,6 +38,16 @@ export function memberOfAddress(state: ChainState, address: string): string | nu
   return s ? hex(s.memberRef) : null;
 }
 
+/** R3: needed = min(threshold of the kind, eligible members). The one place this rule lives. */
+function votesNeededFor(state: ChainState, isAnchor: boolean, eligibleCount: number): number {
+  return Math.min(Number(isAnchor ? state.anchorThreshold : state.adminThreshold), eligibleCount);
+}
+
+/** Votes an anchor proposal created now would need: nobody is recused, so every member on the list is eligible. */
+export function anchorVotesNeeded(state: ChainState): number {
+  return votesNeededFor(state, true, new Set(state.signers.map((s) => hex(s.memberRef))).size);
+}
+
 export function proposalFacts(state: ChainState, p: OpenProposal, nowMs: bigint): ProposalFacts {
   const memberByAddr = new Map(state.signers.map((s) => [s.address, hex(s.memberRef)]));
   const proposerMember = hex(p.proposerMemberRef);
@@ -50,8 +60,7 @@ export function proposalFacts(state: ChainState, p: OpenProposal, nowMs: bigint)
   const eligible = new Set<string>();
   for (const m of memberByAddr.values()) if (m !== subject) eligible.add(m);
 
-  const threshold = p.action.kind === 'anchor' ? state.anchorThreshold : state.adminThreshold;
-  const votesNeeded = Math.min(Number(threshold), eligible.size);
+  const votesNeeded = votesNeededFor(state, p.action.kind === 'anchor', eligible.size);
 
   const approvedMembers = new Set<string>();
   const voted = new Set<string>();
