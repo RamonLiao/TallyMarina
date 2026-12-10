@@ -10,6 +10,7 @@
  * Import: `import { makeFakeChain } from './support/fakeChain.js'` (tests under test/), `'../support/fakeChain.js'` (test/<dir>/).
  */
 import { bcs } from '@mysten/sui/bcs';
+import { Transaction } from '@mysten/sui/transactions';
 import { fromBase64, toBase64 } from '@mysten/sui/utils';
 import {
   buildChainTx, normalizeAddress,
@@ -22,6 +23,9 @@ const REMOVAL_DELAY_MS = 259_200_000n;
 const MAX_SIGNERS = 32;
 const MAX_OPEN_PER_MEMBER = 3;
 const CLOCK_ID = normalizeAddress('0x6');
+/** The gas owner and the gas coin of every sponsored transaction the fake issues (a real Enoki sponsor would pick its own). */
+const SPONSOR_ADDRESS = `0x${'5b'.repeat(32)}`;
+const GAS_COIN = { objectId: `0x${'5c'.repeat(32)}`, version: '1', digest: '11111111111111111111111111111111' };
 
 class Abort extends Error { constructor(public readonly code: string) { super(code); } }
 const hexOf = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -316,7 +320,11 @@ export function makeFakeChain(o: { now: () => number }): FakeChain {
       if (!allowedMoveCallTargets.includes(d.target)) throw new Error(`fakeChain: ${d.target} is not in allowedMoveCallTargets`);
       const digest = `FakeDigest${(++seqNo).toString().padStart(4, '0')}`;
       sponsored.set(digest, { sender: normalizeAddress(sender), d });
-      return { bytes: toBase64(new TextEncoder().encode(`sponsored:${digest}`)), digest };
+      // Real BCS TransactionData (kind + sender + sponsor gas), so a wallet can parse, sign and hand back the same bytes.
+      const tx = Transaction.fromKind(txKind);
+      tx.setSender(normalizeAddress(sender)); tx.setGasOwner(SPONSOR_ADDRESS); tx.setGasPayment([GAS_COIN]);
+      tx.setGasPrice(1000n); tx.setGasBudget(50_000_000n);
+      return { bytes: toBase64(await tx.build()), digest };
     },
 
     async execute({ digest, signature }) {

@@ -184,6 +184,8 @@ export interface TestWalletBinding {
   token(name: string): Promise<string | null>;
   /** Signs a personal message with the wallet's Ed25519 key. `message` is base64. */
   sign(name: string, address: string, message: string): Promise<{ bytes: string; signature: string }>;
+  /** Signs serialized transaction bytes (base64) with the wallet's Ed25519 key. Returns the bytes it signed and the signature. */
+  signTransaction(name: string, address: string, bytes: string): Promise<{ bytes: string; signature: string }>;
 }
 
 export async function installTestWallets(page: Page, binding: TestWalletBinding): Promise<void> {
@@ -191,6 +193,8 @@ export async function installTestWallets(page: Page, binding: TestWalletBinding)
   await page.exposeFunction('__e2e_token', (name: string) => binding.token(name));
   await page.exposeFunction('__e2e_sign', (name: string, address: string, message: string) =>
     binding.sign(name, address, message));
+  await page.exposeFunction('__e2e_sign_tx', (name: string, address: string, bytes: string) =>
+    binding.signTransaction(name, address, bytes));
 
   await page.addInitScript(
     ({ googleName, externalName }: { googleName: string; externalName: string }) => {
@@ -259,7 +263,20 @@ export async function installTestWallets(page: Page, binding: TestWalletBinding)
                 name, s.address, bytesToB64(message));
             },
           },
-          'sui:signTransaction': { version: '2.0.0', signTransaction: notSupported },
+          'sui:signTransaction': {
+            version: '2.0.0',
+            // Like a wallet: serialize the Transaction it was handed (the app passes `Transaction.from(sponsoredBytes)`),
+            // sign those bytes, return them with the signature. The app compares them with what the server issued.
+            signTransaction: async ({ transaction, account }: { transaction: { build(): Promise<Uint8Array> }; account: { address: string } }) => {
+              log.push(`${name}:signTransaction`);
+              const s = read();
+              if (!s) throw new Error('wallet not connected');
+              if (account?.address !== s.address) throw new Error(`account ${account?.address} is not the connected account`);
+              const built = await transaction.build();
+              return (w['__e2e_sign_tx'] as unknown as (n: string, a: string, b: string) => Promise<{ bytes: string; signature: string }>)(
+                name, s.address, bytesToB64(built));
+            },
+          },
           'sui:signAndExecuteTransaction': { version: '2.0.0', signAndExecuteTransaction: notSupported },
         };
         if (enoki) {

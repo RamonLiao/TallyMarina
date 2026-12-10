@@ -104,6 +104,11 @@ export async function prepare(page: Page): Promise<void> {
       if (kp.toSuiAddress() !== address) throw new Error('signing address does not match the wallet key');
       return kp.signPersonalMessage(Uint8Array.from(Buffer.from(message, 'base64')));
     },
+    async signTransaction(name, address, bytes) {
+      const kp = keyFor(name);
+      if (kp.toSuiAddress() !== address) throw new Error('signing address does not match the wallet key');
+      return kp.signTransaction(Uint8Array.from(Buffer.from(bytes, 'base64')));
+    },
   });
 }
 
