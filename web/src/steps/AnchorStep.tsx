@@ -5,6 +5,7 @@ import * as api from '../api/endpoints';
 import { ChainActionError, describeChainError, useChainAction, useChainView, useSubmittedHold } from '../api/chain';
 import { useEntityCtx } from '../app/EntityContext';
 import { useGoTo } from '../app/useGoTo';
+import { notifyChainActionDone } from '../data/cockpitSignal';
 import { HashChain } from '../components/data/HashChain';
 import { Celebration } from '../components/chrome/Celebration';
 import { Mascot } from '../components/chrome/Mascot';
@@ -124,6 +125,7 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
     if (hold.state !== 'none' || !waiting202.current) return;
     const { ids, signer } = waiting202.current;
     waiting202.current = null;
+    notifyChainActionDone(entityId);
     void recorded(ids).then((a) => { if (a) finished(a, signer); }).catch(() => { /* the view decides what is shown */ });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hold.state]);
@@ -152,6 +154,8 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
       focusPending.current = true;
       setOpen(null);
       const code = e instanceof ChainActionError ? e.code : '';
+      // A newer snapshot exists: this one can never be submitted. Offer a fresh Freeze (the explanation stays shown).
+      if (code === 'ANCHOR_SUPERSEDED') setFrozen(null);
       try {
         // Somebody else got there first: the period is anchored, which is not an error for this viewer.
         if (code === 'ALREADY_ANCHORED') { finished(await recorded(ids), signer); return; }
@@ -373,7 +377,6 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
               <span className="mono" style={{ color: 'var(--austere-mono)' }}>{action.phase === 'signing' ? 'Waiting for your signature…' : 'Submitting…'}</span>
             </div>
           )}
-          {errorLine}
         </>
       )}
     </div>
@@ -401,7 +404,7 @@ export function AnchorStep({ anchorStaleness }: { anchorStaleness?: AnchorStalen
   } else if (main) {
     body = pendingBlock(main);
   } else {
-    body = <>{superseded && supersededBlock(superseded)}{freezeButton}{frozenBlock}</>;
+    body = <>{superseded && supersededBlock(superseded)}{freezeButton}{frozenBlock}{errorLine}</>;
   }
 
   return (

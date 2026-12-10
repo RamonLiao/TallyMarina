@@ -8,6 +8,7 @@ import { ApiClientError, isUserRejection } from './client';
 import { qk } from './hooks';
 import type { ChainTxResultDTO, ChainViewDTO, ClientIntent } from './types';
 import { useSigningCredential } from '../signing/SigningCredentialContext';
+import { notifyChainActionDone } from '../data/cockpitSignal';
 
 const REFRESH_MS = 60_000;
 
@@ -117,6 +118,7 @@ export function useChainAction(entityId: string): {
         qc.invalidateQueries({ queryKey: ['anchors', entityId] }),
         qc.invalidateQueries({ queryKey: qk.snapshots(entityId) }),
       ]);
+      notifyChainActionDone(entityId); // the close cockpit reads its own data: tell it
       inFlight.current = false;
       setPhase('idle');
     }

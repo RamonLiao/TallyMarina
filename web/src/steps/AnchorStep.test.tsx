@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntityProvider, useEntityCtx } from '../app/EntityContext';
 import { WorkspaceProvider, useWorkspace } from '../app/WorkspaceContext';
 import { ApiClientError } from '../api/client';
+import { onChainActionDone } from '../data/cockpitSignal';
 import * as endpoints from '../api/endpoints';
 import type { AnchorDTO, ChainAnchorResultDTO, ChainViewDTO, SnapshotDTO } from '../api/types';
 
@@ -441,6 +442,23 @@ describe('a newer snapshot was frozen after the proposal was submitted (supersed
   });
 });
 
+describe('ANCHOR_SUPERSEDED while submitting', () => {
+  it('drops the stale snapshot: the explanation stays, Freeze is offered, the old Submit is gone, and a fresh freeze is submittable', async () => {
+    view = twoSignerView({ anchorVotesNeeded: 2 });
+    renderStep();
+    await freezeNow();
+    prepare.mockRejectedValueOnce(new ApiClientError('ANCHOR_SUPERSEDED', 'newer exists', 409));
+    await confirmWith('Submit for review', 'Sign and submit');
+    expect(await screen.findByRole('alert')).toHaveTextContent('A newer snapshot of this period has been frozen. Submit that one instead.');
+    expect(screen.queryByRole('button', { name: 'Submit for review' })).toBeNull();
+    snapshotResult = NEWER;
+    await userEvent.click(await freezeButton());
+    await userEvent.click(await screen.findByRole('button', { name: 'Submit for review' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign and submit' }));
+    await waitFor(() => expect(prepare).toHaveBeenLastCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'proposeAnchor', snapshotId: 's2' } }));
+  });
+});
+
 describe('two approvers at almost the same time', () => {
   const pending = () => twoSignerView({ proposals: [anchorProposal({ iCanApprove: true })] });
 
@@ -539,6 +557,20 @@ describe('202: submitted, not yet confirmed', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
     expect(await screen.findByText('Awaiting review')).toBeInTheDocument();
     expect(screen.queryByText('Submitted. The chain has not confirmed it yet.')).toBeNull();
+  });
+
+  it('tells the cockpit again when the 202 settles (the anchor may have landed after the action returned)', async () => {
+    execute.mockResolvedValue({ status: 'SUBMITTED' });
+    renderStep();
+    await freezeNow();
+    await confirmWith('Anchor on-chain', 'Sign and anchor');
+    await screen.findByText('Submitted. The chain has not confirmed it yet.');
+    const seen = vi.fn();
+    const off = onChainActionDone(seen);
+    view = chainView({ seq: 1 });
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(seen).toHaveBeenCalledWith('e1'));
+    off();
   });
 
   it('settles from the recorded anchor: if it landed, the step shows it (celebration only when the viewer signed it)', async () => {
