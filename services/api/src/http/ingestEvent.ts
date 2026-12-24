@@ -84,14 +84,37 @@ function assetGate(db: Db, entityId: string, parsed: Record<string, unknown>): v
 }
 
 /**
+ * The event already stored for this company under the same identity, if any (accounting spec §13.5: a replay
+ * or re-import must not land twice). The identity is the one the rules engine keys a journal entry on
+ * (rules-engine core/idempotency.ts): bookId, rawPayloadHash, txDigest, eventIndex. An event that lacks any
+ * of the four has no identity to compare — "both missing" is not "both the same" — and is never matched.
+ * A different rawPayloadHash under the same txDigest/eventIndex is a different event here and is let through.
+ */
+function findSameEvent(db: Db, entityId: string, parsed: Record<string, unknown>): { eventId: string; periodId: string } | null {
+  const { bookId, rawPayloadHash, txDigest, eventIndex } = parsed;
+  const text = (v: unknown): v is string => typeof v === 'string' && v !== '';
+  if (!text(bookId) || !text(rawPayloadHash) || !text(txDigest) || !Number.isInteger(eventIndex)) return null;
+  const row = db.prepare(
+    `SELECT id, period_id FROM events
+      WHERE entity_id = ?
+        AND json_extract(raw_json, '$.txDigest') = ? AND json_extract(raw_json, '$.rawPayloadHash') = ?
+        AND json_extract(raw_json, '$.bookId') = ? AND json_extract(raw_json, '$.eventIndex') = ?
+      ORDER BY id LIMIT 1`,
+  ).get(entityId, txDigest, rawPayloadHash, bookId, eventIndex) as { id: string; period_id: string } | undefined;
+  return row ? { eventId: row.id, periodId: row.period_id } : null;
+}
+
+/**
  * Atomic ingest gate: derive period, refuse+log if LOCKED, else insert (spec §5.2).
+ * An event that is already stored (see findSameEvent) is answered with the stored one and `duplicate: true`;
+ * nothing is written, so the period lock has nothing to refuse.
  *
  * `id` exists ONLY so the demo seeder can preserve the fixture's deterministic event ids
  * (evt-001, …) while still passing through THIS gate rather than around it. Every other
  * caller must let the gate mint one. A caller-supplied id that collides violates
  * events.id's PRIMARY KEY and throws — that is the intended behaviour, not a bug to smooth over.
  */
-export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: string): { eventId: string; periodId: string } {
+export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: string): { eventId: string; periodId: string; duplicate?: true } {
   const periodId = deriveEventPeriod(rawJson); // throws INVALID_EVENT_TIME
   const parsed = JSON.parse(rawJson) as { eventTime: string } & Record<string, unknown>;
   const eventTime = parsed.eventTime;
@@ -113,7 +136,11 @@ export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: stri
   // insert). So the transaction only ever does the success-path check+insert — it never
   // throws — and the reject-log append + throw happen AFTER it commits, off the txn.
   let rejected = false;
+  let same: { eventId: string; periodId: string } | null = null;
   db.transaction(() => {
+    // A caller-supplied id (the seeder) keeps its loud primary-key collision instead.
+    same = id === undefined ? findSameEvent(db, entityId, parsed) : null;
+    if (same) return;
     if (getPeriodLock(db, entityId, periodId).status === 'LOCKED') {
       rejected = true;
       return;
@@ -121,6 +148,7 @@ export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: stri
     insertEvent(db, { id: eventId, entityId, rawJson });
   })();
 
+  if (same) return { ...(same as { eventId: string; periodId: string }), duplicate: true };
   if (rejected) {
     appendRejectedEvent(db, { entityId, periodId, eventTime, rawJson, reason: 'PERIOD_LOCKED_FOR_DATE' });
     throw new PeriodLockedError(periodId, eventTime);

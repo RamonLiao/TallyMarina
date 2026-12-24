@@ -782,7 +782,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     try {
       const rawJson = JSON.stringify(req.body.event);
-      const { eventId, periodId } = ingestEvent(db, req.params.id, rawJson);
+      const { eventId, periodId, duplicate } = ingestEvent(db, req.params.id, rawJson);
+      // The same event sent again: answered with the one already stored, 200 rather than 201 — nothing was created.
+      if (duplicate) return reply.code(200).send({ eventId, periodId, duplicate: true });
       return reply.code(201).send({ eventId, periodId });
     } catch (err) {
       if (err instanceof PeriodLockedError) {

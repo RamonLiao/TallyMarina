@@ -26,6 +26,20 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
     expect(typeof body.eventId).toBe('string');
   });
 
+  // WHY: an upstream that retries a delivery must get a success it can stop on, and must be told the event
+  // was already there — 201 twice would say two events exist.
+  it('200 with the first eventId and duplicate: true when the same event is sent again', async () => {
+    const event = { eventTime: '2026-05-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', txDigest: 'D-1', eventIndex: 0 };
+    const count = () => (app._db.prepare(`SELECT COUNT(*) AS n FROM events WHERE entity_id = ?`).get(EID) as { n: number }).n;
+    const before = count();
+    const first = await app.inject({ method: 'POST', url: `/entities/${EID}/events`, payload: { event } });
+    const again = await app.inject({ method: 'POST', url: `/entities/${EID}/events`, payload: { event } });
+    expect([first.statusCode, again.statusCode]).toEqual([201, 200]);
+    expect(first.json()).not.toHaveProperty('duplicate');
+    expect(again.json()).toEqual({ ...(first.json() as object), duplicate: true });
+    expect(count()).toBe(before + 1);
+  });
+
   // WHY: a locked period must surface as a structured 409, not a raw thrown error —
   // callers need periodId/eventTime in `details` to explain the rejection to a human.
   it('409 PERIOD_LOCKED_FOR_DATE when the target period is LOCKED', async () => {
