@@ -654,8 +654,18 @@ function settle(deps: ChainDeps, row: ChainTxRow, outcome: TxOutcome, expired: b
 const isExpired = (deps: ChainDeps, row: ChainTxRow) => Date.parse(row.expiresAt) <= deps.now().getTime();
 
 /**
+ * How long after a record's lifetime a SUBMITTED transaction is still expected to land. The lifetime is the
+ * sponsor's acceptance window (design V6: about 60 s), so a hand-over in its last second is accepted and reaches the
+ * chain after the lifetime. Until this grace is over such a record is neither written off nor treated as over.
+ */
+export const LANDING_GRACE_MS = 60_000;
+export const landingOver = (deps: ChainDeps, row: Pick<ChainTxRow, 'expiresAt'>) =>
+  Date.parse(row.expiresAt) + LANDING_GRACE_MS <= deps.now().getTime();
+
+/**
  * Brings the records of one company in line with the chain: unsigned records past their lifetime are written off,
- * submitted ones are looked up by digest (final state, or NOT_LANDED once past their lifetime and still not found),
+ * submitted ones are looked up by digest (final state, or NOT_LANDED once past their lifetime plus the landing grace
+ * and still not found),
  * and, while the company has no chain, a createChain written off earlier is looked up again (it may have landed late).
  * A lookup that fails is skipped; it is tried again on the next call.
  * Then, for a company with a chain, the snapshots and anchors follow the chain object (reconcileAnchors), from `known` (a
@@ -667,13 +677,13 @@ export async function reconcileEntity(deps: ChainDeps, entityId: string, known?:
       try { return await deps.chain.getTxOutcome(row.digest, deps.cfg.anchorOriginalPackageId, { timeoutMs: 0 }); } catch { return null; }
     };
     for (const row of listChainTxByStatus(deps.db, entityId, ['AWAITING_SIGNATURE', 'SUBMITTED'])) {
-      const expired = isExpired(deps, row);
       if (row.status === 'AWAITING_SIGNATURE') {
-        if (expired) transitionChainTx(deps.db, row.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
+        if (isExpired(deps, row)) transitionChainTx(deps.db, row.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
         continue;
       }
+      const over = landingOver(deps, row);   // decided before the lookup: an answer from before the deadline must not write it off
       const outcome = await lookup(row);
-      if (outcome) settle(deps, row, outcome, expired);
+      if (outcome) settle(deps, row, outcome, over);
     }
     if (getEntity(deps.db, entityId)?.chainObjectId === null) {
       const lost = listChainTxByStatus(deps.db, entityId, ['NOT_LANDED'])
@@ -852,8 +862,11 @@ export async function executeChainTx(
     return i.kind === 'proposeAddSigner' && findCompanyCredentialOwner(deps.db, r.entityId, i.credentialAddress) === null;
   };
   let handOver = true;
-  const current = row;
-  await deps.mutex.run(current.entityId, async () => {
+  await deps.mutex.run(row.entityId, async () => {
+    // Read again now that the lock is held: while this call waited, a newer request of the same member may have
+    // replaced the record, or another call may have finished it.
+    const current = getChainTx(deps.db, a.digest)!;
+    if (current.status === 'NOT_LANDED') throw mismatch('this transaction expired or was replaced by a newer request; prepare it again');
     if (current.status === 'AWAITING_SIGNATURE') {
       if (isExpired(deps, current)) {
         transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
@@ -865,8 +878,9 @@ export async function executeChainTx(
         throw mismatch('the person this transaction would add as a signer is no longer a member of this company (or that credential was revoked); nothing was submitted');
       }
       transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'SUBMITTED');
-    } else if (current.status === 'SUBMITTED' && addTargetGone(current)) {
-      // Already handed over once (it may have landed): not handed over again; the chain lookup below decides as usual.
+    } else if (current.status !== 'SUBMITTED' || addTargetGone(current)) {
+      // Final meanwhile, or already handed over once for a target who is gone (it may have landed): not handed over
+      // (again); the chain lookup below decides as usual.
       handOver = false;
     }
   });

@@ -15,9 +15,9 @@ const base = {
 };
 
 describe('chain configuration', () => {
-  it('the sponsor key is optional; the pending-record lifetime defaults to 3600 s', () => {
+  it('the sponsor key is optional; the pending-record lifetime defaults to 60 s, the window Enoki accepts a sponsored transaction in', () => {
     const c = loadConfig(base);
-    expect([c.enokiSponsorKey, c.chainTxTtlSeconds]).toEqual([undefined, 3600]);
+    expect([c.enokiSponsorKey, c.chainTxTtlSeconds]).toEqual([undefined, 60]);
     expect(loadConfig({ ...base, ENOKI_SPONSOR_KEY: 'k', CHAIN_TX_TTL_SECONDS: '600' })).toMatchObject({ enokiSponsorKey: 'k', chainTxTtlSeconds: 600 });
     expect(loadConfig({ ...base, ENOKI_SPONSOR_KEY: '' }).enokiSponsorKey).toBeUndefined();
   });

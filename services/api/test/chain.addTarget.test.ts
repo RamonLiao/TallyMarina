@@ -4,6 +4,7 @@
 // an add proposal made straight on chain for a non-member. And a member cannot be removed while their addition is in flight.
 import { describe, it, expect } from 'vitest';
 import { removeMemberUnlessSigner } from '../src/chain/signerGuard.js';
+import { LANDING_GRACE_MS } from '../src/chain/chainService.js';
 import { deriveMemberRef } from '../src/chain/memberRef.js';
 import { removeMember } from '../src/store/tenancyStore.js';
 import { revokeCredential } from '../src/store/authStore.js';
@@ -100,6 +101,81 @@ describe('B1: removal is refused while a signer addition for the member is in fl
     expect(await fails(exec(h2, alice2, b.digest))).toEqual({ status: 409, code: 'CHAIN_TX_ABORTED' });
     await guardedRemove(h2, 'bob');
     expect(members(h2)).not.toContain('bob');
+  });
+
+  it('SUBMITTED keeps blocking past its lifetime for the landing grace: accepted in the last second, it lands after it', async () => {
+    // WHY: the lifetime is the sponsor's acceptance window. A hand-over in its last second is accepted and lands a
+    // few seconds later, after the lifetime. Treating it as over at the lifetime let the member be removed in
+    // between and then put a non-member on the signer list, and wrote the record off before the chain answered.
+    const { h, alice } = await enabled();
+    const bob = h.person('bob'); h.join(E, bob);
+    const a = await prep(h, alice, { kind: 'proposeAddSigner', credentialAddress: bob.signers[0]!.address });
+    h.fake.nextExecute('neverLands');
+    expect(await exec(h, alice, a.digest)).toEqual({ status: 'SUBMITTED' });
+
+    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + 1;             // past the lifetime, inside the grace
+    expect(await fails(guardedRemove(h, 'bob'))).toEqual({ status: 409, code: 'MEMBER_IS_SIGNER' });
+    await view(h, alice);
+    expect(getChainTx(h.db, a.digest)!.status).toBe('SUBMITTED');       // not written off yet: it can still land
+    h.fake.landNow(a.digest);
+    await view(h, alice);
+    expect(getChainTx(h.db, a.digest)!.status).toBe('SUCCEEDED');
+    expect([listed(h).includes(bob.signers[0]!.address), members(h).includes('bob')]).toEqual([true, true]);
+  });
+
+  it('SUBMITTED that never lands stops blocking once the landing grace is over, and is written off', async () => {
+    const { h, alice } = await enabled();
+    const bob = h.person('bob'); h.join(E, bob);
+    const a = await prep(h, alice, { kind: 'proposeAddSigner', credentialAddress: bob.signers[0]!.address });
+    h.fake.nextExecute('neverLands');
+    expect(await exec(h, alice, a.digest)).toEqual({ status: 'SUBMITTED' });
+    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + LANDING_GRACE_MS;
+    await view(h, alice);
+    expect(getChainTx(h.db, a.digest)!.status).toBe('NOT_LANDED');
+    await guardedRemove(h, 'bob');
+    expect(members(h)).not.toContain('bob');
+  });
+
+  it('the guard itself lets go after the landing grace, without anyone having read the chain view first', async () => {
+    // WHY: an admin can remove a member before anybody opens a page that reconciles the records. The record is
+    // still SUBMITTED then; if the guard kept counting it, the member could never be removed.
+    const { h, alice } = await enabled();
+    const bob = h.person('bob'); h.join(E, bob);
+    const a = await prep(h, alice, { kind: 'proposeAddSigner', credentialAddress: bob.signers[0]!.address });
+    h.fake.nextExecute('neverLands');
+    expect(await exec(h, alice, a.digest)).toEqual({ status: 'SUBMITTED' });
+    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + LANDING_GRACE_MS;
+    expect(getChainTx(h.db, a.digest)!.status).toBe('SUBMITTED');
+    await guardedRemove(h, 'bob');
+    expect(members(h)).not.toContain('bob');
+  });
+
+  it('an addition that just succeeded still blocks while the chain read lags behind it', async () => {
+    // WHY: once the record is SUCCEEDED it is no longer "in flight", and the only thing left between the member and
+    // removal is one read of the chain object. A fullnode that answers with the version before the addition shows
+    // neither a listing nor a proposal, and a non-member would stay on the signer list.
+    const { h, alice } = await enabled();
+    const bob = h.person('bob'); h.join(E, bob);
+    expect((await run(h, alice, { kind: 'proposeAddSigner', credentialAddress: bob.signers[0]!.address })).status).toBe('SUCCEEDED');
+    expect(listed(h)).toContain(bob.signers[0]!.address);
+    h.fake.lagReads(1);
+    expect(await fails(guardedRemove(h, 'bob'))).toEqual({ status: 409, code: 'MEMBER_IS_SIGNER' });
+    expect(members(h)).toContain('bob');
+  });
+
+  it('a succeeded addition that is no longer on chain stops blocking once the chain has had time to catch up', async () => {
+    // WHY: the proposal may be withdrawn right after it landed. The guard cannot tell that from a lagging read, so
+    // it waits out the window in which a read can lag, and no longer: the member must be removable afterwards.
+    const { h, alice } = await twoPeople();
+    const carol = h.person('carol'); h.join(E, carol);
+    await run(h, alice, { kind: 'proposeAddSigner', credentialAddress: carol.signers[0]!.address });
+    const id = (await view(h, alice)).proposals[0]!.id;
+    await run(h, alice, { kind: 'withdraw', proposalId: id });
+    expect((await view(h, alice)).proposals).toEqual([]);
+    expect(await fails(guardedRemove(h, 'carol'))).toEqual({ status: 409, code: 'MEMBER_IS_SIGNER' });
+    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + LANDING_GRACE_MS;
+    await guardedRemove(h, 'carol');
+    expect(members(h)).not.toContain('carol');
   });
 
   it('an addition for someone else does not block removing this member', async () => {

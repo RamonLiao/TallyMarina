@@ -4,6 +4,7 @@ import { ApiError } from '../src/http/errors.js';
 import {
   executeChainTx, getChainView, prepareChainTx, reconcileEntity, RATE_PER_ACCOUNT, RATE_PER_ENTITY,
   type ClientIntent, type ChainViewDTO,
+  LANDING_GRACE_MS,
 } from '../src/chain/chainService.js';
 import { deriveMemberRef } from '../src/chain/memberRef.js';
 import { unavailableSponsor } from '../src/chain/enokiSponsor.js';
@@ -354,7 +355,7 @@ describe('what happens after the sponsor executes (C6)', () => {
     expect(await fails(exec(h, alice, digest))).toEqual({ status: 409, code: 'CHAIN_TX_ABORTED' });
   });
 
-  it('never lands: 202-style SUBMITTED, record stays SUBMITTED, and NOT_LANDED only after its lifetime on the next read', async () => {
+  it('never lands: 202-style SUBMITTED, record stays SUBMITTED, and NOT_LANDED only after its lifetime plus the landing grace on the next read', async () => {
     const { h, alice } = await enabled();
     const { digest } = await prep(h, alice, { kind: 'proposeSetThresholds', admin: 2, anchor: 1 });
     h.fake.nextExecute('neverLands');
@@ -363,6 +364,9 @@ describe('what happens after the sponsor executes (C6)', () => {
     await view(h, alice);
     expect(row(h, digest).status).toBe('SUBMITTED');                       // within its lifetime: keep looking
     h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + 1;
+    await view(h, alice);
+    expect(row(h, digest).status).toBe('SUBMITTED');                       // past its lifetime, inside the landing grace: it can still land
+    h.clock.ms += LANDING_GRACE_MS;
     await view(h, alice);
     expect(row(h, digest).status).toBe('NOT_LANDED');
   });
@@ -397,7 +401,7 @@ describe('what happens after the sponsor executes (C6)', () => {
     const { digest } = await prep(h, alice, { kind: 'createChain' });
     h.fake.nextExecute('neverLands');
     await exec(h, alice, digest);
-    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + 1;
+    h.clock.ms += h.deps.cfg.chainTxTtlSeconds * 1000 + LANDING_GRACE_MS;
     expect((await view(h, alice)).enabled).toBe(false);
     expect(row(h, digest).status).toBe('NOT_LANDED');
     h.fake.landNow(digest);                                                 // it lands after all
@@ -460,6 +464,21 @@ describe('a newer request replaces an unsigned older one (review focus 2)', () =
     expect(await fails(exec(h, alice, a.digest))).toEqual({ status: 409, code: 'INTENT_STATE_MISMATCH' });
     expect(h.fake.executeCalls).toBe(before);
     expect((await exec(h, alice, b.digest)).status).toBe('SUCCEEDED');
+  });
+
+  it('an execute that was waiting while a newer request replaced its record hands nothing to the sponsor', async () => {
+    // WHY: execute reads the record, then waits for the company lock. The same member's repeated prepare can hold
+    // that lock and replace the record meanwhile. Handing the replaced one over anyway puts two copies of the same
+    // proposal on chain. The record is read again once the lock is held.
+    const { h, alice } = await enabled();
+    const intent = { kind: 'proposeSetThresholds', admin: 2, anchor: 1 } as const;
+    const a = await prep(h, alice, intent);
+    const calls = h.fake.executeCalls;
+    const [newer, older] = await Promise.all([prep(h, alice, intent), fails(exec(h, alice, a.digest))]);
+    expect(newer.digest).not.toBe(a.digest);
+    expect(older).toEqual({ status: 409, code: 'INTENT_STATE_MISMATCH' });
+    expect(row(h, a.digest).status).toBe('NOT_LANDED');
+    expect(h.fake.executeCalls).toBe(calls);
   });
 
   it('a different intent does not replace anything', async () => {

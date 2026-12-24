@@ -21,7 +21,7 @@ export interface ApiConfig {
   entityId: string;
   /** Enoki private key used ONLY to sponsor gas. Absent -> the app boots and chain writes answer SPONSOR_UNAVAILABLE. */
   enokiSponsorKey?: string;
-  /** How long a prepared (sponsored) chain transaction may stay unsigned / unconfirmed before it is written off as NOT_LANDED. PROVISIONAL: design §8 V6 has not been measured. */
+  /** How long a prepared (sponsored) chain transaction may stay unsigned before it is written off as NOT_LANDED and no longer handed to the sponsor. One already handed over is written off LANDING_GRACE_MS (chainService) later. The default is the sponsor's measured acceptance window (design §8 V6). */
   chainTxTtlSeconds: number;
   geminiApiKey: string;
   aiModelClassify: string;
@@ -68,7 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     throw new Error(`TRIAGE_MATERIALITY_THRESHOLD must be a positive number, got ${triageMatRaw}`);
   }
   const ttlRaw = env['CHAIN_TX_TTL_SECONDS'];
-  const chainTxTtlSeconds = ttlRaw === undefined || ttlRaw === '' ? 3600 : Number(ttlRaw);
+  const chainTxTtlSeconds = ttlRaw === undefined || ttlRaw === '' ? 60 : Number(ttlRaw);
   if (!Number.isInteger(chainTxTtlSeconds) || chainTxTtlSeconds <= 0) {
     throw new Error(`CHAIN_TX_TTL_SECONDS must be a positive integer, got ${ttlRaw}`);
   }
