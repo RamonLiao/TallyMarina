@@ -47,14 +47,22 @@ describe('separation columns on an existing database', () => {
         `INSERT INTO period_lock (entity_id, period_id, status, reopen_count, requested_by, approved_by)
          VALUES ('e1', '2026-Q2', 'OPEN', 1, 'a@x.test', 'a@x.test')`,
       ).run();
+      old.prepare(
+        `INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status)
+         VALUES ('snap_1', 'e1', '2026-Q2', '{}', 'h', 'r', 0, 'FROZEN')`,
+      ).run();
+      old.exec('DROP TABLE reopen_request');
       const before = old.prepare('SELECT * FROM period_lock').get() as Record<string, unknown>;
+      const snapshotBefore = old.prepare('SELECT * FROM snapshots').get() as Record<string, unknown>;
       old.close();
 
       const db = openDb(path);
       expect(db.prepare('SELECT * FROM period_lock').get())
         .toEqual({ ...before, reopen_separation: null, reopen_request_id: null });
-      const snapshotCols = (db.prepare('PRAGMA table_info(snapshots)').all() as { name: string }[]).map((c) => c.name);
-      expect(snapshotCols).toEqual(expect.arrayContaining(['restatement_separation', 'restatement_request_id']));
+      expect(db.prepare('SELECT * FROM snapshots').get())
+        .toEqual({ ...snapshotBefore, restatement_separation: null, restatement_request_id: null });
+      insertRequest(db, 'ror_1', 'OPEN');
+      expect(() => insertRequest(db, 'ror_2', 'OPEN')).toThrow(/UNIQUE constraint failed/);
       db.close();
       openDb(path).close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
