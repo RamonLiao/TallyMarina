@@ -45,6 +45,11 @@ export function openDb(path: string): Db {
     'ALTER TABLE journal_entries ADD COLUMN rule_version TEXT',
     'ALTER TABLE lot_valuation ADD COLUMN pnl_delta_minor TEXT',
     'ALTER TABLE snapshots ADD COLUMN proposal_id TEXT',
+    // Separation of duties on reopen. Rows from before it was judged stay NULL (never back-filled).
+    'ALTER TABLE period_lock ADD COLUMN reopen_separation TEXT',
+    'ALTER TABLE period_lock ADD COLUMN reopen_request_id TEXT',
+    'ALTER TABLE snapshots ADD COLUMN restatement_separation TEXT',
+    'ALTER TABLE snapshots ADD COLUMN restatement_request_id TEXT',
   ];
   for (const m of MIGRATIONS) {
     try { db.exec(m); } catch (err) {

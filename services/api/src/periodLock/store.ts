@@ -1,5 +1,6 @@
 import type { Db } from '../store/db.js';
 import { assertPeriodTransition, type PeriodStatus, type ReopenReasonCode } from './state.js';
+import type { Separation } from './separation.js';
 
 export interface PeriodLockRow {
   entityId: string; periodId: string; status: PeriodStatus;
@@ -8,6 +9,7 @@ export interface PeriodLockRow {
   restatementReason: string | null; reasonCode: ReopenReasonCode | null;
   affectedAmountEstimate: string | null;
   requestedBy: string | null; approvedBy: string | null;
+  reopenSeparation: Separation | null; reopenRequestId: string | null;
 }
 
 function map(r: Record<string, unknown>): PeriodLockRow {
@@ -20,6 +22,8 @@ function map(r: Record<string, unknown>): PeriodLockRow {
     reasonCode: (r.reason_code as ReopenReasonCode | null) ?? null,
     affectedAmountEstimate: (r.affected_amount_estimate as string | null) ?? null,
     requestedBy: (r.requested_by as string | null) ?? null, approvedBy: (r.approved_by as string | null) ?? null,
+    reopenSeparation: (r.reopen_separation as Separation | null) ?? null,
+    reopenRequestId: (r.reopen_request_id as string | null) ?? null,
   };
 }
 
@@ -30,7 +34,7 @@ export function getPeriodLock(db: Db, entityId: string, periodId: string): Perio
   return {
     entityId, periodId, status: 'OPEN', lockedAt: null, lockedBy: null, lightsSnapshot: null,
     reopenedAt: null, reopenCount: 0, restatementReason: null, reasonCode: null,
-    affectedAmountEstimate: null, requestedBy: null, approvedBy: null,
+    affectedAmountEstimate: null, requestedBy: null, approvedBy: null, reopenSeparation: null, reopenRequestId: null,
   };
 }
 
@@ -59,7 +63,8 @@ export function lockPeriod(
 export function reopenPeriod(
   db: Db,
   a: { entityId: string; periodId: string; restatementReason: string; reasonCode: ReopenReasonCode;
-       affectedAmountEstimate: string | null; requestedBy: string; approvedBy: string; now: number },
+       affectedAmountEstimate: string | null; requestedBy: string; approvedBy: string;
+       separation: Separation; reopenRequestId: string; now: number },
 ): PeriodLockRow {
   let out!: PeriodLockRow;
   db.transaction(() => {
@@ -67,10 +72,10 @@ export function reopenPeriod(
     assertPeriodTransition(cur.status, 'reopen'); // CAS: throws if not LOCKED
     db.prepare(
       `UPDATE period_lock SET status='OPEN', reopened_at=?, reopen_count=?, restatement_reason=?, reason_code=?,
-         affected_amount_estimate=?, requested_by=?, approved_by=?
+         affected_amount_estimate=?, requested_by=?, approved_by=?, reopen_separation=?, reopen_request_id=?
        WHERE entity_id=? AND period_id=?`,
     ).run(a.now, cur.reopenCount + 1, a.restatementReason, a.reasonCode, a.affectedAmountEstimate,
-          a.requestedBy, a.approvedBy, a.entityId, a.periodId);
+          a.requestedBy, a.approvedBy, a.separation, a.reopenRequestId, a.entityId, a.periodId);
     out = getPeriodLock(db, a.entityId, a.periodId);
   })();
   return out;

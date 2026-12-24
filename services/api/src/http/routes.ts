@@ -1246,6 +1246,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           reasonCode: b.reasonCode as ReopenReasonCode,
           affectedAmountEstimate,
           requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
+          // Temporary: Task 3 deletes this route in favour of request + approval, and these two values with it.
+          separation: 'SINGLE_MEMBER', reopenRequestId: 'legacy-route',
         });
         commitActionSignature(db, req);
         return reopened;
@@ -1520,6 +1522,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           reasonCode: lock.reasonCode, reason: lock.restatementReason,
           affectedAmountEstimate: lock.affectedAmountEstimate,
           requestedBy: lock.requestedBy, approvedBy: lock.approvedBy,
+          separation: lock.reopenSeparation, requestId: lock.reopenRequestId,
         };
       }
       const repo = new SqliteSnapshotRepo(db, provenance);

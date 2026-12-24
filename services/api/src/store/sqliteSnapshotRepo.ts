@@ -4,10 +4,12 @@ import {
   SnapshotError,
 } from '@subledger/snapshot-svc';
 import { insertSnapshot, getLatestSnapshot } from './snapshotStore.js';
+import type { Separation } from '../periodLock/separation.js';
 
 export interface RestatementProvenance {
   reasonCode: string | null; reason: string | null; affectedAmountEstimate: string | null;
   requestedBy: string | null; approvedBy: string | null;
+  separation?: Separation | null; requestId?: string | null;
 }
 
 /**
@@ -41,6 +43,8 @@ export class SqliteSnapshotRepo implements AuditSnapshotRepo {
         affectedAmountEstimate: prov?.affectedAmountEstimate ?? null,
         restatementRequestedBy: prov?.requestedBy ?? null,
         restatementApprovedBy: prov?.approvedBy ?? null,
+        restatementSeparation: prov?.separation ?? null,
+        restatementRequestId: prov?.requestId ?? null,
       });
       const snapshot: AuditSnapshot = {
         entityId, periodId, seq, manifest, manifestHash, merkleRoot, leafCount, supersedesSeq,

@@ -1,0 +1,62 @@
+import { describe, it, expect } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb, type Db } from '../src/store/db.js';
+
+function seed(db: Db) {
+  db.prepare("INSERT INTO entities (id, display_name) VALUES ('e1', 'E1')").run();
+  db.prepare("INSERT INTO account (id, email, created_at) VALUES ('acc_a', 'a@x.test', '2026-01-01T00:00:00.000Z')").run();
+}
+
+function insertRequest(db: Db, id: string, status: string) {
+  db.prepare(
+    `INSERT INTO reopen_request (id, entity_id, period_id, status, reason_code, restatement_reason,
+       requested_by_account, requested_by, requested_at)
+     VALUES (?, 'e1', '2026-Q2', ?, 'ERROR_CORRECTION', 'fix', 'acc_a', 'a@x.test', 1)`,
+  ).run(id, status);
+}
+
+describe('reopen_request', () => {
+  // WHY: two pending requests for one period would let an approver sign one while the other stays pending.
+  it('two OPEN requests for one company and period are refused by the database', () => {
+    const db = openDb(':memory:');
+    seed(db);
+    insertRequest(db, 'ror_1', 'OPEN');
+    expect(() => insertRequest(db, 'ror_2', 'OPEN')).toThrow(/UNIQUE constraint failed/);
+    db.prepare("UPDATE reopen_request SET status = 'DECLINED' WHERE id = 'ror_1'").run();
+    insertRequest(db, 'ror_2', 'OPEN');
+    db.close();
+  });
+});
+
+describe('separation columns on an existing database', () => {
+  // WHY: reopens made before this change were self-approved and never judged; they must stay unlabelled (NULL),
+  // and an existing database must pick the columns up without losing anything.
+  it('an existing database keeps its rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reopen-sod-'));
+    try {
+      const path = join(dir, 'legacy.db');
+      const old = openDb(path);
+      seed(old);
+      for (const [t, c] of [
+        ['period_lock', 'reopen_separation'], ['period_lock', 'reopen_request_id'],
+        ['snapshots', 'restatement_separation'], ['snapshots', 'restatement_request_id'],
+      ]) old.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
+      old.prepare(
+        `INSERT INTO period_lock (entity_id, period_id, status, reopen_count, requested_by, approved_by)
+         VALUES ('e1', '2026-Q2', 'OPEN', 1, 'a@x.test', 'a@x.test')`,
+      ).run();
+      const before = old.prepare('SELECT * FROM period_lock').get() as Record<string, unknown>;
+      old.close();
+
+      const db = openDb(path);
+      expect(db.prepare('SELECT * FROM period_lock').get())
+        .toEqual({ ...before, reopen_separation: null, reopen_request_id: null });
+      const snapshotCols = (db.prepare('PRAGMA table_info(snapshots)').all() as { name: string }[]).map((c) => c.name);
+      expect(snapshotCols).toEqual(expect.arrayContaining(['restatement_separation', 'restatement_request_id']));
+      db.close();
+      openDb(path).close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
