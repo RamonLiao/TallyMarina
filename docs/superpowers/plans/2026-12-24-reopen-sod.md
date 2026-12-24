@@ -233,12 +233,15 @@ Expected: all pass, 0. `grep -rnE "period/reopen([^-]|$)" src test scripts` list
   - `useReopenRequests(entityId: string, periodId: string): { data?: ReopenRequestsResponse; loading: boolean; error?: string; refetch: () => Promise<void> }`, with the same generation and render-time gate as `useCloseCockpit`
   - `<ReopenSection entityId periodId status reopenCount onChanged />`
 
-- [ ] **Step 1 (controller, before dispatching this task): design gate.** Run the `frontend-design-rule` process on design §7: draft, then an independent review. Attach the final draft to the implementer's prompt.
+- [ ] **Step 1 (controller, before dispatching this task): design gate.** Run the `frontend-design-rule` process on design §7: draft, then an independent review. Attach the final draft to the implementer's prompt. **Where that final design and this task differ, the design wins.** It adds a `SignConfirm` step to approve, decline and withdraw.
 
 - [ ] **Step 2: Write the failing tests**
   - LOCKED, no request: `Reopen…` opens the dialog named `Reopen period`; `Request reopen` is disabled until a reason is typed; submitting posts the shown `periodId` and calls no approve endpoint
   - requester with `approvalWouldBe: null`: waiting text and `Withdraw request`; no `Approve & reopen`, no `Reopen…`
-  - other member: `Approve & reopen` and `Decline`; approving calls the shown request's id and then `onChanged`
+  - other member: `Approve & reopen` and `Decline`; each of approve, decline and withdraw sends nothing until `SignConfirm` is confirmed, then calls the shown request's id and `onChanged`; Cancel sends nothing
+  - the shown request changes while the confirm box is open: the box closes and nothing is sent
+  - a re-read fails with older data on screen: alert shown, no action buttons
+  - an open request puts a `Reopen requested` button in the period ribbon
   - `approvalWouldBe: 'SINGLE_MEMBER'`: the warning with `Single member, not separated` appears **before** approving; sole remaining member who is not the requester (`'SEPARATED'`): no warning, buttons `Approve & reopen` and `Decline`
   - history: one row per decided request; `SINGLE_MEMBER` shows the mark and never `Separated`; removed emails are listed; `reopenCount` greater than the approved requests shows `Earlier reopens were recorded before approvals were tracked.`
   - read failure: `role="alert"` with the error; no `Reopen…` (Review Focus 4); while loading, no `Reopen…` either
@@ -265,8 +268,8 @@ Expected: all pass, 0. `grep -rnE "period/reopen([^-]|$)" src test scripts` list
 - Modify: `web/e2e/rwd.spec.ts` (one more state), `tasks/notes.md`, `tasks/progress.md` (git-ignored: update, do not stage), `docs/superpowers/specs/2026-06-25-e2e-scenarios-design.md` (correction note at lines 37 and 43)
 
 - [ ] **Step 1: Write `s9-reopen-sod.spec.ts`** using `fixtures/auth` and the company, invite and lock steps of `s8-signers-anchor.spec.ts`:
-  - `two people`: A locks and requests; A sees the waiting text and no approve button; B signs in, sees A's reason, approves; both screens show `OPEN` and `Separated`. Match with `{ exact: true }` and assert zero matches for `not separated` (the default match is a case-insensitive substring and would accept the wrong mark). A's page is re-read by dispatching `focus` on `window`
-  - `one person`: request, warning visible, approve; history shows `Single member, not separated`
+  - `two people`: A locks and requests; A sees the waiting text and no approve button; B signs in, sees A's reason, presses `Approve & reopen`, then `Sign and approve`; both screens show `OPEN` and `Separated`. Match with `{ exact: true }` and assert zero matches for `not separated` (the default match is a case-insensitive substring and would accept the wrong mark). A's page is re-read by dispatching `focus` on `window`
+  - `one person`: request, warning visible, approve and confirm; history shows `Single member, not separated`
 - [ ] **Step 2: Add the open-request state to `rwd.spec.ts`** as `close-reopen-request`, with a 512-character unbroken reason, at the widths it already checks. Withdraw afterwards so the rest of that test still finds a locked period.
 - [ ] **Step 3: Run** `cd web && npx playwright test --config playwright.local.config.ts s9-reopen-sod rwd` (the local config points at the Chromium installed on this machine; it stays untracked) — Expected: all pass. Look at the screenshots at 375, 768 and 1280 before saying the screen is right.
 - [ ] **Step 4: Update the documents** listed above. `tasks/notes.md` gets the decisions with their reasons.
