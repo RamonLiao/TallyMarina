@@ -9,7 +9,7 @@ import { getDisposition } from '../store/dispositionStore.js';
 import { blocksClose } from '../exceptions/disposition.js';
 import { BLOCKING_CATEGORIES } from '../exceptions/types.js';
 import { openMaterialReconBlockers, unregisteredAssetBlockers } from '../reconciliation/collect.js';
-import { listByStatus } from '../store/eventStore.js';
+import { listByStatus, listEventsByPeriod } from '../store/eventStore.js';
 import { loadRevaluationContext } from '../revaluation/orchestrate.js';
 import { buildTrialBalance } from '../reports/trialBalance.js';
 import { buildRollForward } from '../reports/rollForward.js';
@@ -32,8 +32,18 @@ function classificationLight(db: Db, entityId: string, periodId: string, lowConf
   const blocking = collectExceptions(db, entityId, periodId, lowConf)
     .filter((e) => BLOCKING_CATEGORIES.includes(e.category))
     .filter((e) => blocksClose(getDisposition(db, e.category, e.eventId))).length;
-  const green = pending === 0 && blocking === 0;
-  return { key: 'classification', status: green ? 'green' : 'red', label: 'Classification', real: true };
+  // Classified but not posted. While the period is open such an event still evaluates as postable, so it is
+  // no exception yet; once the period locks it can never post (PERIOD_CLOSED) and becomes a RULES_FAILED that
+  // blocks the snapshot. Counting it here keeps "may lock" equal to "may freeze after locking". Same predicate
+  // as the snapshot gate: an event a person already cleared under RULES_FAILED stays cleared after the lock.
+  const unposted = listEventsByPeriod(db, entityId, periodId)
+    .filter((e) => e.status === 'AUTO' || e.status === 'APPROVED')
+    .filter((e) => blocksClose(getDisposition(db, 'RULES_FAILED', e.id))).length;
+  const green = pending === 0 && blocking === 0 && unposted === 0;
+  return {
+    key: 'classification', status: green ? 'green' : 'red', label: 'Classification', real: true,
+    ...(unposted > 0 ? { note: `${unposted} classified ${unposted === 1 ? 'event is' : 'events are'} not posted to the journal yet` } : {}),
+  };
 }
 
 // NOTE: completenessLight stays ENTITY-scoped (spec §9 "Period attribution / Cutoff control"
