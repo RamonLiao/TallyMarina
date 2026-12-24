@@ -138,3 +138,66 @@ spec v2 path 同上；待使用者 review 後進 writing-plans。
 - **測試（controller 實跑，`e83b82e`）**：api 1616/1616（136 檔）、web 927/927（110 檔）、rules-engine 156/156、typecheck 0、web build 0、E2E `s7-identity` 8/8。
 - **2026-12-06 使用者核可（「照你的建議吧」）**：(1) 子專案順序改為 1a → 1b → 1c → 1d。Why：1a 之後「用 Google 登入、不用裝錢包」只對了一半，錨定仍要外部錢包；1b 補上這一半，1d 只是多一種登入方式。(2) 「簽核用當下連著的錢包」的根治不在 1a 修，併入 1b 的設計（1b 本來就要重做錨定由誰簽，現在修一次之後又要改）。(3) 1a 先做 A 批（設定頁版面、切換器用詞、未選公司時的標題、掃描的兩個小洞），走 Light track；同時由使用者用真金鑰走查；兩件都過了再改寫兩個 commit 訊息、commit 文件、push、merge。
 - **2026-12-06 A 批完成（Light track）**：`ed1b4d3`（設定頁表格、切換器用詞、未選公司時的標題）、`d77b58a`／`53b5a8c`／`95969ba`（掃描的兩個小洞）、`1a60daf`（舊式地址提示、標題位置）。計數：草案審閱 必改 7；`/code-review high` blocking 0、我判要修 3；scoped re-review C0／B2，其中 1 個 B 是我的規格造成的退步，已修。Why 記下來：(1) 表格要不要改成直排應該看「表格自己的寬度」而不是視窗寬度——視窗 769px 時側欄還在，表格只有約 415px，比 768px 時還窄；這是獨立審草案的人算出來的，我的第一版草案沒看到。(2) 用名稱樣式判斷「像不像模式旗標」時，方向要選「寧可多列管」：整詞比對看起來比較準，卻讓 `TESTMODE` 這種黏在一起的寫法漏掉。
+
+## 2026-12-07 子專案 1b brainstorm 裁決（設計文件已核可）
+
+- **名單異動 = 提案加他人核准**（使用者 12-06「以正式機構的執行方式」）。Why：錨定權屬於一群會變動的人，單一個人能改名單就等於那個人擁有全部權力。否決的做法：任一簽署人可加可移（一個帳號被盜就能把其他人全移掉）。
+- **錨定也要第二人核准**（使用者 12-07 選 Y）。Why：編製與覆核分離是查核人員最先看的內控；提案機制既然為名單異動做了，多帶一種動作的增量不大；合約要重新發佈，現在一次做完比日後再發一版便宜。代價：前端多一個待核准清單，覆核人不動作就結不了帳。
+- **N2 因此修訂**：簽署人名單與錨定的核准流程提前到 1b；其他動作的多人核准與 RBAC 仍排下一期。
+- **做法 = 名單、門檻、提案都放在公司鏈物件裡**（助理所定）。Why：檢查與執行同一筆交易，名單變更後舊提案只要執行時重算。排除「鏈下收簽名、Move 內驗證」：框架的 `verify_zklogin_id` 已停用，驗不了 Google 登入的簽名。
+- **按人算票**（助理所定）。Why：同一個人可有 Google 地址與錢包地址，按地址算等於一個人能自己核准自己。限制：鏈上證明不了兩個真人，成員代號對應哪個帳號是服務的紀錄。
+- **簽署人不能被直接移出公司**（助理所定，獨立審閱發現）。Why：1a 允許任一成員單獨移除別人；被盜的帳號可以先把對方移出公司，對方進不了 app 就無法行使鏈上的否決。
+- **延遲與否決只給兩人公司**（助理所定，獨立審閱發現）。Why：初稿的條件是「有資格的人數低於門檻」，三人公司門檻設 3 時，被盜的那個人可以永遠否決自己的移除案。
+- **不留服務後門**（助理所定）。代價：唯一簽署人遺失帳號時鏈上救不回，只能另建新鏈。
+- **待驗證的最大風險**：Enoki 錢包的 `signTransaction` 收 `Transaction` 物件並在內部重 build；代付交易要簽的是 Enoki 回傳的 bytes，重 build 後必須完全相同。與前端兩版 `@mysten/sui` 是同一處，列為實作第一個任務。
+- 獨立審閱（以實作者角度）計數：9 題，全部由助理定案，無需使用者回答者 9。
+
+
+## 2026-12-07 — 1b 執行中的裁決（細節與代價見 `.superpowers/sdd/2026-12-07-onchain-signers-1b/progress.md`）
+- 全 repo `@mysten/sui` 釘 2.20.1（不是計畫的 2.19.0）。Why：`dapp-kit-core` 1.6.3 硬性要求 `^2.20.1`；把前端降版要連降三個套件並加 override；前端 2.20.1 是 12-06 真金鑰走查過的組合。助理所定。
+- 合約延遲規則（設計 rev3）：名單異動後，仍需延遲的移除案重新起算 72 小時；新增事件 `RemovalDelayStarted`。Why：否則當事人可能零否決時間被移除；延遲起算無法從事件重建。助理所定。
+- 合約迴避規則（設計 rev4）：別人提案移除你的任何一個地址時你迴避；自己提案換鑰匙照一般規則。核准綁定核准當時的成員代號。Why：紅隊證明多地址成員在兩人公司或門檻等於成員數時移不掉；三次審查都指出重新加入的地址舊核准會算成新成員的票。**使用者 2026-12-07 裁決**（兩題都選推薦項），並同意由助理把 V5 的丟棄式測試 package 發到 testnet。
+
+
+## 2026-12-10 ~ 12-11 — 1b 執行中的裁決（Task 6 之後；細節與代價見 `.superpowers/sdd/2026-12-07-onchain-signers-1b/progress.md`）
+- **真金鑰驗證 V1–V4、V6 沒跑就先實作**（**使用者 2026-12-10「繼續做完」**；當時 spike 沒有 `.env`）。做法：與 Enoki、錢包簽名相接的兩處走注入介面與替身，依 SDK 型別撰寫；V1–V4、V6 改列為 merge 前的關卡。代價：V1（錢包重 build 後 bytes 不同）或 V4（對非目前帳號的憑證簽名）不過時，要回頭改 `enokiSponsor.ts` 與前端簽名接縫。
+- 待執行紀錄有效期用設定值 `CHAIN_TX_TTL_SECONDS`（預設 3600 秒），不是實測值。助理所定，V6 實測後替換。
+- `anchors.package_id` 與 `legacy` 判斷改用「原始 package id」（覆寫計畫 Task 7 原文）。Why：合約相容升級後呼叫用的 id 會變，既有紀錄會全變 legacy、對帳重複寫入、下一次重編把錯的 `supersedes_seq` 寫上鏈。助理所定（review 提出）。
+- `entities.chain_object_id` 不建唯一索引（設計 §5.2 已改文字）。Why：條件式更新加互斥鎖已保證一家公司一條鏈，寫入前核對 `entity_ref` 保證一條鏈不掛兩家公司。助理所定。
+- 計畫外新增 Task 8b：鏈狀態多 `addCandidates`、`anchorVotesNeeded`；非簽署人只看得到自己的候選憑證。Why：前端列不出「可以加誰」，也不該自己猜錨定要幾票；不讓不能提案的人看到別人的憑證地址。助理所定。
+- 成員有「加入他」的未結提案或進行中的加人申請時，不能被移出公司；加人交易執行前重查對象仍是成員。Why：否則已不在公司的人會被服務自己的代付加進名單（最終 review 的外部輪實際重現；Task 8 的 per-task review 當時只評 Minor）。助理所定。
+- 導覽列待辦數量也算「我可以否決」的提案（計畫只寫「我可以核准」）。Why：否決是 72 小時的保護，只在設定頁看得到容易錯過。助理所定，可推翻。
+- 前端走 `frontend-design-rule` 完整流程（1a 跳過，事後被認定偏離規則）：一份草案、獨立審閱、第 2 版後才實作；參考只用產品自己已驗收的畫面。
+- Task 12 的測試基礎建設提前成 Task 12a。Why：Task 10 要在瀏覽器實點啟用與加人，但 E2E 伺服器原本到 Task 12 才有替身。
+- 查證屬實：Sui 的相容升級會拒絕在已發佈的 enum 上新增變體，所以將來新增提案種類必須重新發佈，現有的鏈不會跟過去（合約註解已改正）。
+
+## 2026-12-11 子專案 1b dual-review verdict：Ship with B-nits（只針對程式碼；尚未 merge）
+- head `3876577`（分支 `feat/onchain-signers-1b`，自 `58c3d39`）。整合報告：`.superpowers/sdd/2026-12-07-onchain-signers-1b/final/dual-review.md`。
+- findings 計數：int（per-task review，Tasks 6–12a）C 9（Task 6、7、11 各 2，Task 9 有 1 加修復輪帶進的 1，Task 12 有 1；全部在各 task 的修復輪修掉）／B 約 45；security review C 0；ext（三個 fresh-context opus，Move／後端／前端）C 7（後端 2、前端 3 加 1 條由 should-fix 升級、Move 1）／B 18／A 14。修復 1 輪（上限 2）：7 個 C 全部結案，三個 scoped re-review 皆 Approved，無新 C。security review 只在 `1efdb10` 跑過，三個修復 commit 之後沒有重跑（規則規定 scoped re-review 不重跑）。
+- 外部輪抓到、per-task review 評低的兩條：前成員被加進名單（Task 8 評 Minor）、申請途中切換憑證會用另一個憑證簽（Task 10 評 Minor）。兩條都曾寫進 observations 沒修。
+- 測試（助理在 `3876577` 實跑）：Move 142/142；anchor-svc 76/76；api 全量 1865/1865；web 全量 1193/1193；rules-engine 156/156；ingestion 54 過 2 skip；snapshot-svc 44/44；typecheck 0；web build 成功。E2E 全量（實作者在同一 commit 跑）：23 過、4 失敗、1 skip；4 個失敗（`smoke`、`s4-cockpit`、`stale-anchor`、`s6-onboarding`）在 1a 之前就存在。
+- **未完成、merge 前必須做（都需要使用者）**：V1–V4、V6 真金鑰驗證；C9 在 testnet 實走；新畫面的視覺驗收（`.superpowers/sdd/2026-12-07-onchain-signers-1b/screens-1b/`，含 769–1023 寬的頂部列）；`tasks/observations.md` 的裁決。
+- 使用者未親自跑 `/code-review ultra`（規則要求這類改動由使用者觸發）；外部輪改用備援做法。
+
+## 2026-12-24 — 1b 真金鑰驗證（V1–V6）與 C9 testnet 實走
+
+- **結果**：V1、V2、V3、V4、V6 以真金鑰通過（V5 已於 12-07 通過）；C9 由使用者用兩個 Google 帳號在 testnet 走完，四筆交易成功、gas 由 Enoki 代付地址支付。證據在設計 §8 各項與 §7 C9；結果檔在 `.superpowers/sdd/2026-12-07-onchain-signers-1b/v-results/`。
+- **V6 實測：Enoki 只在申請代付後約 60 秒內接受執行**（59 秒過、73 秒回 400 `expired`、約 2 分鐘後回 404 `not_found`）。暫定值 3600 秒差 60 倍。處置：本機 `services/api/.env` 的 `CHAIN_TX_TTL_SECONDS` 改 60（C9 用這個值跑完）；程式預設（`services/api/src/config.ts:71`）與 `.env.example` 於 2026-12-24 經使用者裁決由 3600 改 60。Why：超過 Enoki 時間窗才簽完的交易，後端照樣交給 Enoki、被拒的錯誤刻意吞掉、鏈上查不到，紀錄停在 SUBMITTED 直到有效期過；有效期等於 Enoki 的時間窗才會在交出去之前就回「已過期」。
+- **同一把 Enoki private key 可同時用於 zkLogin 與代付**（`ENOKI_SECRET_KEY` 與 `ENOKI_SPONSOR_KEY` 同值，登入與四筆代付都成功）。
+- **請求裡的 `allowedMoveCallTargets` 確實生效**（Portal 清單內的函式，請求清單沒列也會被拒），產品每次只放行一個函式的做法成立。
+- **Sui 公共節點的 JSON-RPC 已停用**（每個方法回 `Method not found`，無 CORS 標頭）。影響：前端 `web/src/wallet/dapp-kit.ts:34` 的 client 連不上，餘額顯示 unavailable；Enoki 登入與代付簽名不經過它。後端與 anchor-svc 用 gRPC 不受影響。未修，在 observations。
+- **驗證腳手架第二次遺失的教訓**：放在 `/private/tmp` 的 spike 在 12-19 重開機後消失，12-23 照 `task-1-scaffold-report.md` 重建。這次把結果檔複製進 SDD ledger；spike 本身仍在暫存目錄，重開機會再消失，但結論已不依賴它。
+- **C9 的資料準備**：新公司要先有鎖帳的期間才能錨定；帳務資料照 e2e 的 `lockPeriod` 由使用者在瀏覽器 Console 呼叫 API 灌入。C9 用全新資料庫 `services/api/data/c9-testnet.db`，沒有動 7 月的 `tallymarina.db`（它沒有 1a 之後的表）。
+- 實走另外撞到五個產品問題（Classify 版面、Freeze 失敗無訊息、鎖帳不檢查未過帳事件、事件重送不去重、Reopen 區塊未套樣式），都記在 `tasks/observations.md` 2026-12-24，未修，等使用者排序。
+
+## 2026-12-24 下午：C9 觀察五條的修法（使用者裁決「修」）
+
+- **鎖帳把關（A）**：分類燈加算「本期 AUTO／APPROVED、且 RULES_FAILED 處置未放行」的事件。Why：這類事件鎖帳前試算可過帳所以不是例外，鎖帳後必成 RULES_FAILED 而擋快照；用跟快照關卡同一個判準（`blocksClose`），「可鎖帳」才等於「鎖後可凍結」。不能照字面算全部 AUTO，否則被駁回的重複事件會讓期間永遠鎖不了。
+- **入口去重（D）**：鍵 =（公司、`bookId`、`rawPayloadHash`、`txDigest`、`eventIndex`），與 rules-engine 分錄 idempotency key 的事件識別一致；四欄不齊不去重；呼叫端自帶 id（seeder）不去重、維持主鍵衝突。重送回 200＋原 id＋`duplicate: true`。Why：規格 §13.5 與 `tasks/spec.md` S5／A6 本來就要求入口去重；鍵比 §13.5 寫的（來源、交易、序號）多一個 `rawPayloadHash`，是刻意取嚴——誤判成重複會靜默丟掉真實事件，比留一筆重複（會在分錄層浮出）糟。沒有加索引或欄位，查詢用 `json_extract`，資料量大時要再看。
+- **前端 client 改 gRPC（C）**：公共節點 gRPC-web 對瀏覽器開放 CORS（實測預檢與 POST 都回 `access-control-allow-origin: *`）；餘額改走 `client.core.getBalance`。無 SuiNS 名稱的地址在 gRPC 下回 `grpc-status: 5`，dApp Kit 自己接住回 null；e2e 的假節點改成照真節點的回法。
+- **Freeze 失敗訊息（B）**：只顯示原因，不擋步驟列。Why：擋導覽可能影響 1b 的 Anchor 導覽流程，使用者沒指示。
+- **Reopen（F）**：只改樣式與橫幅文字。職責分離後端沒有強制（同一人寫進申請與核准），真的要做是 auth 新功能，另案。
+- **送出後的落地寬限（code review 的 C，由有效期改 60 引出）**：`LANDING_GRACE_MS = 60_000`（`services/api/src/chain/chainService.ts`）。SUBMITTED 紀錄在「有效期＋寬限」之前不記成 NOT_LANDED，也仍算「加人進行中」而擋移除成員；AWAITING_SIGNATURE 照舊在有效期就作廢。Why：有效期等於 Enoki 的接受時間窗後，第 59 秒交出的交易會在有效期之後才上鏈；原本一過有效期就當它結束，成員可在這個空檔被移除，交易落地後非成員就上了簽署人名單。3600 時這個空檔不存在（Enoki 60 秒後就不收）。寬限 60 秒是我定的，沒有實測依據，只是遠大於上鏈所需的幾秒。
+- **1b 既有的三個簽名／把關缺陷（使用者 12-24 裁決「都修」）**：(1) `web/src/steps/AnchorStep.tsx` 確認框開框時把 intent 存起來，按確認送的是存下的那個；畫面上的目標變了就關框並說明，動作進行中不關（照確認時的送出，由後端拒絕）。(2) `executeChainTx` 在公司 mutex 內重讀紀錄，已被取代（NOT_LANDED）回 409、已終結的不再交給代付。(3) `signerGuard`：該成員的加人紀錄剛 SUCCEEDED、仍在「有效期＋落地寬限」內時，鏈上讀到「沒有」也拒絕移除。Why (3) 用時間窗而不是多讀幾次：讀幾次都可能落後，時間窗才有界；代價是加人後立刻撤回的情況最多多擋約 2 分鐘。
+- **Reopen 職責分離（未動工）**：要新資料表、申請與核准兩支 endpoint、前端兩段式流程，屬 auth 新功能，照規則要先確認設計；且不屬於 1b（鏈上簽署人）範圍，建議 1b merge 後另開 branch、新 chat 做。
+- **Reopen 職責分離：使用者 2026-12-24 裁決**：(1) 只有一位成員的公司允許自己核准，紀錄與畫面標明「單人、未分離」；兩位以上強制申請人≠核准人。(2) 先 commit 這批、merge 1b，再另開 branch、新 chat 做。Why：嚴格擋會讓單人公司永遠無法重開期間；這條不屬於 1b 範圍。
