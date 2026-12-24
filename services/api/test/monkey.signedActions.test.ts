@@ -16,9 +16,10 @@ import { insertProposal } from '../src/store/proposalStore.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { addMember } from '../src/store/tenancyStore.js';
 import { lockPeriod } from '../src/periodLock/store.js';
+import { createReopenRequest } from '../src/periodLock/reopenRequests.js';
 import { DEMO_COA_RULES } from '../src/http/policyConstants.js';
 import type { FixtureBundle } from '../src/deps/ingestion.js';
-import { buildSessionApp, stubClassifyClient, type TestApp } from './helpers/app.js';
+import { buildSessionApp, stubClassifyClient, TEST_ACCOUNT_EMAIL, TEST_ACCOUNT_ID, type TestApp } from './helpers/app.js';
 import { loginAs, makeTestSigner } from './helpers/auth.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
@@ -71,6 +72,15 @@ function world(db: Db): string {
 }
 const consumedAt = (db: Db, nonce: string) => (db.prepare('SELECT consumed_at AS c FROM auth_challenge WHERE nonce = ?').get(nonce) as { c: number | null } | undefined)?.c;
 
+/** A request filed by the default account on a locked period, straight into the store: it leaves no signature row. */
+function fileReopen(db: Db, periodId: string): string {
+  lockPeriod(db, { entityId: E, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+  return createReopenRequest(db, {
+    entityId: E, periodId, reasonCode: 'ERROR_CORRECTION', restatementReason: 'fix', affectedAmountEstimate: null,
+    actor: { accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL }, now: 2,
+  }).id;
+}
+
 interface Case {
   action: string; target: string; req: InjectOptions; applied(db: Db): boolean; setup?(app: TestApp): Promise<void>;
 }
@@ -98,12 +108,28 @@ const cases: Array<[string, (db: Db) => Case]> = [
       await makeRevaluationGreen(app, E, P);
     },
   })],
-  ['period.reopen', (db) => {
+  ['period.reopen.request', (db) => {
     lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
     return {
-      action: 'period.reopen', target: `period:${P}`,
-      req: { method: 'POST', url: `/entities/${E}/period/reopen`, payload: { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION', affectedAmountEstimate: '1' } },
+      action: 'period.reopen.request', target: `period:${P}`,
+      req: { method: 'POST', url: `/entities/${E}/period/reopen-requests`, payload: { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION', affectedAmountEstimate: '1' } },
+      applied: (d) => n(d, `SELECT COUNT(*) AS n FROM reopen_request WHERE period_id = '${P}' AND status = 'OPEN'`) === 1,
+    };
+  }],
+  ['period.reopen.approve', (db) => {
+    const id = fileReopen(db, P);
+    return {
+      action: 'period.reopen.approve', target: `reopen_request:${id}`,
+      req: { method: 'POST', url: `/entities/${E}/period/reopen-requests/${id}/approve` },
       applied: (d) => n(d, `SELECT COUNT(*) AS n FROM period_lock WHERE period_id = '${P}' AND status = 'OPEN'`) === 1,
+    };
+  }],
+  ['period.reopen.close', (db) => {
+    const id = fileReopen(db, P);
+    return {
+      action: 'period.reopen.close', target: `reopen_request:${id}`,
+      req: { method: 'POST', url: `/entities/${E}/period/reopen-requests/${id}/close` },
+      applied: (d) => n(d, `SELECT COUNT(*) AS n FROM reopen_request WHERE id = '${id}' AND status = 'WITHDRAWN'`) === 1,
     };
   }],
   ['exception.dispose', (db) => {
@@ -352,11 +378,11 @@ describe('monkey: nonces used across accounts, companies, actions and targets', 
     expect(consumedAt(app._db, g.p.nonce)).toBeNull();
   });
 
-  it('a nonce prepared for lock cannot approve reopen of the same period with the same body', async () => {
+  it('a nonce prepared for lock cannot sign a reopen request for the same period with the same body', async () => {
     lockPeriod(app._db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
     const body = { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' };
     const lock: InjectOptions = { method: 'POST', url: `/entities/${E}/period/lock`, payload: body };
-    const reopen: InjectOptions = { method: 'POST', url: `/entities/${E}/period/reopen`, payload: body };
+    const reopen: InjectOptions = { method: 'POST', url: `/entities/${E}/period/reopen-requests`, payload: body };
     const g = await good(lock);
     const w = world(app._db);
     const r = await submit(reopen, g.creds);
@@ -541,7 +567,7 @@ describe('monkey: type confusion in every field of every signed body', () => {
   });
 });
 
-describe('monkey: period lock / reopen name one period; the statement and the handler must agree', () => {
+describe('monkey: period lock / reopen request name one period; the statement and the handler must agree', () => {
   /** Periods whose lock status differs between two snapshots. */
   const statuses = (db: Db, entity: string) => Object.fromEntries((db.prepare('SELECT period_id AS p, status AS s FROM period_lock WHERE entity_id = ?').all(entity) as { p: string; s: string }[]).map((r) => [r.p, r.s]));
   const changed = (a: Record<string, string>, b: Record<string, string>) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]).sort();
@@ -564,14 +590,14 @@ describe('monkey: period lock / reopen name one period; the statement and the ha
     return { prep, res };
   }
 
-  it.each(hostile)('reopen with periodId %s: no 5xx; only the period the signed statement names may change, and a refusal changes nothing', async (_name, value) => {
+  it.each(hostile)('reopen request with periodId %s: no 5xx; only the period the signed statement names may be asked for, and a refusal changes nothing', async (_name, value) => {
     // locked rows for every period a hostile value could be coerced into
     for (const periodId of [P, '5', '0', '', ' ', 'true', 'false', 'Infinity', 'inf', '1e999', '[]', '{}', '[object Object]']) {
       lockPeriod(app._db, { entityId: e2, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
     }
     const before = statuses(app._db, e2); const w = world(app._db);
     const req: InjectOptions = {
-      method: 'POST', url: `/entities/${e2}/period/reopen`, headers: JSON_CT,
+      method: 'POST', url: `/entities/${e2}/period/reopen-requests`, headers: JSON_CT,
       payload: `{"periodId":${value},"restatementReason":"fix","reasonCode":"ERROR_CORRECTION"}`,
     };
     const { prep, res } = await signedSend(req);
@@ -580,8 +606,11 @@ describe('monkey: period lock / reopen name one period; the statement and the ha
     expect(res.statusCode, res.body).toBeLessThan(500);
     const after = statuses(app._db, e2);
     if (res.statusCode >= 300) { expect(world(app._db)).toBe(w); expect(sigRows(app._db)).toBe(0); return; }
+    // a request does not move the period: what must agree with the signed statement is the period it was filed for
     const signed = (app._db.prepare('SELECT target FROM action_signature').get() as { target: string }).target;
-    expect(changed(before, after)).toEqual([signed.replace(/^period:/, '')]);
+    expect(changed(before, after)).toEqual([]);
+    const filed = app._db.prepare('SELECT period_id AS p FROM reopen_request').all() as { p: string }[];
+    expect(filed.map((r) => `period:${r.p}`)).toEqual([signed]);
   });
 
   it.each(hostile)('lock with periodId %s: no 5xx and a refusal changes nothing (the period is not closeable, so a lock must not appear)', async (_name, value) => {
@@ -605,12 +634,17 @@ describe('monkey: period lock / reopen name one period; the statement and the ha
     expect((app._db.prepare('SELECT target FROM action_signature').get() as { target: string }).target).toBe(`period:${P}`);
   });
 
-  it('reopen with no periodId acts on, and signs, the default period', async () => {
+  // REVERSED by the reopen separation-of-duties design (§6): the removed one-call route fell back to the default period;
+  // a reopen request must name its period, so an omitted one is refused before anything is signed or changed.
+  it('reopen request with no periodId is refused: nothing defaults, nothing is signed, nothing changes', async () => {
     lockPeriod(app._db, { entityId: e2, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
-    const r = await app.inject({ method: 'POST', url: `/entities/${e2}/period/reopen`, payload: { restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' } });
-    expect(r.statusCode, r.body).toBe(200);
-    expect((app._db.prepare('SELECT target FROM action_signature').get() as { target: string }).target).toBe(`period:${P}`);
-    expect(statuses(app._db, e2)).toEqual({ [P]: 'OPEN' });
+    const w = world(app._db); const ch = n(app._db, 'SELECT COUNT(*) AS n FROM auth_challenge');
+    const r = await app.inject({ method: 'POST', url: `/entities/${e2}/period/reopen-requests`, payload: { restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' } });
+    expect(r.statusCode, r.body).toBe(400);
+    expect(code(r)).toBe('VALIDATION');
+    expect(world(app._db)).toBe(w);
+    expect(n(app._db, 'SELECT COUNT(*) AS n FROM auth_challenge')).toBe(ch);
+    expect(statuses(app._db, e2)).toEqual({ [P]: 'LOCKED' });
   });
 });
 

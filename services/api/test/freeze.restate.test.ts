@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../src/store/db.js';
 import { buildTestApp, TEST_ENTITY_ID } from './helpers/app.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
+import { reopenPeriodViaRequest } from './helpers/reopen.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { getSnapshot } from '../src/store/snapshotStore.js';
@@ -52,13 +53,10 @@ async function reopenAndEditJE(
   opts: { reasonCode?: string; restatementReason?: string } = {},
 ) {
   const { app, db, entityId, periodId } = ctx;
-  const reopenR = await app.inject({
-    method: 'POST', url: `/entities/${entityId}/period/reopen`,
-    payload: {
-      periodId,
-      restatementReason: opts.restatementReason ?? 'late-arriving info',
-      reasonCode: opts.reasonCode ?? 'LATE_ARRIVING_TXN',
-    },
+  const reopenR = await reopenPeriodViaRequest(app, entityId, {
+    periodId,
+    restatementReason: opts.restatementReason ?? 'late-arriving info',
+    reasonCode: opts.reasonCode ?? 'LATE_ARRIVING_TXN',
   });
   if (reopenR.statusCode !== 200) {
     throw new Error(`reopenAndEditJE: reopen failed ${reopenR.statusCode} ${reopenR.body}`);

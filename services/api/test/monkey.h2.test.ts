@@ -20,6 +20,7 @@ import { insertJournalRow } from './helpers/journal.js';
 import { seedAnchoredSnapshot } from './helpers/p1.js';
 import { buildTestApp, TEST_ENTITY_ID } from './helpers/app.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
+import { reopenPeriodViaRequest } from './helpers/reopen.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 
@@ -59,10 +60,7 @@ async function seedLockedPeriodWithJE(ctx: Ctx) {
 
 async function reopenAndEditJE(ctx: Ctx, bumpBy: bigint) {
   const { app, db, entityId, periodId } = ctx;
-  const reopenR = await app.inject({
-    method: 'POST', url: `/entities/${entityId}/period/reopen`,
-    payload: { periodId, restatementReason: 'late-arriving info', reasonCode: 'LATE_ARRIVING_TXN' },
-  });
+  const reopenR = await reopenPeriodViaRequest(app, entityId, { periodId, restatementReason: 'late-arriving info', reasonCode: 'LATE_ARRIVING_TXN' });
   if (reopenR.statusCode !== 200) throw new Error(`reopenAndEditJE: reopen failed ${reopenR.statusCode} ${reopenR.body}`);
 
   const row = db.prepare(

@@ -105,6 +105,14 @@ describe('reopen requests', () => {
     expect(stored()[0]!.membersRemovedSinceLock).toEqual(['b@x.test']);
   });
 
+  // WHY: both the headcount and the departures belong to one company; another company's people must not count.
+  it("another company's members and departures do not reach a single-member approval", () => {
+    join(A, 'e2'); join(B, 'e2'); join(C, 'e2');
+    lock(1000);
+    removeMember(db, 'e2', B.accountId, A.email, 1500);
+    expect(approve(request().id, A).request).toMatchObject({ separation: 'SINGLE_MEMBER', membersRemovedSinceLock: [] });
+  });
+
   // WHY: the list is about the current lock only; older departures would accuse the wrong approval.
   it('departures before the current lock are not listed', () => {
     join(); join(C);
