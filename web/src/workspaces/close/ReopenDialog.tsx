@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { REOPEN_REASON_CODES, type ReopenReasonCode } from '../../api/types';
 import { describeApprovalError } from '../../api/client';
 import { reopenPeriod } from '../../api/endpoints';
+import { Button } from '../../components/ui';
 import './close.css';
 
 export function ReopenDialog({ entityId, periodId, onChanged, onClose }: { entityId: string; periodId: string; onChanged: () => void; onClose: () => void }) {
@@ -30,7 +31,8 @@ export function ReopenDialog({ entityId, periodId, onChanged, onClose }: { entit
 
   return (
     <div className="reopen-dialog" role="dialog" aria-label="Reopen period">
-      <div className="reopen-ribbon">⚠ mock-until-auth — SoD (maker≠checker) is UI-only until an identity system lands</div>
+      {/* True for as long as the server records the signed-in person as both requester and approver. */}
+      <div className="reopen-ribbon">⚠ Separation of duties is not enforced: the person who requests a reopen also approves it.</div>
       <ol className="reopen-steps">
         <li className={requested ? 'step--done' : 'step--active'}>
           <strong>1 · Request</strong>
@@ -46,15 +48,15 @@ export function ReopenDialog({ entityId, periodId, onChanged, onClose }: { entit
           <label>Affected amount estimate (optional)
             <input type="text" placeholder="e.g. 150000 (minor units)" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </label>
-          <button type="button" disabled={!reasonOk} onClick={() => setRequested(true)}>Request reopen</button>
+          <Button type="button" variant="ghost" size="sm" disabled={!reasonOk} onClick={() => setRequested(true)}>Request reopen</Button>
         </li>
         <li className={requested ? 'step--active' : 'step--idle'}>
           <strong>2 · Approve</strong>
-          <button type="button" className="btn-primary" disabled={!requested || !reasonOk || busy} onClick={approve}>Approve &amp; reopen</button>
+          <Button type="button" variant="primary" disabled={!requested || !reasonOk || busy} onClick={approve}>Approve &amp; reopen</Button>
         </li>
       </ol>
       {err && <p role="alert" className="lock-err">{err}</p>}
-      <button type="button" onClick={onClose}>Cancel</button>
+      <Button type="button" variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
     </div>
   );
 }

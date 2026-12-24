@@ -49,3 +49,10 @@ it('completeness green (real:false) renders Derived glyph/word, not Ready', () =
   expect(screen.getByText(LIGHT_META.derived.glyph)).toBeInTheDocument();
   expect(screen.queryByText(LIGHT_META.green.word)).not.toBeInTheDocument();
 });
+
+it('shows the reason the server gives for a light', () => {
+  // WHY: "Classification: blocking" alone does not say that the cause is events waiting to be posted;
+  // without the note a person looks for something to review and finds nothing.
+  render(<LightCard light={{ ...L('classification', 'red'), note: '1 classified event is not posted to the journal yet' }} onDispatch={() => {}} />);
+  expect(screen.getByText('1 classified event is not posted to the journal yet')).toBeInTheDocument();
+});

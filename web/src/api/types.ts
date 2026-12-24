@@ -210,6 +210,8 @@ export interface CockpitLight {
   status: LightStatus;
   label: string;
   real: boolean;
+  /** Why the light is in this state, when the server has something specific to say. */
+  note?: string;
 }
 export interface AnchorStaleness {
   stale: boolean;

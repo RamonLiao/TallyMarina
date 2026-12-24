@@ -9,6 +9,7 @@ import { sortLights, dispatchTarget, isBlocking } from './lightMeta';
 import { LockPanel } from './LockPanel';
 import { RevaluationCard } from './RevaluationCard';
 import { ReopenDialog } from './ReopenDialog';
+import { Button } from '../../components/ui';
 import './close.css';
 
 export function CloseCockpit({ entityId }: { entityId: string }) {
@@ -61,7 +62,7 @@ export function CloseCockpit({ entityId }: { entityId: string }) {
       <RevaluationCard entityId={entityId} periodId={periodId} periodStatus={data.status} onCockpitRefetch={refetch} />
       <LockPanel data={data} entityId={entityId} periodId={periodId} onChanged={refetch} />
       {data.status === 'LOCKED' && (
-        <button type="button" onClick={() => setReopenOpen(true)}>Reopen…</button>
+        <Button type="button" variant="ghost" className="reopen-trigger" onClick={() => setReopenOpen(true)}>Reopen…</Button>
       )}
       {reopenOpen && (
         <ReopenDialog entityId={entityId} periodId={periodId} onChanged={refetch} onClose={() => setReopenOpen(false)} />

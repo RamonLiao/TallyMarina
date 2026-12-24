@@ -36,6 +36,12 @@
   font-size: var(--text-sm);
   margin-top: var(--s-1, 8px);
 }
+.light-card__note {
+  color: var(--ink-soft, #3e4a6b);
+  font-size: var(--text-sm);
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
 
 .light-card__cta {
   margin-top: var(--s-2, 16px);
@@ -210,5 +216,13 @@
 /* ── ReopenDialog ── */
 .reopen-ribbon { background: color-mix(in srgb, var(--warn, #c28a1e) 14%, transparent); color: var(--warn, #c28a1e); padding: var(--s-2, 8px) var(--s-3, 12px); border-radius: var(--r-md, 12px); margin-bottom: var(--s-3, 12px); }
 .reopen-steps { list-style: none; padding: 0; display: flex; flex-direction: column; gap: var(--s-3, 12px); }
+.reopen-steps li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1, 8px); }
+.reopen-steps label { display: flex; flex-direction: column; gap: 4px; }
+.reopen-steps label, .reopen-steps textarea { width: 100%; max-width: 480px; }
+/* Same field look as the price form above it (policy-coa-input), so the block does not fall back to browser defaults. */
+.reopen-steps select, .reopen-steps input, .reopen-steps textarea { font-family: inherit; font-size: var(--text-sm); padding: 6px 8px; border: 1px solid var(--paper-line); border-radius: var(--radius-sm); background: var(--paper); color: inherit; box-sizing: border-box; }
+.reopen-steps textarea { min-height: 72px; resize: vertical; }
+/* The cockpit is a stretching column; the trigger is a button, not a bar. */
+.reopen-trigger { align-self: flex-start; }
 .step--idle { opacity: .5; }
 @media (max-width: 640px) { .reopen-steps { gap: var(--s-2, 8px); } }
