@@ -18,7 +18,7 @@ function Row({
     <div
       data-testid="event-row"
       style={{
-        display: 'grid', gridTemplateColumns: 'auto auto minmax(0, 1fr) auto', gap: 'var(--s-3)',
+        display: 'grid', gridTemplateColumns: 'auto auto minmax(0, 1fr) auto', gap: 'var(--s-2)',
         alignItems: 'center', padding: 'var(--s-3)',
         borderLeft: inCompare ? '3px solid var(--brass)' : '3px solid transparent',
         borderBottom: '1px solid var(--paper-line)',

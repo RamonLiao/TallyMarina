@@ -50,6 +50,15 @@
   vertical-align: middle;
 }
 
+/* Tablet and below: one padding step tighter, so a six-column report fits instead of hiding its last column. */
+@media (max-width: 1024px) {
+  .th,
+  .td {
+    padding-left: var(--space-2);
+    padding-right: var(--space-2);
+  }
+}
+
 /* mono cells: hash addresses, amounts, sequence numbers */
 .td--mono {
   font-family: var(--font-mono);

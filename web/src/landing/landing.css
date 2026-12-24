@@ -70,6 +70,7 @@
 }
 .landing-journal__table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .landing-journal__table td { padding: 6px 0; }
+.landing-journal__table .num + .num { padding-left: var(--space-1); }
 .landing-journal__table .dr { color: var(--debit); }
 .landing-journal__table .cr { color: var(--credit); }
 .landing-journal__table tfoot td {

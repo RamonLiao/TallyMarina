@@ -85,6 +85,7 @@
 
 /* ── Status badge ── */
 .export-status-badge {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;

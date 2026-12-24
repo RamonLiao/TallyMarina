@@ -29,7 +29,7 @@ export function JournalTable({ journal }: { journal: JournalDTO[] }) {
       }}
     >
       <table
-        className="mono"
+        className="mono journal-table"
         style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--text-base)', fontVariantNumeric: 'tabular-nums' }}
       >
         <thead>

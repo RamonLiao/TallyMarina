@@ -16,3 +16,15 @@
 .ob-tag { font-size: var(--text-xs); color: var(--ink-soft); }
 .ob-hint { font-size: var(--text-xs); color: var(--ink-soft); }
 .ob-bad { color: var(--debit); }
+
+/* PHONE: card-ify like the asset registry's .ar-table; a sideways scroller would hide the Verify button. */
+@media (max-width: 640px) {
+  .ob-defrow { flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px 0; }
+  .ob-defrow-label { min-width: 0; }
+  .ob-table thead { display: none; }
+  .ob-table, .ob-table tbody, .ob-table tr, .ob-table td { display: block; width: 100%; }
+  .ob-table tr { border: 1px solid var(--paper-line); border-radius: var(--radius-sm); margin-bottom: 10px; padding: 6px 10px; }
+  .ob-table td { text-align: right; border: none; padding: 4px 0; }
+  .ob-table .ob-bad { display: block; }
+  .ob-table td::before { content: attr(data-label); float: left; color: var(--ink-soft); font-size: var(--text-xs); font-weight: 600; }
+}

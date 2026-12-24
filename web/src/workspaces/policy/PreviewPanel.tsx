@@ -93,6 +93,7 @@ export function PreviewPanel({ policy, journal, events, onApply }: { policy: Pol
             </ul>
           )}
 
+          <div className="policy-coa-scroll">
           <table className="policy-coa-table policy-diff">
             <thead><tr><th>JE</th><th>Event type</th><th>Leg</th><th className="num">Amount (minor)</th><th>From → To</th></tr></thead>
             <tbody>
@@ -105,6 +106,7 @@ export function PreviewPanel({ policy, journal, events, onApply }: { policy: Pol
               ))}
             </tbody>
           </table>
+          </div>
 
           <div className="policy-tb-split">
             {(['beforeActivity', 'afterActivity'] as const).map((key) => (

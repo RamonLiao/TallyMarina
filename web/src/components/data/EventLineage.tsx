@@ -36,7 +36,7 @@ function Pending({ label }: { label: string }) {
 function RefRow({ label, value }: { label: string; value: string | null }) {
   if (!value) return null;
   return (
-    <div className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-soft)' }}>
+    <div className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-soft)', overflowWrap: 'anywhere' }}>
       {label} <span style={{ color: 'var(--ink)' }}>{value}</span> · <em>unresolved pointer</em>
     </div>
   );
@@ -65,7 +65,7 @@ function BalanceFooter({ lines }: { lines: JournalLine[] }) {
       <span style={{ color: 'var(--debit)', fontWeight: 600 }}>⚠ malformed amount — cannot compute balance</span>
     );
   }
-  return <div className="mono" style={{ fontSize: 'var(--text-sm)', marginTop: 'var(--s-2)' }}>{content}</div>;
+  return <div className="mono" style={{ fontSize: 'var(--text-sm)', marginTop: 'var(--s-2)', overflowWrap: 'anywhere' }}>{content}</div>;
 }
 
 export function EventLineage({ event, entityId, journal }: { event: EventDTO; entityId: string; journal: JournalDTO[] }) {

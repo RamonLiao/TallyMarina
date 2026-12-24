@@ -30,8 +30,13 @@
 .prov--na { color: var(--ink-soft, #8a8175); }
 .prov--unavailable { color: var(--warn, #c28a1e); }
 
+/* The direction note goes under the number, or it pushes Chain and Status out of view. */
+.recon-table .brk-dir { display: block; white-space: normal; }
+.recon-detail h3 { overflow-wrap: anywhere; }
+
 /* TABLET: hide the two derivation columns (Opening, +Movements). */
 @media (max-width: 1024px) {
+  .recon-table th, .recon-table td { padding: 8px 6px; }
   .recon-table th:nth-child(2), .recon-table td:nth-child(2),
   .recon-table th:nth-child(3), .recon-table td:nth-child(3) { display: none; }
 }
@@ -40,8 +45,8 @@
   .recon-table thead { display: none; }
   .recon-table, .recon-table tbody, .recon-table tr, .recon-table td { display: block; width: 100%; }
   .recon-table tr { border: 1px solid var(--line, #e0d9cc); border-radius: var(--radius, 12px); margin-bottom: 10px; padding: 6px 10px; }
-  .recon-table td { text-align: right; border: none; padding: 4px 0; }
-  .recon-table td::before { content: attr(data-label); float: left; color: var(--ink-soft, #8a8175); font-size: var(--text-xs); }
+  .recon-table td, .recon-table td:first-child { text-align: right; border: none; padding: 4px 0; white-space: normal; }
+  .recon-table td::before { content: attr(data-label); float: left; margin-right: 8px; color: var(--ink-soft, #8a8175); font-size: var(--text-xs); }
   .recon-table td:nth-child(2), .recon-table td:nth-child(3) { display: block; } /* show all in card */
 }
 
