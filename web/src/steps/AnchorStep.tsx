@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEntities, useSnapshot, useAnchors, useJournal, qk } from '../api/hooks';
 import * as api from '../api/endpoints';
+import { ApiClientError } from '../api/client';
 import { ChainActionError, describeChainError, useChainAction, useChainView, useSubmittedHold } from '../api/chain';
 import { useEntityCtx } from '../app/EntityContext';
 import { useGoTo } from '../app/useGoTo';
@@ -18,6 +19,11 @@ import { ROW_VERBS, STALE_BADGE, STALE_LINE, same } from '../workspaces/settings
 import type { AnchorDTO, AnchorStaleness, ChainActionDTO, ChainAnchorResultDTO, ChainProposalDTO, ChainSignerDTO, ClientIntent, SnapshotDTO } from '../api/types';
 import '../workspaces/settings/settings.css';
 import './anchorStep.css';
+
+function describeFreezeError(e: unknown): string {
+  if (e instanceof ApiClientError && e.code === 'PERIOD_NOT_LOCKED') return 'Lock the period before freezing a snapshot.';
+  return (e instanceof Error && e.message) || 'The snapshot could not be frozen. Try again.';
+}
 
 type Verb = 'anchor' | 'submit' | 'approve' | 'withdraw' | 'prune';
 /** How the period ended up anchored, as far as this viewer is concerned. */
@@ -87,6 +93,9 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
 
   const [frozen, setFrozen] = useState<SnapshotDTO | null>(null);
   const [open, setOpen] = useState<Verb | null>(null);
+  // What the open confirm is about, fixed when it opens: the view is re-read under it and may show another proposal by
+  // then. `votes` is part of it: the same proposeAnchor is a submission for review or an immediate anchor depending on it.
+  const [target, setTarget] = useState<{ intent: ClientIntent; votes: number | null } | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -94,6 +103,8 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
   const focusKey = useRef<Verb | null>(null);
   const focusPending = useRef(false);
   const waiting202 = useRef<{ ids: string[]; signer: string | null } | null>(null);
+  // True from the confirm click until perform() has closed the box: the view it changes must not look like a moved target.
+  const acting = useRef(false);
 
   // After the step changes by the user's own act: focus goes back to the button that opened it, else to the card's title.
   useEffect(() => {
@@ -171,18 +182,37 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
   function intentFor(verb: Verb): ClientIntent | null {
     if (verb === 'anchor' || verb === 'submit') return frozen ? { kind: 'proposeAnchor', snapshotId: frozen.id } : null;
     if (verb === 'prune') return staleFor ? { kind: 'prune', proposalId: staleFor.id } : null;
-    return main ? { kind: verb === 'approve' ? 'approve' : 'withdraw', proposalId: main.id } : null;
+    if (verb === 'approve') return main ? { kind: 'approve', proposalId: main.id } : null;
+    // A superseded submission is withdrawn from its own block (there is no live proposal then).
+    const mineToWithdraw = main ?? superseded;
+    return mineToWithdraw ? { kind: 'withdraw', proposalId: mineToWithdraw.id } : null;
   }
+  const targetFor = (verb: Verb) => {
+    const intent = intentFor(verb);
+    return intent ? { intent, votes } : null;
+  };
+
+  // The view moved on under an open confirm (its proposal was withdrawn, replaced, cleared, or the snapshot changed):
+  // close it and say so. Never while the action runs: that one goes out as confirmed and the server decides.
+  const moved = open !== null && !action.pending && !acting.current && JSON.stringify(target) !== JSON.stringify(targetFor(open));
+  useEffect(() => {
+    if (!moved) return;
+    focusKey.current = open; focusPending.current = true;
+    setOpen(null); setTarget(null);
+    setErr('The proposal changed while the confirmation was open. Check it and confirm again.');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moved]);
 
   async function perform() {
     if (!open || !entity) return;
     const verb = open;
-    const intent = intentFor(verb);
-    if (!intent) return;
+    if (!target) { setOpen(null); return; }
+    const intent = target.intent;
     const signer = credential?.address ?? null;
     const ids = [frozen?.id, main ? anchorOf(main).snapshotId : null].filter((x): x is string => !!x);
     setErr(null); hold.clear(); waiting202.current = null;
     focusKey.current = verb;
+    acting.current = true;
     try {
       const result = await action.run(intent);
       focusPending.current = true;
@@ -199,15 +229,17 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
       try {
         // Somebody else got there first: the period is anchored, which is not an error for this viewer.
         if (code === 'ALREADY_ANCHORED') { finished(await recorded(ids), signer); return; }
-        const gone = verb === 'approve' && main
+        const gone = intent.kind === 'approve'
           && (code === 'INTENT_STATE_MISMATCH' || (code === 'CHAIN_TX_ABORTED' && /EProposalNotFound/.test((e as Error).message)))
-          && !qc.getQueryData<{ proposals: ChainProposalDTO[] }>(qk.chain(entityId))?.proposals.some((p) => p.id === main.id);
+          && !qc.getQueryData<{ proposals: ChainProposalDTO[] }>(qk.chain(entityId))?.proposals.some((p) => p.id === intent.proposalId);
         if (gone) {
           const a = await recorded(ids);
           if (a) { finished(a, signer); return; }
         }
       } catch { /* fall through to the message */ }
       setErr(describeChainError(e));
+    } finally {
+      acting.current = false;
     }
   }
 
@@ -244,8 +276,13 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
     );
   }
 
-  const begin = (verb: Verb) => { setErr(null); setOpen(verb); };
-  const cancel = (verb: Verb) => { focusKey.current = verb; focusPending.current = true; setOpen(null); };
+  const begin = (verb: Verb) => {
+    const t = targetFor(verb);
+    // Nothing to act on (the view changed between render and click): say so instead of opening a confirm that signs nothing.
+    if (!t) { setErr('This can no longer be done here. Check the step and try again.'); return; }
+    setErr(null); setTarget(t); setOpen(verb);
+  };
+  const cancel = (verb: Verb) => { focusKey.current = verb; focusPending.current = true; setOpen(null); setTarget(null); };
   const trigger = (verb: Verb, label: string, kind: 'btn-primary' | 'ghost', disabled = !canAct, describe = describedBy) => {
     const isOpen = open === verb;
     const onClick = () => { if (!disabled) begin(verb); };
@@ -380,19 +417,23 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
   }
 
   const freezeButton = !frozen && (
-    <button
-      className="btn-primary"
-      disabled={snap.isPending}
-      onClick={() => snap.mutate(periodId, {
-        onSuccess: (s) => {
-          setFrozen(s);
-          // An older proposal of this period may have just become superseded.
-          void qc.invalidateQueries({ queryKey: qk.chain(entityId) });
-        },
-      })}
-    >
-      {snap.isPending ? 'Freezing…' : freezeLabel}
-    </button>
+    <>
+      <button
+        className="btn-primary"
+        disabled={snap.isPending}
+        onClick={() => snap.mutate(periodId, {
+          onSuccess: (s) => {
+            setFrozen(s);
+            // An older proposal of this period may have just become superseded.
+            void qc.invalidateQueries({ queryKey: qk.chain(entityId) });
+          },
+        })}
+      >
+        {snap.isPending ? 'Freezing…' : freezeLabel}
+      </button>
+      {/* The step can be reached before the period is locked; a refused freeze must say why. */}
+      {snap.isError && <p className="st-error" role="alert">{describeFreezeError(snap.error)}</p>}
+    </>
   );
 
   const frozenBlock = frozen && (

@@ -7,7 +7,7 @@
  */
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntityProvider, useEntityCtx } from '../app/EntityContext';
 import { WorkspaceProvider, useWorkspace } from '../app/WorkspaceContext';
@@ -145,6 +145,25 @@ describe('before anything is frozen', () => {
     expect(await freezeButton()).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: /^(retry|check again)$/i }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('a refused freeze says why under the button; the next successful freeze clears it', async () => {
+    // WHY: the server refuses a snapshot of a period that is not locked (409 PERIOD_NOT_LOCKED), and the step
+    // can be reached before the lock. Without this line the button does nothing visible.
+    freeze.mockRejectedValueOnce(new ApiClientError('PERIOD_NOT_LOCKED', 'lock the period before anchoring', 409));
+    renderStep();
+    await userEvent.click(await freezeButton());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lock the period before freezing a snapshot.');
+    expect(await freezeButton()).toBeEnabled();
+    await freezeNow();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('any other refusal shows what the server said', async () => {
+    freeze.mockRejectedValueOnce(new ApiClientError('EXCEPTIONS_BLOCKING', '2 open exceptions block the snapshot', 409));
+    renderStep();
+    await userEvent.click(await freezeButton());
+    expect(await screen.findByRole('alert')).toHaveTextContent('2 open exceptions block the snapshot');
   });
 
   it('freezing re-reads the chain view (an older proposal of the period may just have become superseded)', async () => {
@@ -318,6 +337,8 @@ describe('awaiting review (the preparer)', () => {
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'withdraw', proposalId: '7' } }));
     await waitFor(() => expect(screen.queryByText('Awaiting review')).toBeNull());
     expect(await freezeButton()).toBeInTheDocument();
+    // The viewer's own action removed the proposal: that is not "the proposal changed under the confirmation".
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('no Withdraw button when the server does not allow it', async () => {
@@ -357,6 +378,56 @@ describe('reviewing (another signer)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign and approve' }));
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'approve', proposalId: '7' } }));
     expect(await screen.findByRole('heading', { name: /anchored on-chain/i })).toBeInTheDocument();
+  });
+
+  it('an open Approve confirm closes when its proposal is replaced; nothing is signed until the new one is confirmed', async () => {
+    // WHY: the confirm was opened on proposal 7 (manifest 0xMH). If the preparer withdraws it and submits another
+    // snapshot, the view refresh puts proposal 8 under the same open box. "Sign and approve" must never approve a
+    // manifest the signer did not open the confirm on.
+    view = pending();
+    renderStep();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(screen.getByRole('group', { name: `Sign with ${LABEL}?` })).toBeInTheDocument();
+
+    view = twoSignerView({ proposals: [anchorProposal({ id: '8', iCanApprove: true, action: anchorAction('s2', '0xMH2') })] });
+    focusManager.setFocused(false); focusManager.setFocused(true);       // the periodic re-read of the chain view
+    await waitFor(() => expect(within(reviewList()).getByText('0xMH2')).toBeInTheDocument());
+    expect(screen.queryByRole('group', { name: `Sign with ${LABEL}?` })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('The proposal changed while the confirmation was open. Check it and confirm again.');
+    expect(prepare).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Approve' })).toHaveFocus();   // not dropped to <body>
+
+    await confirmWith('Approve', 'Sign and approve');
+    await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'approve', proposalId: '8' } }));
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it('an open Submit confirm closes when the number of approvals needed changes: submitting would now anchor at once', async () => {
+    // WHY: "Submit for review" and "Anchor on-chain" send the same request; how many signers must agree decides
+    // which one it is. Confirmed as a submission for review, it must not go out once one vote is enough, because
+    // that anchors immediately and cannot be undone.
+    view = twoSignerView({ anchorVotesNeeded: 2 });
+    renderStep();
+    await freezeNow();
+    await userEvent.click(await screen.findByRole('button', { name: 'Submit for review' }));
+    expect(screen.getByRole('group', { name: `Sign with ${LABEL}?` })).toBeInTheDocument();
+    view = twoSignerView({ anchorVotesNeeded: 1 });
+    focusManager.setFocused(false); focusManager.setFocused(true);
+    expect(await screen.findByRole('button', { name: 'Anchor on-chain' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: `Sign with ${LABEL}?` })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('The proposal changed while the confirmation was open. Check it and confirm again.');
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('an open confirm stays open when the view is re-read and its proposal is still the same', async () => {
+    view = pending();
+    renderStep();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+    const reads = getView.mock.calls.length;
+    focusManager.setFocused(false); focusManager.setFocused(true);
+    await waitFor(() => expect(getView.mock.calls.length).toBeGreaterThan(reads));
+    expect(screen.getByRole('group', { name: `Sign with ${LABEL}?` })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('an approval that is not the last one leaves the step awaiting review with no celebration', async () => {
@@ -427,6 +498,15 @@ describe('a newer snapshot was frozen after the proposal was submitted (supersed
     await userEvent.click(await screen.findByRole('button', { name: 'Submit for review' }));
     await userEvent.click(screen.getByRole('button', { name: 'Sign and submit' }));
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'proposeAnchor', snapshotId: 's2' } }));
+  });
+
+  it('withdrawing the superseded submission really signs a withdraw of that proposal', async () => {
+    // WHY: the screen tells the preparer to withdraw it before submitting the new snapshot. The button and the
+    // confirm were there, but the confirm looked only at the live proposal and sent nothing.
+    view = superseded({ proposer: byMe, iCanWithdraw: true });
+    renderStep();
+    await confirmWith('Withdraw submission', 'Sign and withdraw');
+    await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'withdraw', proposalId: '7' } }));
   });
 
   it('the preparer can withdraw the superseded submission; the explanation adds how', async () => {
