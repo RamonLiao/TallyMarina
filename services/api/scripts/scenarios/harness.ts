@@ -40,8 +40,7 @@ export async function buildApp(opts: BuildOpts = {}): Promise<{ app: FastifyInst
   const cfg = loadConfig(); // reads real env (.env) — needs GEMINI_API_KEY; SUI_* for realChain
   const db = openDb(':memory:');
   const fixture = JSON.parse(readFileSync(join(FIX, 'acme-pilot-001.events.json'), 'utf8')) as FixtureBundle;
-  seed(db, { entityId: cfg.entityId, entityChainId: cfg.entityChainId,
-    entityCapId: cfg.entityCapId, originalPackageId: cfg.anchorOriginalPackageId }, fixture);
+  seed(db, { entityId: cfg.entityId, originalPackageId: cfg.anchorOriginalPackageId }, fixture);
 
   let anchorAdapter: unknown = null;
   let grpc: ReturnType<typeof makeGrpcAdapter> | undefined;

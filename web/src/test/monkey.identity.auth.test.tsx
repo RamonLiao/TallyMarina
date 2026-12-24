@@ -54,7 +54,8 @@ it.each([
 
 it('triple click on "Sign in with Google" while the popup is open: one login at a time; request count reported', async () => {
   let finish!: () => void;
-  login.loginWithGoogle.mockImplementation(() => new Promise((r) => { finish = () => r(ACCOUNT); }));
+  // After the login the server knows the session: the shell's own /auth/me read must answer 200.
+  login.loginWithGoogle.mockImplementation(() => new Promise((r) => { finish = () => { on('GET', /^\/auth\/me$/, json({ account: ACCOUNT, credentials: [] })); r(ACCOUNT); }; }));
   on('GET', /^\/entities$/, json({ entities: [COMPANY] }));
   renderApp('/login');
   await userEvent.tripleClick(await signInButton());
@@ -66,7 +67,10 @@ it('triple click on "Sign in with Google" while the popup is open: one login at 
 });
 
 it('sign-in fails, then succeeds on the second try: the old message is gone', async () => {
-  login.loginWithGoogle.mockRejectedValueOnce(new ApiClientError('NO_ID_TOKEN', 'raw', 0)).mockResolvedValueOnce(ACCOUNT);
+  login.loginWithGoogle.mockRejectedValueOnce(new ApiClientError('NO_ID_TOKEN', 'raw', 0)).mockImplementationOnce(async () => {
+    on('GET', /^\/auth\/me$/, json({ account: ACCOUNT, credentials: [] })); // the session exists once the login succeeds
+    return ACCOUNT;
+  });
   on('GET', /^\/entities$/, json({ entities: [COMPANY] }));
   renderApp('/login');
   await userEvent.click(await signInButton());

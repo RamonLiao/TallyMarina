@@ -19,7 +19,7 @@
     "@mysten-incubation/memwal": "^0.0.7",
     "@mysten/enoki": "1.1.1",
     "@mysten/seal": "1.2.1",
-    "@mysten/sui": "2.19.0",
+    "@mysten/sui": "2.20.1",
     "@mysten/walrus": "1.2.1",
     "@subledger/anchor-svc": "file:../anchor-svc",
     "@subledger/ingestion": "file:../ingestion",

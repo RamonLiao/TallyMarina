@@ -22,7 +22,7 @@ function wrap(ui: React.ReactNode) {
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
 }
 
-const entity = (id: string): EntityDTO => ({ id, displayName: `Entity ${id}`, chainObjectId: 'c', capObjectId: 'cap', originalPackageId: 'pkg' });
+const entity = (id: string): EntityDTO => ({ id, displayName: `Entity ${id}`, chainObjectId: 'c', originalPackageId: 'pkg' });
 const ev = (id: string): EventDTO => ({
   id, entityId: 'e', status: 'POSTED', normalized: {}, ai: null, final: null, routing: null,
 });

@@ -44,6 +44,7 @@ export function openDb(path: string): Db {
     'ALTER TABLE journal_entries ADD COLUMN policy_set_version TEXT',
     'ALTER TABLE journal_entries ADD COLUMN rule_version TEXT',
     'ALTER TABLE lot_valuation ADD COLUMN pnl_delta_minor TEXT',
+    'ALTER TABLE snapshots ADD COLUMN proposal_id TEXT',
   ];
   for (const m of MIGRATIONS) {
     try { db.exec(m); } catch (err) {
@@ -53,6 +54,8 @@ export function openDb(path: string): Db {
     }
   }
   ensureEntitiesChainNullable(db);
+  ensureEntityChainEnablement(db);
+  ensureAnchorsPackage(db);
   ensureSnapshotSeqUnique(db);
   backfillPeriodIds(db);
   ensurePolicySeed(db);
@@ -88,6 +91,44 @@ function ensureSnapshotSeqUnique(db: Db): void {
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshots_entity_period_seq ' +
       'ON snapshots(entity_id, period_id, seq)',
   );
+}
+
+// Who enabled a company's own chain, when, and by which transaction (1b). Runs AFTER ensureEntitiesChainNullable on purpose:
+// that rebuild recreates `entities` with only the original columns and would drop these.
+// "One chain per company" is enforced by the write itself (entityStore.enableEntityChain: UPDATE ... WHERE chain_object_id IS NULL).
+function ensureEntityChainEnablement(db: Db): void {
+  for (const col of ['chain_enabled_by', 'chain_enabled_at', 'chain_enabled_digest']) {
+    try { db.exec(`ALTER TABLE entities ADD COLUMN ${col} TEXT`); } catch (err) {
+      if (!/duplicate column/i.test((err as Error).message)) throw err;
+    }
+  }
+}
+
+const ANCHOR_1B_COLUMNS = ['package_id', 'proposal_id', 'preparer', 'approvers_json'];
+
+// 1b §9 legacy records. Runs ONCE: the trigger is the absence of anchors.package_id (a fresh DB gets it from schema.sql and
+// is never touched; running on every boot would wipe chains enabled later). In one transaction it adds the 1b anchor
+// columns, back-fills package_id of the existing rows with the package they were made under, and un-enables every
+// company whose chain came from the pre-1b seed/env (its chain and cap belong to the old package).
+// Not guessed: a company enabled through 1b (chain_enabled_digest set) keeps its chain, and since enablement overwrote its
+// original_package_id its old rows get no package (NULL, which is legacy: never equal to the current package);
+// no original_package_id gives NULL as well.
+function ensureAnchorsPackage(db: Db): void {
+  const has = (db.prepare('PRAGMA table_info(anchors)').all() as { name: string }[]).some((c) => c.name === 'package_id');
+  if (!has) {
+    db.transaction(() => {
+      for (const c of ANCHOR_1B_COLUMNS) db.exec(`ALTER TABLE anchors ADD COLUMN ${c} TEXT`);
+      db.exec(`UPDATE anchors SET package_id = (
+                 SELECT e.original_package_id FROM entities e WHERE e.id = anchors.entity_id AND e.chain_enabled_digest IS NULL)`);
+      db.exec('UPDATE entities SET chain_object_id = NULL WHERE chain_enabled_digest IS NULL');
+      db.exec('UPDATE entities SET cap_object_id = NULL'); // no caps in 1b
+    })();
+  }
+  try { db.exec('ALTER TABLE entities ADD COLUMN unrecorded_anchors INTEGER NOT NULL DEFAULT 0'); } catch (err) {
+    if (!/duplicate column/i.test((err as Error).message)) throw err;
+  }
+  // New chains restart at seq 0, so a seq is unique per company AND package. Legacy rows with no package never collide.
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_anchors_entity_package_seq ON anchors(entity_id, package_id, seq)');
 }
 
 // Companies may exist without an on-chain anchor chain, so the three chain columns lose NOT NULL.

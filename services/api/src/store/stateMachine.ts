@@ -1,5 +1,5 @@
 export type EventStatus = 'INGESTED' | 'AUTO' | 'NEEDS_REVIEW' | 'APPROVED' | 'POSTED';
-export type SnapshotStatus = 'DRAFT' | 'FROZEN' | 'ANCHORED';
+export type SnapshotStatus = 'DRAFT' | 'FROZEN' | 'PENDING_REVIEW' | 'ANCHORED';
 
 export class StateError extends Error {
   readonly code = 'ILLEGAL_TRANSITION' as const;
@@ -20,7 +20,9 @@ const EVENT_LEGAL: Record<EventStatus, EventStatus[]> = {
 
 const SNAPSHOT_LEGAL: Record<SnapshotStatus, SnapshotStatus[]> = {
   DRAFT: ['FROZEN'],
-  FROZEN: ['ANCHORED'],
+  // 1b (design §5.2): an anchor proposal awaiting approval; back to FROZEN when it leaves the chain unexecuted.
+  FROZEN: ['PENDING_REVIEW', 'ANCHORED'],
+  PENDING_REVIEW: ['ANCHORED', 'FROZEN'],
   ANCHORED: [],
 };
 

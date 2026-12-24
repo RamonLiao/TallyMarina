@@ -32,7 +32,7 @@ const P = '2026-Q2';
 const JSON_CT = { 'content-type': 'application/json' };
 
 function seedAll(db: Db): void {
-  seed(db, { entityId: E, entityChainId: '0xchain', entityCapId: '0xcap', originalPackageId: '0xpkg' }, fixture as FixtureBundle);
+  seed(db, { entityId: E, originalPackageId: '0xpkg' }, fixture as FixtureBundle);
   for (const asOf of ['2026-06-01', '2026-06-02']) {
     insertPricePoint(db, {
       entityId: E, coinType: '0x2::sui::SUI', asOf, priceMinor: '100', quoteCurrency: 'USD',

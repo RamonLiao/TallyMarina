@@ -16,6 +16,7 @@ import { setActionSigner, setUnauthenticatedHandler } from '../api/client';
 
 export { wallet, kit, login } from './identityMocks';
 import { wallet, kit, login } from './identityMocks';
+import { notEnabledView } from './chainFixtures';
 
 // ---- scripted API ----
 export type Reply = () => Response | Promise<Response>;
@@ -26,7 +27,7 @@ export const down: Reply = () => { throw new TypeError('Failed to fetch'); };
 export const noContent: Reply = () => new Response(null, { status: 204 });
 
 export const ACCOUNT = { id: 'acc-me', email: 'me@x.co' };
-export const COMPANY = { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null };
+export const COMPANY = { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null };
 export const ADDR = `0x${'ab'.repeat(32)}`;
 export const MEMBERS = {
   members: [
@@ -53,6 +54,7 @@ export function resetApi(): void {
   on('GET', /^\/entities$/, json({ entities: [COMPANY] }));
   on('GET', /^\/entities\/[^/]+\/members$/, json(MEMBERS));
   on('GET', /^\/entities\/[^/]+\/addresses$/, json(ADDRESSES));
+  on('GET', /^\/entities\/[^/]+\/chain$/, json(notEnabledView())); // the Settings page shows the On-chain signers panel
   on('POST', /^\/auth\/logout$/, json({}));
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url).replace(/^https?:\/\/[^/]+/, '');

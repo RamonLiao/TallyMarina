@@ -31,7 +31,7 @@ export function ExceptionsWorkspace() {
           {data?.summary.open ?? 0} open · {data?.summary.blocking ?? 0} blocking close
           {proposals.length > 0 && (
             <span className="mono" style={{
-              marginLeft: 'var(--s-2)', fontSize: 'var(--text-xs)', padding: '1px 8px',
+              display: 'inline-block', marginLeft: 'var(--s-2)', fontSize: 'var(--text-xs)', padding: '1px 8px',
               borderRadius: 'var(--radius-pill)',
               background: 'color-mix(in srgb, var(--brass) 12%, transparent)', color: 'var(--brass)',
             }}>
@@ -46,7 +46,7 @@ export function ExceptionsWorkspace() {
           proposalIds={proposalIds}
         />
       </div>
-      <div className="exceptions-detail-pane" style={{ flex: '1 1 360px' }}>
+      <div className="exceptions-detail-pane" style={{ flex: '1 1 360px', minWidth: 0 }}>
         {/* Back affordance — visible only on narrow viewports via CSS */}
         {selected && (
           <button

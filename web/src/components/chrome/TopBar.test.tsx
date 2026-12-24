@@ -16,11 +16,14 @@ vi.mock('../../auth/AuthContext', () => ({
 vi.mock('../../api/hooks', () => ({
   useEntities: () => ({
     data: [
-      { id: 'acme', displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' },
+      { id: 'acme', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' },
     ],
     isLoading: false,
   }),
 }));
+
+// PendingApprovals reads the chain view and the signing credential; its own tests cover it. Here: where it sits.
+vi.mock('./PendingApprovals', () => ({ PendingApprovals: () => <div data-testid="approvals" /> }));
 
 import { TopBar } from './TopBar';
 
@@ -70,4 +73,12 @@ it('still renders the desktop wallet slot in the header', () => {
   // browser pass (Task 6) is what proves it is actually hidden.
   const { container } = renderTopBar();
   expect(container.querySelector('.topbar-wallet')).not.toBeNull();
+});
+
+it('mounts the pending approvals between the company/period context and the wallet slot', () => {
+  // WHY: on narrow screens the approvals ride on row 1 next to the brand through CSS order; the DOM order is the
+  // reading and tab order everywhere else.
+  const { container } = renderTopBar();
+  const order = Array.from(container.querySelectorAll('.topbar-context, [data-testid="approvals"], .wallet-slot'));
+  expect(order.map((el) => el.getAttribute('data-testid') ?? el.className.split(' ')[0])).toEqual(['topbar-context', 'approvals', 'wallet-slot']);
 });

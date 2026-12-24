@@ -179,7 +179,7 @@ function rollTerms(P: string, movements: Mv[], valsLive: Lv[]): RollTerms {
 }
 
 async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }): Promise<void> {
-  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 0);
   registerTestAsset(app._db, E, USDC, 0);

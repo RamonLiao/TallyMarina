@@ -23,6 +23,7 @@ import { upsertReconDisposition } from '../../src/store/reconBreakStore.js';
 import { makeRevaluationGreen } from '../helpers/revaluation.js';
 import { insertPricePoint } from '../../src/store/pricePointStore.js';
 import { buildSessionApp } from '../helpers/app.js';
+import { applyDisposition } from '../../src/exceptions/disposition.js';
 
 const RECON_BREAKS = [
   '0xacmeTreasury|0x2::sui::SUI',
@@ -76,8 +77,6 @@ beforeEach(async () => {
   db = openDb(':memory:');
   seed(db, {
     entityId: cfg.entityId,
-    entityChainId: cfg.entityChainId,
-    entityCapId: cfg.entityCapId,
     originalPackageId: cfg.anchorOriginalPackageId,
   }, fixture as FixtureBundle);
   // D14: the fixture's RECEIPT (2026-06-01) and PAYMENT (2026-06-02) events require
@@ -147,6 +146,61 @@ describe('Period Close Cockpit — integration', () => {
     const cockpitR = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-cockpit?periodId=2026-Q2' });
     const cockpitBody = cockpitR.json() as { status: string };
     expect(cockpitBody.status).toBe('LOCKED');
+  });
+
+  /** One more receipt for 2026-Q2, classified (AUTO) but never posted — the state a pasted batch is left in
+   *  when the Journal step is skipped. It is postable on its own, so nothing flags it while the period is open. */
+  async function addClassifiedUnpostedReceipt(): Promise<string> {
+    const src = db.prepare(`SELECT raw_json FROM events WHERE entity_id = ? AND raw_json LIKE '%DIGITAL_ASSET_RECEIPT%' LIMIT 1`)
+      .get('acme:pilot-001') as { raw_json: string };
+    const event = { ...(JSON.parse(src.raw_json) as Record<string, unknown>), eventId: 'evt-late', txDigest: 'D-late', rawPayloadHash: 'h-late' };
+    const posted = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/events', payload: { event } });
+    expect(posted.statusCode).toBe(201);
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} }); // classifies it
+    const id = (posted.json() as { eventId: string }).eventId;
+    expect((db.prepare('SELECT status FROM events WHERE id = ?').get(id) as { status: string }).status).toBe('AUTO');
+    return id;
+  }
+  const classification = async (periodId = '2026-Q2') => ((await app.inject({ method: 'GET', url: `/entities/acme:pilot-001/close-cockpit?periodId=${periodId}` }))
+    .json() as { lights: Array<{ key: string; status: string; note?: string }> }).lights.find((l) => l.key === 'classification')!;
+
+  // Test 3b
+  it('a classified event that is not posted yet turns the classification light red and refuses the lock', async () => {
+    // WHY: while the period is open such an event still evaluates as postable, so it is not an exception.
+    // Once the period locks it can never post and becomes a RULES_FAILED that blocks the snapshot — a lock
+    // that succeeds only to make the period impossible to anchor. "May lock" must equal "may freeze afterwards".
+    await makeAllGreen();
+    await addClassifiedUnpostedReceipt();
+
+    const light = await classification();
+    expect(light.status).toBe('red');
+    expect(light.note).toContain('1 classified');
+    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    expect(lockR.statusCode).toBe(409);
+    expect((lockR.json() as { error: { message: string } }).error.message).toBe('blocking lights not green: classification');
+
+    // Posting it clears the light: nothing is left to strand.
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
+    const cleared = await classification();
+    expect([cleared.status, cleared.note]).toEqual(['green', undefined]);
+  });
+
+  // Test 3c
+  it('an unposted event a person already cleared does not hold the lock; one in another period does not either', async () => {
+    // WHY: a confirmed duplicate is dismissed and stays AUTO forever. Counting it would make the period
+    // impossible to lock. The snapshot gate lets a cleared item through after the lock, so this gate must too.
+    // And this period's close must not wait on a later period's events.
+    await makeAllGreen();
+    const id = await addClassifiedUnpostedReceipt();
+    expect((await classification()).status).toBe('red');
+
+    applyDisposition(db, { entityId: 'acme:pilot-001', category: 'RULES_FAILED', eventId: id, to: 'dismissed', reasonCode: 'DUPLICATE_CONFIRMED', decidedBy: 'test', now: Date.now() });
+    expect((await classification()).status).toBe('green');
+
+    db.prepare(`DELETE FROM exception_disposition WHERE event_id = ?`).run(id);
+    expect((await classification()).status).toBe('red');
+    db.prepare(`UPDATE events SET period_id = '2026-Q3' WHERE id = ?`).run(id);
+    expect((await classification()).status).toBe('green');
   });
 
   // Test 4

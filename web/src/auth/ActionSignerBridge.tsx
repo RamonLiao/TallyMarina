@@ -1,27 +1,26 @@
 import { useEffect } from 'react';
-import { useCurrentAccount, useDAppKit } from '@mysten/dapp-kit-react';
 import { setActionSigner } from '../api/client';
+import { useSigningCredential } from '../signing/SigningCredentialContext';
 
 /**
- * Registers the approval signer while a wallet account is connected. The signer is bound to the
- * account captured by the effect, so signature and reported address always come from the same account;
- * the effect re-runs (and re-registers) when the account changes and clears the signer otherwise.
+ * Registers the approval signer for the signing credential, and only while that credential can sign. The reported
+ * address is the credential's own address, so signature and address always come from the same credential; the
+ * effect re-runs (re-registers) when the selection changes and clears the signer otherwise. dApp Kit's current
+ * account plays no part: connecting another wallet does not change who signs.
  */
 export function ActionSignerBridge() {
-  const dAppKit = useDAppKit();
-  const account = useCurrentAccount();
+  const { credential, status, signPersonalMessage } = useSigningCredential();
+  const address = status === 'ready' ? credential?.address ?? null : null;
 
   useEffect(() => {
-    if (!account) { setActionSigner(null); return; }
+    if (address === null) { setActionSigner(null); return; }
     setActionSigner(async (statement) => {
-      const { signature } = await dAppKit.signPersonalMessage({
-        message: new TextEncoder().encode(statement),
-        account,
-      });
-      return { signature, address: account.address };
+      // One value, read once: the address reported is the address signed as (never the selection at call time).
+      const { signature } = await signPersonalMessage(new TextEncoder().encode(statement), address);
+      return { signature, address };
     });
     return () => setActionSigner(null);
-  }, [dAppKit, account]);
+  }, [address, signPersonalMessage]);
 
   return null;
 }

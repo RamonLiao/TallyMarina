@@ -33,9 +33,9 @@ describe('POST /entities', () => {
   it('creates a company with the caller as its only member and default policy/CoA/accounts', async () => {
     const res = await create({ displayName: '  Globex Ltd  ' });
     expect(res.statusCode).toBe(201);
-    const { entity } = res.json() as { entity: { id: string; displayName: string; chainObjectId: unknown; capObjectId: unknown; originalPackageId: unknown } };
+    const { entity } = res.json() as { entity: { id: string; displayName: string; chainObjectId: unknown; originalPackageId: unknown } };
     expect(entity.id).toMatch(/^ent_[0-9a-f]{16}$/);
-    expect(entity).toEqual({ id: entity.id, displayName: 'Globex Ltd', chainObjectId: null, capObjectId: null, originalPackageId: null });
+    expect(entity).toEqual({ id: entity.id, displayName: 'Globex Ltd', chainObjectId: null, originalPackageId: null });
     const list = (await app.inject({ method: 'GET', url: '/entities' })).json() as { entities: { id: string }[] };
     expect(list.entities.map((e) => e.id)).toContain(entity.id);
     expect(count('SELECT COUNT(*) AS n FROM policy_sets WHERE entity_id = ?', entity.id)).toBe(1);
@@ -95,7 +95,7 @@ describe('companies without an on-chain chain', () => {
   const neverCalled = () => { throw new Error('chain adapter must not be called for a company without a chain'); };
   let live: ReturnType<typeof buildSessionApp>;
   beforeAll(async () => {
-    live = buildSessionApp({ db: openDb(':memory:'), anchorAdapter: { getChainState: neverCalled, getCapOwner: neverCalled, waitForTransaction: neverCalled, getAnchorEvent: neverCalled } as never });
+    live = buildSessionApp({ db: openDb(':memory:'), chain: { getChainState: neverCalled, getTxOutcome: neverCalled, getChainInitialSharedVersion: neverCalled } as never });
     await live.ready();
   });
   afterAll(async () => { await live.close(); });
@@ -105,13 +105,16 @@ describe('companies without an on-chain chain', () => {
     "INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq) VALUES (?, ?, '2026-Q2', '{}', 'mh', 'mr', 0, 'FROZEN', 1)",
   ).run(id, entityId);
 
-  it('anchor prepare and confirm on a company with no chain are 409 CHAIN_NOT_PROVISIONED, not 500', async () => {
+  // 1b: anchoring is a proposeAnchor intent on /chain/tx (the old anchor/prepare and confirm routes are gone).
+  const propose = (id: string, snapshotId: string) => live.inject({
+    method: 'POST', url: `/entities/${id}/chain/tx`, payload: { sender: live.session.signer.address, intent: { kind: 'proposeAnchor', snapshotId } },
+  });
+
+  it('proposing an anchor on a company with no chain is 409 CHAIN_NOT_PROVISIONED, not 500', async () => {
     const id = await mk('Chainless');
     snap('snap-chainless', id); // a real snapshot of THIS company: the only thing wrong is the missing chain
-    const prep = await live.inject({ method: 'POST', url: `/entities/${id}/anchor/prepare`, payload: { snapshotId: 'snap-chainless', walletAddress: '0x1' } });
+    const prep = await propose(id, 'snap-chainless');
     expect([prep.statusCode, code(prep)]).toEqual([409, 'CHAIN_NOT_PROVISIONED']);
-    const conf = await live.inject({ method: 'POST', url: `/entities/${id}/anchor/confirm`, payload: { snapshotId: 'snap-chainless', digest: 'd', expectedSeq: 1 } });
-    expect([conf.statusCode, code(conf)]).toEqual([409, 'CHAIN_NOT_PROVISIONED']);
   });
 
   it('a foreign or unknown snapshot id still gets its 404 before the chain check', async () => {
@@ -119,10 +122,8 @@ describe('companies without an on-chain chain', () => {
     const other = await mk('Chainless 3');
     snap('snap-foreign', other);
     for (const snapshotId of ['snap-foreign', 'snap-nope']) {
-      const prep = await live.inject({ method: 'POST', url: `/entities/${id}/anchor/prepare`, payload: { snapshotId, walletAddress: '0x1' } });
+      const prep = await propose(id, snapshotId);
       expect([prep.statusCode, code(prep)]).toEqual([404, 'SNAPSHOT_NOT_FOUND']);
-      const conf = await live.inject({ method: 'POST', url: `/entities/${id}/anchor/confirm`, payload: { snapshotId, digest: 'd', expectedSeq: 1 } });
-      expect([conf.statusCode, code(conf)]).toEqual([404, 'SNAPSHOT_NOT_FOUND']);
     }
   });
 
@@ -160,6 +161,7 @@ describe('empty-company reads (C14)', () => {
     '/entities/:id/anchors': '',
     '/entities/:id/members': '',
     '/entities/:id/addresses': '',
+    '/entities/:id/chain': '',
   };
 
   it('every registered GET route over a company is covered by the map and answers 2xx for a company with no events', async () => {
@@ -186,7 +188,7 @@ describe('empty-company reads (C14)', () => {
 // insertEntity stays usable for a legacy full-chain company (used by seed.ts)
 describe('insertEntity', () => {
   it('still stores a company that has a chain', () => {
-    insertEntity(app._db, { id: 'has-chain', displayName: 'HC', chainObjectId: '0xa', capObjectId: '0xb', originalPackageId: '0xc' });
+    insertEntity(app._db, { id: 'has-chain', displayName: 'HC', chainObjectId: '0xa', originalPackageId: '0xc' });
     expect((app._db.prepare("SELECT chain_object_id AS c FROM entities WHERE id = 'has-chain'").get() as { c: string }).c).toBe('0xa');
   });
 });

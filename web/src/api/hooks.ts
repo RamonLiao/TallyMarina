@@ -12,6 +12,8 @@ export const qk = {
   members: (entityId: string) => ['members', entityId] as const,
   addresses: (entityId: string) => ['addresses', entityId] as const,
   me: () => ['me'] as const,
+  chain: (entityId: string) => ['chain', entityId] as const,
+  snapshots: (entityId: string) => ['snapshots', entityId] as const,
 };
 
 // ---- Query hooks ----
@@ -133,23 +135,6 @@ export function useRunRules(entityId: string) {
 export function useSnapshot(entityId: string) {
   return useMutation({
     mutationFn: (periodId: string) => api.snapshot(entityId, periodId),
-  });
-}
-
-export function usePrepareAnchor(entityId: string) {
-  return useMutation({
-    mutationFn: (args: { snapshotId: string; walletAddress: string }) =>
-      api.prepareAnchor(entityId, args),
-  });
-}
-
-export function useConfirmAnchor(entityId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (args: { snapshotId: string; digest: string; expectedSeq: number }) =>
-      api.confirmAnchor(entityId, args),
-    // Invalidate anchors so stale anchor list is refetched after on-chain confirmation
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['anchors', entityId] }),
   });
 }
 
@@ -313,7 +298,10 @@ export function useLinkWallet() {
       const signature = await args.sign(statement);
       return api.bindCredential({ address: args.address, nonce, signature });
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.me() }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['chain'] }); // the signer list's "credentials that could be added" changed
+      return qc.invalidateQueries({ queryKey: qk.me() });
+    },
   });
 }
 
@@ -321,6 +309,9 @@ export function useRevokeCredential() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (address: string) => api.revokeCredential(address),
-    onSuccess: () => qc.invalidateQueries({ queryKey: qk.me() }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['chain'] }); // a removed credential shows as such on the signer list
+      return qc.invalidateQueries({ queryKey: qk.me() });
+    },
   });
 }

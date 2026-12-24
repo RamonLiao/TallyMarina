@@ -4,6 +4,7 @@
  * `isGoogleWallet` accept. Everything after the token (signature check, session, membership) runs for real.
  */
 import { test as base, expect, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { installTestWallets, TEST_EXTERNAL_WALLET_NAME, TEST_GOOGLE_WALLET_NAME } from './wallet';
 
@@ -26,11 +27,11 @@ interface Harness {
 }
 
 const harnesses = new WeakMap<Page, Harness>();
-/** One Ed25519 key per test identity (`sub`) for the whole run: like production, the same Google identity always maps to the same address. */
+/** One Ed25519 key per test identity (`sub`), derived from the sub: like production the same Google identity always maps to the same address, even after a Playwright worker restart (a failed spec restarts the worker, and the API process keeps its credentials). */
 const keysBySub = new Map<string, Ed25519Keypair>();
 function keyForSub(sub: string): Ed25519Keypair {
   let kp = keysBySub.get(sub);
-  if (!kp) { kp = Ed25519Keypair.generate(); keysBySub.set(sub, kp); }
+  if (!kp) { kp = Ed25519Keypair.fromSecretKey(createHash('sha256').update(`e2e-key:${sub}`).digest()); keysBySub.set(sub, kp); }
   return kp;
 }
 let created: Harness[] = [];
@@ -58,21 +59,18 @@ export async function prepare(page: Page): Promise<void> {
     void route.abort();
   });
 
-  // The page asks the Sui fullnode for SuiNS names of the connected account (Onboarding workspace). No chain in
-  // e2e: answer exactly that call with "no names"; any other chain RPC is unexpected and fails the test.
-  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
+  // The page asks the Sui fullnode for the SuiNS name of the connected account (dApp Kit, over gRPC-web). No chain
+  // in e2e: answer exactly that call the way the real node answers an address with no name (HTTP 200, trailers
+  // only, grpc-status 5 NOT_FOUND); any other chain call is unexpected and fails the test.
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-expose-headers': '*' };
   await page.route(/^https:\/\/fullnode\.[a-z]+\.sui\.io\//, async (route) => {
     const req = route.request();
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
-    let call: { id?: unknown; method?: string } = {};
-    try { call = JSON.parse(req.postData() ?? '{}') as typeof call; } catch { /* handled below */ }
-    if (call.method === 'suix_resolveNameServiceNames') {
-      return route.fulfill({
-        status: 200, headers: { ...cors, 'content-type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: call.id, result: { data: [], hasNextPage: false, nextCursor: null } }),
-      });
+    const method = new URL(req.url()).pathname;
+    if (method === '/sui.rpc.v2.NameService/ReverseLookupName') {
+      return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/grpc-web+proto', 'grpc-status': '5' }, body: '' });
     }
-    h.blocked.push(`unexpected chain RPC ${call.method ?? '?'} ${req.url()}`);
+    h.blocked.push(`unexpected chain RPC ${method} ${req.url()}`);
     return route.abort();
   });
 
@@ -103,6 +101,11 @@ export async function prepare(page: Page): Promise<void> {
       const kp = keyFor(name);
       if (kp.toSuiAddress() !== address) throw new Error('signing address does not match the wallet key');
       return kp.signPersonalMessage(Uint8Array.from(Buffer.from(message, 'base64')));
+    },
+    async signTransaction(name, address, bytes) {
+      const kp = keyFor(name);
+      if (kp.toSuiAddress() !== address) throw new Error('signing address does not match the wallet key');
+      return kp.signTransaction(Uint8Array.from(Buffer.from(bytes, 'base64')));
     },
   });
 }

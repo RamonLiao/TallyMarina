@@ -28,6 +28,7 @@ export function LightCard({
         <span className="light-card__word">{meta.word}</span>
       </div>
       <div className="light-card__label">{light.label}</div>
+      {light.note && <div className="light-card__note">{light.note}</div>}
       {actionable && (
         <button
           type="button"

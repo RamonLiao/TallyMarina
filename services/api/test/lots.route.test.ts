@@ -40,7 +40,7 @@ function payment(over: RawOver = {}): RawOver {
 
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
-  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase). Seed every date used below;
@@ -216,7 +216,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
 
   it('zero-events entity: empty groups, no 500', async () => {
     const app = await freshApp();
-    insertEntity(app._db, { id: 'empty', displayName: 'Empty', chainObjectId: '0xe', capObjectId: '0xf', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: 'empty', displayName: 'Empty', chainObjectId: '0xe', originalPackageId: '0xp' });
     addTestMember(app._db, 'empty');
     const r = await app.inject({ method: 'GET', url: `/entities/empty/lots` });
     expect(r.statusCode).toBe(200);

@@ -9,9 +9,12 @@ import { setActionSigner } from '../../api/client';
 afterEach(() => { cleanupSignedServer(); });
 
 describe('ReopenDialog', () => {
-  it('shows mock-until-auth ribbon at top and gates step 2 on reason', () => {
+  it('says that separation of duties is not enforced, and gates step 2 on reason', () => {
     render(<ReopenDialog entityId="e1" periodId="2026-Q2" onChanged={vi.fn()} onClose={vi.fn()} />);
-    expect(screen.getByText(/mock-until-auth/i)).toBeInTheDocument();
+    // WHY: the server records the signed-in person as both requester and approver. The two steps are a
+    // ritual, not a control, and the ribbon must say so for as long as that is true.
+    expect(screen.getByText(/Separation of duties is not enforced/)).toHaveTextContent('the person who requests a reopen also approves it');
+    expect(screen.queryByText(/mock-until-auth|identity system/i)).toBeNull();
     // WHY: SoD ritual must FEEL gated even while mocked — approve disabled until reason typed.
     expect(screen.getByRole('button', { name: /approve & reopen/i })).toBeDisabled();
   });

@@ -4,25 +4,12 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
-import { getSnapshot, insertSnapshot } from '../src/store/snapshotStore.js';
 import { insertJournalEntry, listJournal } from '../src/store/journalStore.js';
 import { classifyEvent } from '../src/ai/classify.js';
-import { confirmAnchor } from '../src/http/anchorService.js';
-import { deriveEntityRef } from '../src/deps/anchorSvc.js';
 import { normalizeFixture } from '../src/deps/ingestion.js';
-import { makeEntityMutex } from '@subledger/anchor-svc';
+import { enabled, freeze, prep, exec, run, snap, anchorRows, fails } from './support/anchorFlow.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
-import { loadConfig } from '../src/config.js';
 import { StateError } from '../src/store/stateMachine.js';
-
-const cfg = loadConfig({
-  SUI_NETWORK: 't', SUI_GRPC_URL: 'g', ANCHOR_PACKAGE_ID: '0xp',
-  ANCHOR_ORIGINAL_PACKAGE_ID: '0xp', ENTITY_ID: 'acme:pilot-001',
-  ENTITY_CHAIN_ID: '0xchain', ENTITY_CAP_ID: '0xcap',
-  GEMINI_API_KEY: 'k', AI_MODEL_CLASSIFY: 'm', AI_MODEL_COPILOT: 'm',
-  AI_CONFIDENCE_THRESHOLD: '0.85', PORT: '8787', DB_PATH: ':memory:',
-  EXPLORER_BASE: 'https://x',
-});
 
 const ENTITY = 'acme:pilot-001';
 const fakeClient = (resp: unknown): GeminiClient => ({
@@ -34,7 +21,7 @@ beforeEach(() => {
   db = openDb(':memory:');
   insertEntity(db, {
     id: ENTITY, displayName: 'A', chainObjectId: '0xchain',
-    capObjectId: '0xcap', originalPackageId: '0xp',
+    originalPackageId: '0xp',
   });
 });
 
@@ -152,64 +139,42 @@ describe('MONKEY: TOCTOU concurrent insertJournalEntry', () => {
 });
 
 // ---------------------------------------------------------------------------
-// MONKEY 5: Concurrent anchor confirm serialized by mutex
-// WHY: Without per-entity mutex, two concurrent confirms could both pass the
-//      FROZEN check, then the second setSnapshotStatus throws an unhandled
-//      StateError rather than a clean ApiError — breaking the error envelope.
+// MONKEY 5: The same anchoring transaction confirmed twice at once
+// WHY: Without the per-entity mutex and the (entity, package, seq) guard, two concurrent
+//      confirmations could both pass the FROZEN check and write two anchors rows (or the
+//      second could throw an unhandled StateError instead of answering cleanly).
 // ---------------------------------------------------------------------------
-describe('MONKEY: concurrent anchor confirm serialized by mutex', () => {
-  it('two confirms on one entity: exactly one ANCHORED write, second fails closed', async () => {
-    insertSnapshot(db, {
-      id: 's1', entityId: ENTITY, periodId: 'P', manifestJson: '{}',
-      manifestHash: 'a', merkleRoot: 'b', leafCount: 1, supersedesSeq: 0, seq: 1,
-    });
-    const adapter = {
-      async getChainState() {
-        return { entityRef: deriveEntityRef(ENTITY), latestLink: new Uint8Array(32), seq: 1n, capEpoch: 0n };
-      },
-      async waitForTransaction() { await new Promise((r) => setTimeout(r, 10)); },
-      async getAnchorEvent() { return { seq: 1n, link: new Uint8Array([1]) }; },
-      async getCapOwner() { return '0xw'; },
-    } as never;
-    const mutex = makeEntityMutex();
-    const deps = { db, adapter, mutex, cfg };
-    const results = await Promise.allSettled([
-      confirmAnchor(deps, { entityId: ENTITY, snapshotId: 's1', digest: 'D1', expectedSeq: 1 }),
-      confirmAnchor(deps, { entityId: ENTITY, snapshotId: 's1', digest: 'D2', expectedSeq: 1 }),
-    ]);
-    const fulfilled = results.filter((r) => r.status === 'fulfilled');
-    const rejected = results.filter((r) => r.status === 'rejected');
-    expect(fulfilled).toHaveLength(1);   // exactly one ANCHORED write
-    expect(rejected).toHaveLength(1);    // the other fails closed
-    expect(getSnapshot(db, 's1')!.status).toBe('ANCHORED');
+describe('MONKEY: the same anchoring transaction executed twice concurrently', () => {
+  it('exactly one ANCHORED write and one anchors row; both calls answer that anchor', async () => {
+    const { h, alice } = await enabled();
+    freeze(h, 's1');
+    const { digest } = await prep(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' });
+    const [r1, r2] = await Promise.all([exec(h, alice, digest), exec(h, alice, digest)]);
+    expect(snap(h, 's1').status).toBe('ANCHORED');
+    expect(anchorRows(h)).toHaveLength(1);
+    expect(r1.status === 'SUCCEEDED' && r1.anchor?.digest).toBe(digest);
+    expect(r2.status === 'SUCCEEDED' && r2.anchor?.digest).toBe(digest);
   });
 });
 
 // ---------------------------------------------------------------------------
-// MONKEY 6: Forged digest to confirm with seq mismatch
-// WHY: If the seq check is removed, an attacker can front-run an anchor TX and
-//      flip a snapshot to ANCHORED with a forged digest, corrupting the ledger.
+// MONKEY 6: A digest this server never prepared, handed to confirmation
+// WHY: If confirmation accepted any digest, someone could pass the digest of a
+//      different anchor (another chain, another content) and flip a snapshot to ANCHORED.
 // ---------------------------------------------------------------------------
-describe('MONKEY: forged digest to confirm with seq mismatch', () => {
-  it('digest whose chain head seq != expectedSeq is refused; snapshot stays FROZEN', async () => {
-    insertSnapshot(db, {
-      id: 's2', entityId: ENTITY, periodId: 'P', manifestJson: '{}',
-      manifestHash: 'a', merkleRoot: 'b', leafCount: 1, supersedesSeq: 0, seq: 1,
-    });
-    const adapter = {
-      async getChainState() {
-        return { entityRef: deriveEntityRef(ENTITY), latestLink: new Uint8Array(32), seq: 5n, capEpoch: 0n };
-      },
-      async waitForTransaction() { return; },
-      async getAnchorEvent() { return { seq: 5n, link: new Uint8Array([9]) }; },
-      async getCapOwner() { return '0xw'; },
-    } as never;
-    await expect(
-      confirmAnchor({ db, adapter, mutex: makeEntityMutex(), cfg }, {
-        entityId: ENTITY, snapshotId: 's2', digest: 'FORGED', expectedSeq: 1,
-      }),
-    ).rejects.toMatchObject({ code: 'SEQ_MISMATCH' });
-    expect(getSnapshot(db, 's2')!.status).toBe('FROZEN');
+describe('MONKEY: foreign digest handed to confirmation', () => {
+  it('a landed anchor digest that was not prepared here is 404 UNKNOWN_CHAIN_TX; the snapshot stays FROZEN', async () => {
+    const { h, alice } = await enabled();
+    h.company('co-x'); h.join('co-x', alice);
+    await run(h, alice, { kind: 'createChain' }, 'co-x');
+    freeze(h, 's2');
+    freeze(h, 'sx', { entityId: 'co-x' });
+    const other = await prep(h, alice, { kind: 'proposeAnchor', snapshotId: 'sx' }, { entityId: 'co-x' });
+    await exec(h, alice, other.digest, 'co-x');
+    expect(await fails(exec(h, alice, other.digest))).toEqual({ status: 404, code: 'UNKNOWN_CHAIN_TX' });
+    expect(await fails(exec(h, alice, 'FORGED'))).toEqual({ status: 404, code: 'UNKNOWN_CHAIN_TX' });
+    expect(snap(h, 's2').status).toBe('FROZEN');
+    expect(anchorRows(h)).toHaveLength(0);
   });
 });
 
@@ -230,7 +195,7 @@ describe('MONKEY: extreme / adversarial inputs', () => {
   });
 
   it('insertJournalEntry with unicode entityId / key does not corrupt data', () => {
-    insertEntity(db, { id: 'unicode:エンティティ-001', displayName: 'U', chainObjectId: '0xu', capObjectId: '0xu', originalPackageId: '0xp' });
+    insertEntity(db, { id: 'unicode:エンティティ-001', displayName: 'U', chainObjectId: '0xu', originalPackageId: '0xp' });
     insertEvent(db, { id: 'eu', entityId: 'unicode:エンティティ-001', rawJson: JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }) });
     const r = insertJournalEntry(db, { id: 'ju', entityId: 'unicode:エンティティ-001', eventId: 'eu', jeJson: '{}', idempotencyKey: '🔑key', leafHash: 'h' });
     expect(r).toBe('inserted');
@@ -258,18 +223,10 @@ describe('MONKEY: extreme / adversarial inputs', () => {
     expect(r.degraded).toBe(true);
   });
 
-  it('confirmAnchor for non-existent entity throws 404, not crash', async () => {
-    const adapter = {
-      async getChainState() { return { entityRef: new Uint8Array(32), latestLink: new Uint8Array(32), seq: 1n, capEpoch: 0n }; },
-      async waitForTransaction() { return; },
-      async getAnchorEvent() { return { seq: 1n, link: new Uint8Array([1]) }; },
-      async getCapOwner() { return '0xw'; },
-    } as never;
-    await expect(
-      confirmAnchor({ db, adapter, mutex: makeEntityMutex(), cfg }, {
-        entityId: 'no-such-entity', snapshotId: 'no-snap', digest: 'D', expectedSeq: 1,
-      }),
-    ).rejects.toMatchObject({ code: 'ENTITY_NOT_FOUND' });
+  it('anchoring for a non-existent entity is 404 ENTITY_NOT_FOUND, not a crash', async () => {
+    const { h, alice } = await enabled();
+    expect(await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 'no-snap' }, { entityId: 'no-such-entity' })))
+      .toEqual({ status: 404, code: 'ENTITY_NOT_FOUND' });
   });
 
   it('normalizeFixture with empty events array returns empty array (no crash)', () => {

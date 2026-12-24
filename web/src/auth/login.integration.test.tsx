@@ -59,7 +59,9 @@ it('after the session is lost (401) the next sign-in still connects afresh and p
 
   await act(async () => { await result.current.login(); });
 
-  expect(calls).toEqual(['disconnect', 'connect']);
+  // The first disconnect is the sign-out of the lost session; the second belongs to the new sign-in (which always
+  // starts from a clean Google session), and only then does it connect.
+  expect(calls).toEqual(['disconnect', 'disconnect', 'connect']);
   expect(posted).toEqual([{ jwt: 'NEW', nonce: 'N', signature: 'SIG' }]);
   expect(result.current.status).toBe('authenticated');
 });

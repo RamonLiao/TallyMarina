@@ -1,51 +1,140 @@
 /**
- * Manual testnet e2e for anchor-svc (Task 9).
+ * Manual testnet e2e for anchor-svc (sub-project 1b).
  *
- * Usage:
- *   SUI_PK=suiprivkey1... \
- *   PACKAGE_ID=0x... CHAIN_ID=0x... CAP_ID=0x... ENTITY_ID=acme:pilot-001 \
- *   npx tsx scripts/e2e.ts
+ *   E2E_KEYS_FILE=/path/to/keys.json ANCHOR_PACKAGE_ID=0x... npx tsx scripts/e2e.ts
  *
- * Drives the real SuiChainAdapter through anchorSnapshot:
- *   anchor #1 (supersedesSeq 0) -> expect seq 1, link != genesis
- *   anchor #2 same period (supersedesSeq 1, restatement) -> expect seq 2
+ * keys.json = { "a": "<suiprivkey...>", "b": "<suiprivkey...>" } (throwaway testnet keys;
+ * the file is read, its contents are never printed). Both keys pay their own gas.
  *
- * Client: JSON-RPC core API (client.core). If P126 disables JSON-RPC execution,
- * swap to SuiGrpcClient from '@mysten/sui/grpc' (same CoreClient interface).
+ * Flow: create chain (a) -> a proposes adding b (a is the only member: executes at once)
+ *   -> a proposes an anchor -> getChainState shows the open proposal -> b approves
+ *   -> getChainState shows seq 1 + lastAnchor. Then one deliberate abort (b approves a
+ *   proposal id that does not exist) and one read of a digest that does not exist.
  */
-import { SuiJsonRpcClient, getJsonRpcFullnodeUrl } from '@mysten/sui/jsonRpc';
+import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { SuiGrpcClient } from '@mysten/sui/grpc';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
-import { SuiChainAdapter } from '../src/adapter/suiChainAdapter.js';
-import { anchorSnapshot } from '../src/anchorSnapshot.js';
+import { decodeSuiPrivateKey } from '@mysten/sui/cryptography';
+import { Transaction } from '@mysten/sui/transactions';
+import { toBase58 } from '@mysten/sui/utils';
+import {
+  SuiGrpcChainAdapter, buildChainTx, deriveEntityRef, normalizeAddress,
+  type ChainIntent, type ChainState, type TxOutcome,
+} from '../src/index.js';
 
-const PK = process.env.SUI_PK!;
-const PACKAGE_ID = process.env.PACKAGE_ID!;
-const CHAIN_ID = process.env.CHAIN_ID!;
-const CAP_ID = process.env.CAP_ID!;
-const ENTITY_ID = process.env.ENTITY_ID!;
+const keysFile = process.env.E2E_KEYS_FILE;
+const pkgEnv = process.env.ANCHOR_PACKAGE_ID;
+if (!keysFile) throw new Error('E2E_KEYS_FILE is required (path to { "a": suiprivkey..., "b": suiprivkey... })');
+if (!pkgEnv) throw new Error('ANCHOR_PACKAGE_ID is required (0x... of the published audit_anchor package)');
+const PACKAGE_ID = normalizeAddress(pkgEnv); // CURRENT package: call targets
+// ORIGINAL (type-defining) package: event type tags. Same as PACKAGE_ID until the package is upgraded.
+const ORIGINAL_PACKAGE_ID = normalizeAddress(process.env.ANCHOR_ORIGINAL_PACKAGE_ID ?? pkgEnv);
 
-const client = new SuiJsonRpcClient({ url: getJsonRpcFullnodeUrl('testnet') });
-const kp = Ed25519Keypair.fromSecretKey(PK);
-const adapter = new SuiChainAdapter(client.core, kp);
-const registry = { [ENTITY_ID]: { chainObjectId: CHAIN_ID, capObjectId: CAP_ID } };
-const deps = { port: adapter, registry, packageId: PACKAGE_ID };
+const keys = JSON.parse(readFileSync(keysFile, 'utf8')) as { a?: string; b?: string };
+if (!keys.a || !keys.b) throw new Error('E2E_KEYS_FILE must contain both "a" and "b"');
+const kp = (sk: string) => Ed25519Keypair.fromSecretKey(decodeSuiPrivateKey(sk).secretKey);
+const A = kp(keys.a);
+const B = kp(keys.b);
+const addrA = normalizeAddress(A.toSuiAddress());
+const addrB = normalizeAddress(B.toSuiAddress());
 
-const h32 = (b: number) => Array(32).fill(b).map((x) => x.toString(16).padStart(2, '0')).join('');
+const client = new SuiGrpcClient({ network: 'testnet', baseUrl: 'https://fullnode.testnet.sui.io:443' });
+const adapter = new SuiGrpcChainAdapter(client);
 
-// Read current seq so the script is re-runnable: assert relative increments.
-const start = (await adapter.getChainState(CHAIN_ID)).seq;
-console.log('start seq', start);
+const BUDGET = { create: 50_000_000n, call: 30_000_000n }; // MIST; hard cap per tx is 50M
+const spent = { a: 0n, b: 0n };
 
-const r1 = await anchorSnapshot(ENTITY_ID, { manifestHash: h32(1), merkleRoot: h32(2), periodId: '2026-Q2', supersedesSeq: 0 }, deps);
-console.log('anchor#1 digest', r1.digest, 'seq', r1.seq);
-if (r1.seq !== start + 1n) throw new Error(`expected seq ${start + 1n}, got ${r1.seq}`);
+const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x instanceof Uint8Array ? '0x' + hex(x) : x), 2);
 
-// Wait for the fullnode to index tx#1 so the owned AnchorCap's new version is
-// visible before building tx#2 (avoids stale owned-object version on back-to-back txs).
-await client.core.waitForTransaction({ digest: r1.digest });
+async function run(label: string, who: 'a' | 'b', intent: ChainIntent, isv: bigint | undefined, budget: bigint, forceOnChain = false): Promise<{ digest: string; outcome: TxOutcome }> {
+  const signer = who === 'a' ? A : B;
+  const { txKind, moveCallTarget } = await buildChainTx(PACKAGE_ID, intent, isv === undefined ? {} : { chainInitialSharedVersion: isv });
+  const tx = Transaction.fromKind(txKind);
+  tx.setSender(signer.toSuiAddress());
+  tx.setGasBudget(budget);
+  let res;
+  if (forceOnChain) {
+    // signAndExecuteTransaction simulates first and refuses a transaction that would abort.
+    // To see a REAL on-chain abort, pin gas payment + price so nothing needs resolving, and execute.
+    const { objects } = await client.core.listCoins({ owner: signer.toSuiAddress() });
+    const coin = objects.sort((x, y) => (BigInt(y.balance) > BigInt(x.balance) ? 1 : -1))[0];
+    if (!coin) throw new Error('no gas coin');
+    tx.setGasPayment([{ objectId: coin.objectId, version: coin.version, digest: coin.digest }]);
+    tx.setGasPrice((await client.core.getReferenceGasPrice()).referenceGasPrice);
+    const bytes = await tx.build({ client });
+    const { signature } = await signer.signTransaction(bytes);
+    res = await client.core.executeTransaction({ transaction: bytes, signatures: [signature], include: { effects: true } });
+  } else {
+    res = await client.core.signAndExecuteTransaction({ transaction: tx, signer, include: { effects: true } });
+  }
+  const t = res.$kind === 'Transaction' ? res.Transaction : res.FailedTransaction;
+  const g = t.effects?.gasUsed;
+  const cost = g ? BigInt(g.computationCost) + BigInt(g.storageCost) - BigInt(g.storageRebate) : 0n;
+  spent[who] += cost;
+  console.log(`\n== ${label} (${who}) -> ${moveCallTarget.split('::').slice(1).join('::')}`);
+  console.log('digest', t.digest, ' gas(MIST, net)', cost.toString());
+  const outcome = await adapter.getTxOutcome(t.digest, ORIGINAL_PACKAGE_ID);
+  console.log('outcome', json(outcome));
+  return { digest: t.digest, outcome };
+}
 
-const r2 = await anchorSnapshot(ENTITY_ID, { manifestHash: h32(3), merkleRoot: h32(4), periodId: '2026-Q2', supersedesSeq: 1 }, deps);
-console.log('anchor#2 (restate) digest', r2.digest, 'seq', r2.seq);
-if (r2.seq !== start + 2n) throw new Error(`expected seq ${start + 2n}, got ${r2.seq}`);
+function expectSuccess(o: TxOutcome, what: string) {
+  if (o.status !== 'success') throw new Error(`${what}: expected success, got ${json(o)}`);
+  return o;
+}
 
-console.log('E2E OK — seq', start + 1n, 'then', start + 2n, '; link', Buffer.from(r2.link).toString('hex').slice(0, 16) + '...');
+const entityRef = deriveEntityRef('e2e:' + Date.now());
+console.log('package', PACKAGE_ID, '\na', addrA, '\nb', addrB);
+
+// 1. create chain
+const created = await run('create chain', 'a', { kind: 'createChain', entityRef, memberRef: new TextEncoder().encode('member-a') }, undefined, BUDGET.create);
+const chainEv = expectSuccess(created.outcome, 'create').events.find((e) => e.type === 'ChainCreated');
+if (!chainEv || chainEv.type !== 'ChainCreated') throw new Error('no ChainCreated event');
+const chainId = chainEv.chainId;
+console.log('chain object', chainId);
+const isv = await adapter.getChainInitialSharedVersion(chainId);
+console.log('initialSharedVersion', isv.toString());
+
+// 2. a adds b (a is the only member -> executes immediately)
+await run('propose add signer b', 'a', { kind: 'proposeAddSigner', chainObjectId: chainId, address: addrB, memberRef: new TextEncoder().encode('member-b') }, isv, BUDGET.call);
+let st: ChainState = await adapter.getChainState(chainId);
+if (st.signers.length !== 2) throw new Error(`expected 2 signers after add, got ${st.signers.length}`);
+
+// 3. a proposes an anchor
+const manifestHash = randomBytes(32);
+const merkleRoot = randomBytes(32);
+const proposed = await run('propose anchor', 'a', {
+  kind: 'proposeAnchor', chainObjectId: chainId, baseSeq: st.seq,
+  args: { manifestHash, merkleRoot, periodId: new TextEncoder().encode('2026-Q4'), supersedesSeq: 0n },
+}, isv, BUDGET.call);
+const created2 = expectSuccess(proposed.outcome, 'propose anchor').events.find((e) => e.type === 'ProposalCreated');
+if (!created2 || created2.type !== 'ProposalCreated') throw new Error('no ProposalCreated event');
+const proposalId = created2.proposalId;
+
+st = await adapter.getChainState(chainId);
+console.log('\nstate after proposing (open proposal expected):\n' + json(st));
+if (st.proposals.length !== 1 || st.proposals[0]!.id !== proposalId) throw new Error('open proposal not visible in getChainState');
+
+// 4. b approves -> executes
+const approved = await run('approve (b)', 'b', { kind: 'approve', chainObjectId: chainId, proposalId }, isv, BUDGET.call);
+expectSuccess(approved.outcome, 'approve');
+st = await adapter.getChainState(chainId);
+console.log('\nFINAL ChainState:\n' + json(st));
+if (st.seq !== 1n || !st.lastAnchor) throw new Error('expected seq 1 and lastAnchor after approval');
+if (st.lastAnchor.digest !== approved.digest) throw new Error(`lastAnchor.digest ${st.lastAnchor.digest} != anchoring tx digest ${approved.digest}`);
+console.log('lastAnchor.digest equals the approving transaction digest: OK');
+
+// 5. deliberate abort: approve a proposal id that does not exist
+const bad = await run('DELIBERATE ABORT: approve nonexistent proposal', 'b', { kind: 'approve', chainObjectId: chainId, proposalId: 999_999n }, isv, BUDGET.call, true);
+if (bad.outcome.status !== 'aborted') throw new Error('expected aborted outcome');
+
+// 6. a digest that does not exist -> waits (short bound here) then notFound
+const t0 = Date.now();
+const missing = await adapter.getTxOutcome(toBase58(randomBytes(32)), ORIGINAL_PACKAGE_ID, { timeoutMs: 2_000, pollMs: 500 });
+console.log('\nnonexistent digest ->', json(missing), `after ${Date.now() - t0} ms`);
+if (missing.status !== 'notFound') throw new Error('expected notFound');
+
+console.log('\ngas spent (MIST, net of rebate): a =', spent.a.toString(), ' b =', spent.b.toString());
+console.log('E2E OK');

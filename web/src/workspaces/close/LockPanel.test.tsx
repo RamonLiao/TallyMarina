@@ -18,6 +18,7 @@ const base = {
   restatementReason: null,
   reasonCode: null,
   anchorStaleness: null,
+  pendingReview: false,
 };
 
 describe('LockPanel', () => {

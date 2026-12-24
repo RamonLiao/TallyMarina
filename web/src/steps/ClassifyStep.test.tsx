@@ -7,7 +7,7 @@ import { ClassifyStep } from './ClassifyStep';
 import * as endpoints from '../api/endpoints';
 import type { EntityDTO, EventDTO } from '../api/types';
 
-const BASE_ENTITY: EntityDTO = { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+const BASE_ENTITY: EntityDTO = { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' };
 
 // Seeds the entity into context before rendering the component under test
 function EntitySeeder({ entity, children }: { entity: EntityDTO; children: React.ReactNode }) {

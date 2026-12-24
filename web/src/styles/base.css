@@ -185,11 +185,34 @@ p {
   .card { padding: var(--space-3); }
 }
 
+/* Phones: the wide inline paddings of the step cards, the exception summary and the empty states would leave
+   about half of a 375px screen for the content (same !important pattern as above: they override inline styles). */
+@media (max-width: 640px) {
+  .close-steps-secondary .card,
+  .close-steps-secondary .austere,
+  .exceptions-summary,
+  .exceptions-disposition { padding: var(--space-3) !important; }
+  .card.empty-state,
+  .card.empty-state-clear-seas { padding: var(--space-5) var(--space-3) !important; }
+}
+
+/* Journal table (JournalTable.tsx): it scrolls sideways inside its frame; tighter cells keep more columns in view. */
+@media (max-width: 1024px) {
+  .journal-table th,
+  .journal-table td { padding: var(--space-1) var(--space-2) !important; }
+}
+
 /* ── Exceptions workspace RWD: stack-push below 768px ──
    The list card has inline style flex:'0 0 320px'; !important is required to
    override it (same pattern as .shell-sidenav above). */
 .exceptions-back-btn {
   display: none; /* shown only on narrow via media query below */
+}
+
+/* The disposition card sticks to the bottom only while it leaves room for what it is about: with a decision form
+   and a reason panel it is ~700px tall and used to lie on top of the exception's summary and the agent proposal. */
+@media (max-width: 768px), (max-height: 1080px) {
+  .exceptions-disposition { position: static !important; }
 }
 
 @media (max-width: 768px) {
@@ -326,6 +349,38 @@ p {
 }
 .topbar-wallet { display: flex; align-items: center; }
 
+/* Proposals waiting for this viewer (PendingApprovals): ghost control like Sign-out, count pill, disclosure list. */
+.topbar-approvals { position: relative; z-index: 100; }
+.approvals-toggle {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  background: transparent; color: var(--paper);
+  border: 1px solid var(--paper-line); border-radius: var(--radius-pill);
+  font-family: var(--font-body); font-size: var(--text-sm); cursor: pointer;
+}
+.approvals-toggle:focus-visible, .approvals-item:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.approvals-count {
+  min-width: 20px; padding: 0 6px; text-align: center; border-radius: var(--radius-pill);
+  background: var(--brass-fill); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-xs);
+}
+.approvals-pop {
+  position: absolute; right: 0; top: calc(100% + var(--space-1)); width: min(360px, calc(100vw - 32px));
+  background: var(--paper-card); border: 1px solid var(--paper-line); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md); padding: var(--space-1);
+}
+.approvals-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.approvals-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+  padding: var(--space-1) var(--space-2); background: transparent; color: var(--ink);
+  border: 0; border-radius: var(--radius-sm); font-family: var(--font-body); font-size: var(--text-sm); cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.approvals-item--veto { border-left: 3px solid var(--warn); }
+.approvals-sub { color: var(--ink-soft); font-size: var(--text-xs); }
+@media (hover: hover) {
+  .approvals-item:hover { background: color-mix(in srgb, var(--brass-fill) 18%, var(--paper-card)); }
+}
+
 /* Account menu (signed-in email + Sign out); sits on the navy bar and in the mobile drawer. */
 .account-menu { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .account-menu-email {
@@ -369,6 +424,7 @@ p {
   font-size: var(--text-sm);
   min-width: 0;
   max-width: 180px;
+  text-overflow: ellipsis; /* a long company name ends in … instead of mid-letter */
   flex-shrink: 1;
 }
 .period-pill {
@@ -381,6 +437,23 @@ p {
   font-size: var(--text-sm);
 }
 
+/* 769px and up: one row, always (the "Waiting for you" control used to push the account onto a second row at
+   tablet width). Only the account email gives way: it ellipsizes, its full value stays in its title and text. */
+@media (min-width: 769px) {
+  .topbar-inner { flex-wrap: nowrap; }
+  .topbar-brand, .topbar-context, .topbar-approvals, .topbar .account-menu button { flex-shrink: 0; }
+  .topbar-wallet { min-width: 0; }
+}
+/* 769–1023px: the bar's own elements take their compact (mobile) sizes and the company select a shorter cap (its
+   full name stays in the list), so the email keeps some width. */
+@media (min-width: 769px) and (max-width: 1023px) {
+  .topbar-inner { column-gap: var(--space-2); }
+  .topbar-brand-name { font-size: var(--text-lg); }
+  .approvals-toggle { padding: 2px var(--space-2); font-size: var(--text-xs); }
+  .period-pill { padding: var(--space-1) var(--space-2); }
+  .entity-switcher { max-width: 120px; }
+}
+
 /* Mobile (single 768px breakpoint — was 640px, which left 641–768px in a
    hybrid state where the rail had stacked but the topbar had not reflowed).
    Two intentional rows: [☰ + brand] then a single-line mono meta row.
@@ -390,6 +463,8 @@ p {
   .topbar-brand { order: 1; }
   .topbar-brand-name { font-size: var(--text-lg); }
   .topbar-wallet { display: none; }
+  .topbar-approvals { order: 2; margin-left: auto; }
+  .approvals-toggle { padding: 2px var(--space-2); font-size: var(--text-xs); }
   .topbar-context {
     order: 3;
     width: 100%;
@@ -429,6 +504,11 @@ p {
     height: 1em;
     background: var(--austere-border);
   }
+}
+/* Phones: menu, brand and "Waiting for you" stay on the first of the two rows. */
+@media (max-width: 480px) {
+  .topbar-inner { column-gap: var(--space-1); }
+  .approvals-toggle { padding: 2px 10px; }
 }
 
 /* ── Mobile nav drawer (≤768px) ──

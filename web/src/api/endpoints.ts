@@ -1,7 +1,7 @@
-import { ApiClientError, fetchJson, signedFetchJson } from './client';
+import { ApiClientError, fetchJson, fetchJsonWithStatus, signedFetchJson } from './client';
 import type {
   EntityDTO, EventDTO, JournalDTO, AnchorDTO, CopilotAdvice,
-  SnapshotDTO, PrepareDTO, InclusionProof, PolicyActiveDTO,
+  SnapshotDTO, InclusionProof, PolicyActiveDTO,
   OnboardingDTO, ChallengeDTO, VerifyResultDTO,
   PolicyDocDTO, CoaRuleDTO, PolicyHistoryDTO,
   PricePointDTO, RevaluationPreviewDTO, RevaluationRunResultDTO,
@@ -10,6 +10,7 @@ import type {
   AccountDTO, MeDTO, LoginChallengeDTO,
   MembersResponse, AddressRowDTO,
   ReconciliationResponse, CloseCockpitResponse,
+  ChainViewDTO, ChainTxResultDTO, ClientIntent,
 } from './types';
 
 const enc = encodeURIComponent;
@@ -38,7 +39,7 @@ function readAddress(x: unknown): AddressRowDTO {
 }
 function readEntity(x: unknown): EntityDTO {
   need(isObj(x) && isStr(x['id']) && isStr(x['displayName'])
-    && isStrOrNull(x['chainObjectId']) && isStrOrNull(x['capObjectId']) && isStrOrNull(x['originalPackageId']));
+    && isStrOrNull(x['chainObjectId']) && isStrOrNull(x['originalPackageId']));
   return x as unknown as EntityDTO;
 }
 
@@ -104,26 +105,6 @@ export async function snapshot(entityId: string, periodId: string): Promise<Snap
   return (await fetchJson<{ snapshot: SnapshotDTO }>(`/entities/${enc(entityId)}/snapshot`, {
     method: 'POST', body: JSON.stringify({ periodId }),
   })).snapshot;
-}
-
-// 11. POST /entities/:id/anchor/prepare
-export async function prepareAnchor(
-  entityId: string,
-  body: { snapshotId: string; walletAddress: string },
-): Promise<PrepareDTO> {
-  return fetchJson(`/entities/${enc(entityId)}/anchor/prepare`, {
-    method: 'POST', body: JSON.stringify(body),
-  });
-}
-
-// 12. POST /entities/:id/anchor/confirm
-export async function confirmAnchor(
-  entityId: string,
-  body: { snapshotId: string; digest: string; expectedSeq: number },
-): Promise<AnchorDTO> {
-  return (await fetchJson<{ anchor: AnchorDTO }>(`/entities/${enc(entityId)}/anchor/confirm`, {
-    method: 'POST', body: JSON.stringify(body),
-  })).anchor;
 }
 
 // 13. GET /entities/:id/anchors?idempotencyKey=<k>
@@ -379,4 +360,40 @@ export function bindCredential(body: { address: string; nonce: string; signature
 
 export async function revokeCredential(address: string): Promise<void> {
   await fetchJson(`/auth/credentials/${enc(address)}`, { method: 'DELETE' });
+}
+
+// ---- On-chain signers: the chain view and server-built, sponsored transactions ----
+
+const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+function readChainView(x: unknown): ChainViewDTO {
+  need(isObj(x) && typeof x['enabled'] === 'boolean' && isNum(x['adminThreshold']) && isNum(x['anchorThreshold'])
+    && isList(x['signers']) && isList(x['proposals']) && isList(x['addCandidates']) && typeof x['unrecordedAnchors'] === 'boolean');
+  for (const s of x['signers'] as unknown[]) need(isObj(s) && isStr(s['address']) && typeof s['credentialRevoked'] === 'boolean');
+  for (const p of x['proposals'] as unknown[]) {
+    need(isObj(p) && isStr(p['id']) && isObj(p['action']) && isStr(p['action']['kind']) && isObj(p['proposer']) && isList(p['approvals'])
+      && isStr(p['expiresAt']) && isNum(p['votesHave']) && isNum(p['votesNeeded']));
+  }
+  for (const c of x['addCandidates'] as unknown[]) need(isObj(c) && isStr(c['address']) && isStr(c['memberAccountId']) && isStr(c['memberEmail']));
+  return x as unknown as ChainViewDTO;
+}
+
+export async function getChainView(entityId: string): Promise<ChainViewDTO> {
+  return readChainView(await fetchJson<unknown>(`/entities/${enc(entityId)}/chain`));
+}
+
+/** The server builds the transaction from the intent and has the sponsor wrap it; nothing is executed yet. */
+export async function prepareChainTx(entityId: string, body: { sender: string; intent: ClientIntent }): Promise<{ bytes: string; digest: string }> {
+  const res = await fetchJson<unknown>(`/entities/${enc(entityId)}/chain/tx`, { method: 'POST', body: JSON.stringify(body) });
+  need(isObj(res) && isStr(res['bytes']) && isStr(res['digest']) && res['bytes'] !== '' && res['digest'] !== '');
+  return { bytes: res['bytes'], digest: res['digest'] };
+}
+
+/** 200 = settled (`SUCCEEDED` with the fresh chain view); 202 = `SUBMITTED`, the chain has not confirmed yet (not an error). */
+export async function executeChainTx(entityId: string, body: { digest: string; signature: string }): Promise<ChainTxResultDTO> {
+  const { status, body: res } = await fetchJsonWithStatus<unknown>(`/entities/${enc(entityId)}/chain/tx/execute`, { method: 'POST', body: JSON.stringify(body) });
+  need(isObj(res));
+  if (status === 202 || res['status'] === 'SUBMITTED') return { status: 'SUBMITTED' };
+  need(res['status'] === 'SUCCEEDED');
+  readChainView(res['chain']);
+  return res as unknown as ChainTxResultDTO;
 }

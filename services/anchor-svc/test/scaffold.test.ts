@@ -1,16 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { AnchorError, LinkMismatchError, HASH_LEN, MAX_REF_LEN, U64_MAX } from '../src/domain/types.js';
+import { AnchorError, HASH_LEN, MAX_REF_LEN, U64_MAX } from '../src/domain/types.js';
 
 describe('anchor-svc scaffold', () => {
   it('AnchorError carries a typed code', () => {
-    const e = new AnchorError('STALE_CAP');
-    expect(e.code).toBe('STALE_CAP');
+    const e = new AnchorError('BAD_HASH_LEN');
+    expect(e.code).toBe('BAD_HASH_LEN');
     expect(e).toBeInstanceOf(Error);
     expect(e.name).toBe('AnchorError');
-  });
-  it('LinkMismatchError is a distinct error type', () => {
-    expect(new LinkMismatchError('x')).toBeInstanceOf(Error);
-    expect(new LinkMismatchError('x')).not.toBeInstanceOf(AnchorError);
   });
   it('exposes Move-aligned constants', () => {
     expect(HASH_LEN).toBe(32);

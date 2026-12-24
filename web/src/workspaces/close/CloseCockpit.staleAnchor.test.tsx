@@ -10,7 +10,7 @@ import type { CloseCockpitResponse } from '../../api/types';
 function cockpit(overrides: Partial<CloseCockpitResponse> = {}): CloseCockpitResponse {
   return {
     lights: [], status: 'OPEN', anchored: true, closeable: false, reopenCount: 1,
-    restatementReason: null, reasonCode: null, staleAnchor: true,
+    restatementReason: null, reasonCode: null, staleAnchor: true, pendingReview: false,
     anchorStaleness: { stale: true, anchoredSeq: 1, anchoredRoot: 'aabbccddeeff0011', currentRoot: 'ffee', latestSnapshotSeq: 1 },
     ...overrides,
   };

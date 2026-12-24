@@ -51,10 +51,10 @@ export function ExceptionDetail({
   };
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--s-4)' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--s-4)', overflowWrap: 'anywhere' }}>
       {/* DATA ZONE — ledger feel, no mascot (§8.4) */}
       <div
-        className="card"
+        className="card exceptions-summary"
         style={{ padding: 'var(--s-6)', background: 'var(--paper-card)' }}
       >
         <p className="mono" style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-soft)', marginTop: 0, marginBottom: 'var(--s-2)' }}>
@@ -76,7 +76,7 @@ export function ExceptionDetail({
       {/* SUGGESTION ZONE — warmer, mascot allowed (§8.5) */}
       {liveProposal && <AgentProposalCard proposal={liveProposal} exception={exception} entityId={entityId} />}
       {isClassifyReview && !liveProposal && (
-        <div style={{ display: 'grid', gap: 'var(--s-3)' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--s-3)' }}>
           <button
             className="btn-primary"
             disabled={copilot.isPending}
@@ -93,15 +93,16 @@ export function ExceptionDetail({
         </div>
       )}
 
-      {/* DISPOSITION ZONE — sticky bottom, no mascot */}
+      {/* DISPOSITION ZONE — sticky bottom (only where the viewport is tall enough, see base.css), no mascot */}
       <div
-        className="card"
+        className="card exceptions-disposition"
         style={{
           padding: 'var(--s-4)',
           background: 'var(--paper-card)',
           position: 'sticky',
           bottom: 0,
           display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr)',
           gap: 'var(--s-3)',
         }}
       >

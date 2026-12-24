@@ -25,7 +25,7 @@ const P = '2026-Q2';
 
 function mkDb(): Db {
   const db = openDb(':memory:');
-  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '', capObjectId: '', originalPackageId: '' });
+  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '', originalPackageId: '' });
   return db;
 }
 

@@ -4,6 +4,7 @@ import { EntitySwitcher } from './EntitySwitcher';
 import { PeriodPill } from './PeriodPill';
 import { NavDrawer } from './NavDrawer';
 import { AccountMenu } from './AccountMenu';
+import { PendingApprovals } from './PendingApprovals';
 
 // All layout, colour and type live in base.css .topbar* so the mobile reflow
 // is a clean media query rather than an !important fight with inline styles.
@@ -20,6 +21,7 @@ export function TopBar() {
           <EntitySwitcher />
           <PeriodPill />
         </div>
+        <PendingApprovals />
         <div className="wallet-slot topbar-wallet">
           <AccountMenu />
         </div>

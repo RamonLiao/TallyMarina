@@ -67,7 +67,7 @@ describe('buildRuleInput folds real lots (C4 Task 4)', () => {
 
   it('lotsForEvent folds persisted movements for the event wallet/coinType', () => {
     const db = openDb(':memory:');
-    insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
     // lot_movement.event_id FKs events(id) — seed the originating event.
     insertEvent(db, { id: 'open1', entityId: E, rawJson: JSON.stringify({ eventTime: '2026-04-01T00:00:00Z' }) });
     insertLotMovement(db, {

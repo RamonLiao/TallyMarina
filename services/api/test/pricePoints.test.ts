@@ -10,7 +10,7 @@ const SUI = '0x2::sui::SUI';
 
 function mkDb(): Db {
   const db = openDb(':memory:');
-  insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   return db;
 }
 

@@ -26,28 +26,30 @@ export function ClassifyStep() {
         </button>
       </div>
 
-      <div style={{ display: 'grid', gap: 'var(--s-3)' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--s-3)' }}>
         {(events ?? []).map((e) => (
           <div
             key={e.id}
             style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
               gap: 'var(--s-4)', padding: 'var(--s-3) 0', borderTop: '1px solid var(--paper-line)', minHeight: 44,
             }}
           >
-            <div>
+            {/* Takes what the bar leaves; under 320px the bar drops below. The fields wrap one by one; a 66-character
+                coinType breaks inside its field instead of widening the row. */}
+            <div style={{ flex: '1 1 min(320px, 100%)', minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 'var(--s-3)', overflowWrap: 'anywhere' }}>
               <span className="mono" style={{ fontSize: 'var(--text-base)' }}>{e.id}</span>
               {/* Safe normalized field access — carry from Task 7 */}
-              <span className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-soft)', marginLeft: 'var(--s-3)' }}>
+              <span className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-soft)' }}>
                 {String(e.normalized?.eventTime ?? '—')}
               </span>
               {(e.normalized?.amount != null || e.normalized?.coinType != null) && (
-                <span className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-soft)', marginLeft: 'var(--s-3)' }}>
+                <span className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-soft)' }}>
                   {String(e.normalized?.amount ?? '—')} {String(e.normalized?.coinType ?? '—')}
                 </span>
               )}
               {e.ai && (
-                <span className="font-body" style={{ color: 'var(--ink-soft)', marginLeft: 'var(--s-3)' }}>
+                <span className="font-body" style={{ color: 'var(--ink-soft)' }}>
                   {e.ai.eventType} · {e.ai.purpose}
                 </span>
               )}

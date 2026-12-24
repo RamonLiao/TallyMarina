@@ -10,7 +10,8 @@ export function EventCompare({ events, journal, onOpenLineage }: {
   const m = buildMatrix(events, journal);
 
   return (
-    <div className="card" style={{ overflowX: 'auto' }}>
+    // position: the visually hidden "differs" texts are absolute; without it they escape the scroller and widen the page.
+    <div className="card" style={{ position: 'relative', overflowX: 'auto' }}>
       <div className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-soft)', marginBottom: 'var(--s-3)' }}>
         Comparing {m.shown.length}{m.truncated > 0 ? ` of ${m.shown.length + m.truncated}` : ''} selected
         {m.truncated > 0 && (

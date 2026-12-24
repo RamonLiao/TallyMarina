@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEntities } from './api/hooks';
 import { CreateCompany } from './app/CreateCompany';
@@ -28,17 +28,26 @@ import { OnboardingWorkspace } from './workspaces/onboarding/OnboardingWorkspace
 import { ReportsWorkspace } from './workspaces/reports/ReportsWorkspace';
 import { SettingsWorkspace } from './workspaces/settings/SettingsWorkspace';
 import { ActionSignerBridge } from './auth/ActionSignerBridge';
+import { SigningCredentialProvider } from './signing/SigningCredentialContext';
 
 function CloseWorkspace() {
   const { step, entity, periodId } = useEntityCtx();
   // Same cockpit data CloseCockpit fetches — re-read here so AnchorStep's Freeze CTA
   // can reflect anchorStaleness (§W-F2) without prop-drilling through CloseCockpit.
   const { data: cockpit } = useCloseCockpit(entity?.id ?? null, periodId);
+  // The flow is collapsed by default; going to the anchor step from elsewhere (the pending-approvals list) opens it.
+  const [flowOpen, setFlowOpen] = useState(step === 'anchor');
+  useEffect(() => { if (step === 'anchor') setFlowOpen(true); }, [step]);
   return (
     <>
       <CloseCockpit entityId={entity?.id ?? ''} />
       {/* StepRail + steps are now SECONDARY — the cockpit is the primary landing. */}
-      <details className="close-steps-secondary" style={{ marginTop: 'var(--space-6)' }}>
+      <details
+        className="close-steps-secondary"
+        style={{ marginTop: 'var(--space-6)' }}
+        open={flowOpen}
+        onToggle={(ev) => setFlowOpen((ev.currentTarget as HTMLDetailsElement).open)}
+      >
         <summary>Step-by-step close flow</summary>
         <StepRail current={step} />
         <section data-step={step}>
@@ -158,14 +167,16 @@ function Shell() {
 export default function App() {
   return (
     <EntityProvider>
-      <ActionSignerBridge />
-      {/* NOTE: workspace state is intentionally NON-URL (Context, not routes).
-          Browser back from /app returns to the "/" landing and unmounts these
-          providers — that's by design, not a bug. */}
-      <WorkspaceProvider>
-        <AppBackground />
-        <Shell />
-      </WorkspaceProvider>
+      <SigningCredentialProvider>
+        <ActionSignerBridge />
+        {/* NOTE: workspace state is intentionally NON-URL (Context, not routes).
+            Browser back from /app returns to the "/" landing and unmounts these
+            providers — that's by design, not a bug. */}
+        <WorkspaceProvider>
+          <AppBackground />
+          <Shell />
+        </WorkspaceProvider>
+      </SigningCredentialProvider>
     </EntityProvider>
   );
 }

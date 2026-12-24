@@ -8,7 +8,7 @@ import { EntityProvider, useEntityCtx } from '../../app/EntityContext';
 function Seed({ id, name }: { id: string; name: string }) {
   const { entity, setEntity } = useEntityCtx();
   useEffect(() => {
-    setEntity({ id, displayName: name, chainObjectId: null, capObjectId: null, originalPackageId: null });
+    setEntity({ id, displayName: name, chainObjectId: null, originalPackageId: null });
   }, [id, name, setEntity]);
   return <output aria-label="selected">{entity ? entity.id : 'none'}</output>;
 }
@@ -21,6 +21,6 @@ export function renderSettings(ui: ReactElement, selectedId = 'e1', displayName 
       <EntityProvider><Seed id={selectedId} name={displayName} />{cloneElement(ui)}</EntityProvider>
     </QueryClientProvider>
   );
-  const { container, rerender } = render(tree());
-  return { qc, invalidate, container, rerender: () => rerender(tree()) };
+  const { container, rerender, unmount } = render(tree());
+  return { qc, invalidate, container, unmount, rerender: () => rerender(tree()) };
 }

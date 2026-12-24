@@ -3,14 +3,16 @@ import type { Db } from '../store/db.js';
 import type { AuthDeps } from '../auth/ports.js';
 import { accountAccess, entityAccess, fromParam } from './access.js';
 import { entityDTO } from '../store/entityStore.js';
-import { createEntity, listMembers, removeMember, parseDisplayName } from '../store/tenancyStore.js';
+import { createEntity, listMembers, parseDisplayName } from '../store/tenancyStore.js';
+import { removeMemberUnlessSigner } from '../chain/signerGuard.js';
+import type { ChainDeps } from '../chain/chainService.js';
 import { createInvitation, listOpenInvitations, revokeInvitation } from '../store/invitationStore.js';
 
-export interface TenancyRouteDeps { db: Db; auth: AuthDeps }
+export interface TenancyRouteDeps { db: Db; auth: AuthDeps; chain: ChainDeps }
 
 /** Company creation, membership and invitations. None of these routes is signed; each acts on the session account. */
 export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRouteDeps): void {
-  const { db, auth } = deps;
+  const { db, auth, chain } = deps;
   const entityScoped = { config: { access: entityAccess(fromParam('id')) } };
 
   app.post<{ Body: { displayName?: unknown } }>('/entities', { config: { access: accountAccess } }, async (req, reply) => {
@@ -35,7 +37,7 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRouteDe
   });
 
   app.delete<{ Params: { id: string; accountId: string } }>('/entities/:id/members/:accountId', entityScoped, async (req, reply) => {
-    removeMember(db, req.entityId!, req.params.accountId, req.auth!.email, auth.now());
+    await removeMemberUnlessSigner(chain, req.entityId!, req.params.accountId, req.auth!.email);
     return reply.code(204).send();
   });
 }

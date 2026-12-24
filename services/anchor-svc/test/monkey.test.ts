@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deriveEntityRef, buildAnchorArgs, resolveChain, AnchorError, type SuiChainPort } from '../src/index.js';
+import { deriveEntityRef, buildAnchorArgs } from '../src/index.js';
 
 const h32 = 'cd'.repeat(32);
 const base = { manifestHash: h32, merkleRoot: h32, periodId: '2026-Q2', supersedesSeq: 0 };
@@ -19,14 +19,5 @@ describe('anchor-svc monkey', () => {
     // Infinity / NaN rejected.
     expect(() => buildAnchorArgs({ ...base, supersedesSeq: Number.POSITIVE_INFINITY })).toThrowError(/SEQ_OUT_OF_RANGE/);
     expect(() => buildAnchorArgs({ ...base, supersedesSeq: Number.NaN })).toThrowError(/SEQ_OUT_OF_RANGE/);
-  });
-  it('tampered on-chain entity_ref is rejected even if registry id is right', async () => {
-    const reg = { 'e1': { chainObjectId: '0xc', capObjectId: '0xk' } };
-    const port: SuiChainPort = {
-      getChainState: async () => ({ entityRef: deriveEntityRef('ATTACKER'), latestLink: new Uint8Array(32), seq: 0n, capEpoch: 0n }),
-      getCapEpoch: async () => 0n,
-      execAnchor: async () => { throw new Error('should not reach'); },
-    };
-    await expect(resolveChain('e1', reg, port)).rejects.toMatchObject({ code: 'ENTITY_REF_MISMATCH' });
   });
 });

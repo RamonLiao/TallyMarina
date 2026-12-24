@@ -134,7 +134,7 @@ describe('completeness light (Task 5): real via buildRollForward', () => {
 
   async function freshApp(entityId: string): Promise<FastifyInstance & { _db: Db }> {
     const app = await buildTestApp(false);
-    insertEntity(app._db, { id: entityId, displayName: 'X', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: entityId, displayName: 'X', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, entityId);
     registerTestAsset(app._db, entityId, SUI, 0);
     return app;

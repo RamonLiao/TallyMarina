@@ -11,7 +11,7 @@ export function CopilotDock({
     <aside
       aria-label="AI Copilot dock"
       className="card copilot-dock"
-      style={{ padding: 'var(--s-4)', position: 'sticky', top: 'var(--s-4)', width: 360, alignSelf: 'flex-start' }}
+      style={{ padding: 'var(--s-4)', position: 'sticky', top: 'var(--s-4)', width: 360, maxWidth: '100%', alignSelf: 'flex-start', overflowWrap: 'anywhere' }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s-2)', marginBottom: 'var(--s-3)' }}>
         <Mascot pose={loading ? 'thinking' : pose} size={40} />
@@ -27,7 +27,7 @@ export function CopilotDock({
       )}
 
       {advice && !loading && (
-        <div style={{ display: 'grid', gap: 'var(--s-4)', marginTop: 'var(--s-3)' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--s-4)', marginTop: 'var(--s-3)' }}>
           <section>
             <h3 style={{ margin: '0 0 var(--s-1)', fontSize: 'var(--text-sm)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--ink-soft)' }}>Explanation</h3>
             <p className="font-body" style={{ margin: 0, fontSize: 'var(--text-base)' }}>{advice.explanation}</p>

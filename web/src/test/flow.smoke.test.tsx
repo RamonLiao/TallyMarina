@@ -13,9 +13,25 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from '../App';
 import * as endpoints from '../api/endpoints';
+import { chainView, meSigner } from './chainFixtures';
+import { GOOGLE_CRED } from '../signing/testUtils';
 
-const signAndExecute = vi.fn().mockResolvedValue({ digest: '0xDIGEST' });
-vi.mock('../wallet/useWallet', () => ({ useWallet: () => ({ address: '0xwallet', walletName: 'Slush', external: true, signAndExecute }) }));
+// The signing credential is the account's Google sign-in, ready to sign (no real wallet in jsdom). Built inline: the
+// factory cannot import the test helpers, which import this very module.
+vi.mock('../signing/SigningCredentialContext', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../signing/SigningCredentialContext')>();
+  const google = { address: `0x${'1'.repeat(64)}`, kind: 'zklogin' as const, label: 'Google sign-in · 0x1111…1111' };
+  const value = {
+    credential: google, status: 'ready' as const, available: [google], select: () => {}, loaded: true,
+    restore: async () => {}, signPersonalMessage: async () => ({ signature: 'S' }), signSponsoredBytes: async () => ({ signature: 'SIG' }),
+  };
+  return {
+    ...actual,
+    SigningCredentialProvider: ({ children }: { children: React.ReactNode }) => (
+      <actual.SigningCredentialContext.Provider value={value}>{children}</actual.SigningCredentialContext.Provider>
+    ),
+  };
+});
 // Stub dapp-kit to inert nodes — jsdom has no real wallet extension
 vi.mock('@mysten/dapp-kit-react/ui', () => ({ ConnectButton: () => <button>Connect</button> }));
 // AppProviders wraps with DAppKitProvider — stub it to a pass-through so no real gRPC client
@@ -27,10 +43,12 @@ vi.mock('@mysten/dapp-kit-react', () => ({
   DAppKitProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   // App mounts ActionSignerBridge, which reads these; no connected account here.
   useDAppKit: () => ({}),
+  // The signing credential provider (mounted by App) lists the registered wallets.
+  useWallets: () => [],
   useCurrentAccount: () => null,
 }));
 
-const entity = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' };
+const entity = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' };
 
 // Fresh QueryClient per test to avoid singleton state bleed from appQueryClient
 function freshQC() {
@@ -50,12 +68,14 @@ beforeEach(() => {
     { id: 'j1', eventId: 'e1', idempotencyKey: 'k1', leafHash: '0xabc1234567', je: { idempotencyKey: 'k1', lineageHash: '0xL', reversalOf: null, lines: [{ account: 'A', side: 'DEBIT', amountMinor: '10', origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: null }] } },
   ]);
   vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
-  vi.spyOn(endpoints, 'prepareAnchor').mockResolvedValue({ txKind: 'IR', expectedSeq: 1, chainId: '0xC', capId: '0x266e' });
-  vi.spyOn(endpoints, 'confirmAnchor').mockResolvedValue({ id: 'a1', snapshotId: 's1', seq: 1, link: '0xLINK', digest: '0xDIGEST', explorerUrl: 'https://suiscan.xyz/testnet/tx/0xDIGEST', anchoredAt: 't', merkleRoot: null, periodId: '', leafCount: 0 });
+  // One signer: anchoring is one step. The chain view and the sponsored transaction are the server's; the credential signs.
+  vi.spyOn(endpoints, 'getChainView').mockResolvedValue(chainView({ signers: [meSigner({ address: GOOGLE_CRED.address })] }));
+  vi.spyOn(endpoints, 'prepareChainTx').mockResolvedValue({ bytes: 'BYTES', digest: 'DIGEST' });
+  vi.spyOn(endpoints, 'executeChainTx').mockResolvedValue({
+    status: 'SUCCEEDED', chain: chainView(),
+    anchor: { id: 'a1', snapshotId: 's1', seq: 1, link: '0xLINK', digest: '0xDIGEST', explorerUrl: 'https://suiscan.xyz/testnet/tx/0xDIGEST', anchoredAt: 't', proposalId: '1', preparer: GOOGLE_CRED.address, approvers: [GOOGLE_CRED.address], legacy: false },
+  });
   vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
-  // Reset mock fn state (restoreAllMocks only restores spies)
-  signAndExecute.mockClear();
-  signAndExecute.mockResolvedValue({ digest: '0xDIGEST' });
 });
 
 it('drives ingest → classify → review → journal → anchor end-to-end', async () => {
@@ -78,10 +98,11 @@ it('drives ingest → classify → review → journal → anchor end-to-end', as
   await userEvent.click(await screen.findByRole('button', { name: /snapshot & anchor/i }));
   // Anchor step: freeze snapshot
   await userEvent.click(await screen.findByRole('button', { name: /freeze snapshot/i }));
-  // Anchor on-chain
+  // Anchor on-chain: one signer, so one step; the server builds the transaction from the intent, the credential signs it
   await userEvent.click(await screen.findByRole('button', { name: /anchor on-chain/i }));
-  // Wallet must have been called with the txKind from prepareAnchor
-  await waitFor(() => expect(signAndExecute).toHaveBeenCalledWith('IR'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign and anchor' }));
+  await waitFor(() => expect(endpoints.prepareChainTx).toHaveBeenCalledWith(entity.id, expect.objectContaining({ intent: { kind: 'proposeAnchor', snapshotId: 's1' } })));
+  await waitFor(() => expect(endpoints.executeChainTx).toHaveBeenCalledTimes(1));
   // Celebration screen confirms successful anchor
   await screen.findByText(/Anchored on-chain/i);
 });

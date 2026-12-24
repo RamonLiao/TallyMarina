@@ -76,7 +76,7 @@ async function adoptAsu(app: FastifyInstance, entityId: string, asu202308Applies
 // / 110000 (Q3) for SUI, plus incidental USDC lots from the swaps' consideration leg (exercises
 // the coin-scoped tie-out / exclusion paths — see rollForward.ts's digitalAssetsClosingForCoins).
 async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }, entityId: string): Promise<void> {
-  insertEntity(app._db, { id: entityId, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(app._db, { id: entityId, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   addTestMember(app._db, entityId);
   registerTestAsset(app._db, entityId, SUI, 0);
   registerTestAsset(app._db, entityId, USDC, 0);
@@ -109,7 +109,7 @@ describe('buildRollForward', () => {
   it('IFRS 軌 → notApplicable=true, reason="IFRS", identitiesOk=true（裁決 6）', async () => {
     const app = await buildTestApp(false);
     const E = 'e-ifrs';
-    insertEntity(app._db, { id: E, displayName: 'IfrsCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'IfrsCo', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     // default seeded policy is IFRS (policyStore.SEED_POLICY_DOC) — no PATCH needed.
     const rf = buildRollForward(app._db, E, Q2);
@@ -156,7 +156,7 @@ describe('buildRollForward', () => {
   it('gains/losses 拆列：升值期 gains>0 losses=0；貶值期反之（sign-split）', async () => {
     const app = await buildTestApp(false);
     const E = 'e-signsplit';
-    insertEntity(app._db, { id: E, displayName: 'SignCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'SignCo', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
 
@@ -198,7 +198,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-empty-lot';
     const fullSui = canonicalCoinType(SUI);
-    insertEntity(app._db, { id: E, displayName: 'EmptyLotCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'EmptyLotCo', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     await adoptAsu(app, E, { [fullSui]: true }); // flagged ASU-applicable, but zero lot_movement/lot_valuation rows exist
     const rf = buildRollForward(app._db, E, Q2);
@@ -215,7 +215,7 @@ describe('buildRollForward', () => {
   it('未知 valuation reason（非白名單、非 DISPOSAL_RELEASE）→ buildRollForward throw（final review Minor #6：fail-loud, not silent fold）', async () => {
     const app = await buildTestApp(false);
     const E = 'e-unknown-reason';
-    insertEntity(app._db, { id: E, displayName: 'UnknownReasonCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'UnknownReasonCo', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
 
@@ -249,7 +249,7 @@ describe('buildRollForward', () => {
   it('identity①（per-coin GL tie，dual-review 外部輪）：把某 coin 的一筆 DigitalAssets JE 挪到別 account → 只有該 coin 的 row identityOk=false，另一 coin true（mutation：舊 fold 恆真式對此攻擊必過，故先紅）', async () => {
     const app = await buildTestApp(false);
     const E = 'e-percoin';
-    insertEntity(app._db, { id: E, displayName: 'PerCoinCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'PerCoinCo', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
     registerTestAsset(app._db, E, USDC, 0);
@@ -291,7 +291,7 @@ describe('buildRollForward', () => {
   it('空期（無該類資產活動）→ rows=[]、identitiesOk=true', async () => {
     const app = await buildTestApp(false);
     const E = 'e-empty';
-    insertEntity(app._db, { id: E, displayName: 'EmptyCo', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'EmptyCo', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     await adoptAsu(app, E, {}); // US_GAAP, but no coin flagged ASU-applicable
     const rf = buildRollForward(app._db, E, Q2);

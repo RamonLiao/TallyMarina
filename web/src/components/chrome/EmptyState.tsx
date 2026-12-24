@@ -88,7 +88,7 @@ export function EmptyState({
 
   return (
     <div
-      className="card"
+      className="card empty-state"
       style={{
         padding: 'var(--s-12)',
         textAlign: 'center',

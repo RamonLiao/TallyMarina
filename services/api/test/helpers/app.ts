@@ -169,8 +169,6 @@ export async function buildTestApp(
   if (seedFixture) {
     seed(db, {
       entityId: TEST_ENTITY_ID,
-      entityChainId: '0xchain',
-      entityCapId: '0xcap',
       originalPackageId: '0xpkg',
     }, fixture as FixtureBundle);
     seedDemoAddresses(db, TEST_ENTITY_ID, Date.now());

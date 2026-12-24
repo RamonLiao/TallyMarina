@@ -58,14 +58,15 @@ export function SourceTable({ data, onVerified }: { data: OnboardingDTO; onVerif
           return (
             <tr key={s.wallet}>
               <td
+                data-label="Wallet source"
                 className="td--mono"
                 title={s.wallet}
                 onClick={() => navigator.clipboard?.writeText(s.wallet)}
               >
                 {trunc(s.wallet)}{s.isDemoOwned ? ' (you)' : ''}
               </td>
-              <td>{s.eventCount}</td>
-              <td>
+              <td data-label="Events">{s.eventCount}</td>
+              <td data-label="Ownership">
                 {s.ownership.verified
                   ? <span className="ob-badge ob-badge--verified">VERIFIED</span>
                   : <span className="ob-badge ob-badge--unverified">UNVERIFIED</span>}
@@ -83,9 +84,9 @@ export function SourceTable({ data, onVerified }: { data: OnboardingDTO; onVerif
         })}
         {data.unlistedVerified.map((u) => (
           <tr key={u.wallet}>
-            <td className="td--mono" title={u.wallet}>{trunc(u.wallet)}</td>
-            <td>—</td>
-            <td>
+            <td data-label="Wallet source" className="td--mono" title={u.wallet}>{trunc(u.wallet)}</td>
+            <td data-label="Events">—</td>
+            <td data-label="Ownership">
               <span className="ob-badge ob-badge--verified">VERIFIED</span>{' '}
               <span className="ob-tag">unlisted</span>
             </td>

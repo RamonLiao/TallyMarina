@@ -1,6 +1,13 @@
 import { createDAppKit, type WalletInitializer } from '@mysten/dapp-kit-core';
 import { enokiWalletsInitializer } from '@mysten/enoki';
-import { SuiJsonRpcClient, getJsonRpcFullnodeUrl } from '@mysten/sui/jsonRpc';
+import { SuiGrpcClient } from '@mysten/sui/grpc';
+
+// The public fullnodes no longer serve JSON-RPC ("Method not found", no CORS headers). gRPC-web is served
+// from the same hosts with CORS open, and is what the API and anchor service already use.
+const GRPC_URL = {
+  testnet: 'https://fullnode.testnet.sui.io:443',
+  mainnet: 'https://fullnode.mainnet.sui.io:443',
+} as const;
 
 // Google sign-in is an Enoki wallet. The only place the two env vars are read; when either is
 // missing the app still boots (landing works) and the login page reports the configuration error.
@@ -30,8 +37,7 @@ const walletInitializers: WalletInitializer[] = enokiConfigured
 export const dAppKit = createDAppKit({
   networks: ['testnet', 'mainnet'] as const,
   defaultNetwork: (import.meta.env.VITE_SUI_NETWORK as 'testnet' | 'mainnet') ?? 'testnet',
-  createClient: (network) =>
-    new SuiJsonRpcClient({ url: getJsonRpcFullnodeUrl(network), network }),
+  createClient: (network) => new SuiGrpcClient({ network, baseUrl: GRPC_URL[network] }),
   walletInitializers,
 });
 

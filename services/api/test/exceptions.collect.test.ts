@@ -8,7 +8,7 @@ import { collectExceptions } from '../src/exceptions/collect.js';
 const LOW = 0.85;
 function mkDb(): Db {
   const db = openDb(':memory:');
-  insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '', capObjectId: '', originalPackageId: '' });
+  insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '', originalPackageId: '' });
   return db;
 }
 // a raw event the rules engine cannot post (unknown type) → RULES_FAILED when APPROVED

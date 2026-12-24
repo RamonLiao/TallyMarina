@@ -1,14 +1,11 @@
 /**
- * demo-e2e.ts — drives the full close-the-period pipeline in-process.
+ * demo-e2e.ts — drives the close-the-period pipeline in-process:
+ * classify → decide → run-rules → snapshot.
  *
- * Prerequisites for the FULL write path (anchor on-chain):
- *   SUI_PK   — Sui private key (suiprivkey… bech32) of the wallet that owns:
- *                - AnchorCap 0xaa1f65d8a2238ec0012d14413ee069207fa493274a71c53129a322489c8e8a73
- *                - enough SUI gas (faucet: https://faucet.testnet.sui.io)
- *
- * If SUI_PK is absent, the script runs every step up to anchor/prepare (read-only)
- * and exits with a clear message. No private key is needed to verify the full
- * classify → decide → run-rules → snapshot → prepare pipeline.
+ * Anchoring is NOT part of this script any more (1b): a snapshot is anchored through an on-chain
+ * proposal that a company signer signs with their own credential and the server sponsors
+ * (POST /entities/:id/chain/tx → sign → /chain/tx/execute). The server never holds a signing key,
+ * so there is no server-side anchoring step to drive from here.
  *
  * Run:
  *   npx tsx services/api/scripts/demo-e2e.ts
@@ -30,21 +27,12 @@ import { lotsForEvent } from '../src/http/lotsForEvent.js';
 import { getActivePolicy, getActiveCoaMapping, toResolvedPolicySet, buildCoaMappingFromRules } from '../src/store/policyStore.js';
 import { evaluate, leafHash, type JournalEntry } from '../src/deps/rulesEngine.js';
 import { buildSnapshot, InMemorySnapshotRepo } from '../src/deps/snapshotSvc.js';
-import { prepareAnchor, confirmAnchor } from '../src/http/anchorService.js';
 import { makeGeminiClient } from '../src/ai/geminiClient.js';
 import { classifyEvent } from '../src/ai/classify.js';
-import { makeEntityMutex } from '@subledger/anchor-svc';
-import { makeGrpcAdapter } from '../src/grpcClient.js';
-import { Transaction } from '@mysten/sui/transactions';
 import type { FixtureBundle } from '../src/deps/ingestion.js';
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
-
-  const hasSigner = !!cfg.suiPk;
-  if (!hasSigner) {
-    console.warn('[demo-e2e] SUI_PK not set — will run read-only pipeline up to anchor/prepare and skip sign+execute.');
-  }
 
   const db = openDb(':memory:');
   const fixturePath = join(
@@ -53,8 +41,6 @@ async function main(): Promise<void> {
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as FixtureBundle;
   seed(db, {
     entityId: cfg.entityId,
-    entityChainId: cfg.entityChainId,
-    entityCapId: cfg.entityCapId,
     originalPackageId: cfg.anchorOriginalPackageId,
   }, fixture);
   console.log('[demo-e2e] DB seeded');
@@ -180,56 +166,7 @@ async function main(): Promise<void> {
   });
   console.log(`[demo-e2e] snapshot ${snapId} (seq=${auditSnapshot.seq}, leaves=${auditSnapshot.leafCount})`);
 
-  // ── 5. Wire gRPC adapter ──
-  const { adapter, grpc, walletAddress } = makeGrpcAdapter(cfg);
-  if (!walletAddress) {
-    // Read-only: still call prepareAnchor to confirm the on-chain state reads work
-    console.warn('[demo-e2e] No signer — calling prepareAnchor in read-only mode (walletAddress spoofed from cap owner)');
-    let ownerAddr: string;
-    try {
-      ownerAddr = await adapter.getCapOwner(cfg.entityCapId);
-      console.log(`[demo-e2e] cap owner (read from chain): ${ownerAddr}`);
-    } catch (e) {
-      console.error('[demo-e2e] getCapOwner failed:', e);
-      console.warn('[demo-e2e] Pipeline halted at cap-owner read. Remaining steps require SUI_PK.');
-      return;
-    }
-    const mutex = makeEntityMutex();
-    const prep = await prepareAnchor(
-      { db, adapter, mutex, cfg },
-      { entityId: cfg.entityId, snapshotId: snapId, walletAddress: ownerAddr },
-    );
-    console.log(`[demo-e2e] prepareAnchor OK — expectedSeq=${prep.expectedSeq} chainId=${prep.chainId}`);
-    console.log('[demo-e2e] ⚠️  SUI_PK not set — skipping sign+execute+confirm. Set SUI_PK to run the full write path.');
-    return;
-  }
-
-  const mutex = makeEntityMutex();
-  const ad = { db, adapter, mutex, cfg };
-
-  // ── 6. prepare ──
-  const prep = await prepareAnchor(ad, { entityId: cfg.entityId, snapshotId: snapId, walletAddress });
-  console.log(`[demo-e2e] prepareAnchor OK — expectedSeq=${prep.expectedSeq}`);
-
-  // ── 7. sign + execute ──
-  const tx = Transaction.from(prep.txKind);
-  const { Ed25519Keypair } = await import('@mysten/sui/keypairs/ed25519');
-  const { decodeSuiPrivateKey } = await import('@mysten/sui/cryptography');
-  const { secretKey } = decodeSuiPrivateKey(cfg.suiPk!);
-  const keypair = Ed25519Keypair.fromSecretKey(secretKey);
-
-  const result = await grpc.signAndExecuteTransaction({ transaction: tx, signer: keypair });
-  const digest = (result as Record<string, unknown>)?.['digest'] as string | undefined;
-  if (!digest) throw new Error('no digest from signAndExecuteTransaction');
-  console.log(`[demo-e2e] signed+executed digest=${digest}`);
-
-  // ── 8. confirm ──
-  const anchor = await confirmAnchor(ad, { entityId: cfg.entityId, snapshotId: snapId, digest, expectedSeq: prep.expectedSeq });
-  console.log(`\n✅ ANCHORED`);
-  console.log(`   seq        : ${anchor.seq}`);
-  console.log(`   link       : ${anchor.link}`);
-  console.log(`   digest     : ${anchor.digest}`);
-  console.log(`   explorer   : ${anchor.explorerUrl}`);
+  console.log('[demo-e2e] FROZEN. Anchoring is done by a company signer through the chain routes (proposal, sponsored gas).');
 }
 
 main().then(() => process.exit(0)).catch((e) => { console.error('[demo-e2e] FATAL:', e); process.exit(1); });

@@ -11,7 +11,7 @@ import { useEntities, useEvents } from './hooks';
 import { createAppQueryClient } from './queryClient';
 
 const gone = () => new ApiClientError('ENTITY_NOT_FOUND', 'no entity e1', 404);
-const entity = { id: 'e1', displayName: 'Acme', chainObjectId: null, capObjectId: null, originalPackageId: null };
+const entity = { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null };
 const tick = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 
 afterEach(() => { vi.restoreAllMocks(); focusManager.setFocused(undefined); });

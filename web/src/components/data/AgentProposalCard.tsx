@@ -21,7 +21,7 @@ export function AgentProposalCard({ proposal, exception, entityId }: {
     <div style={{
       border: '1px dashed color-mix(in srgb, var(--brass) 45%, transparent)',
       borderRadius: 'var(--r-sm)', padding: 'var(--s-4)', background: 'var(--paper-card)',
-      display: 'grid', gap: 'var(--s-3)',
+      display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--s-3)', overflowWrap: 'anywhere',
     }}>
       <span style={{ fontSize: 'var(--text-xs)', letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--brass)', fontWeight: 700 }}>
         Agent proposal · not applied
@@ -42,7 +42,7 @@ export function AgentProposalCard({ proposal, exception, entityId }: {
         </p>
       )}
       <div style={{ display: 'flex', gap: 'var(--s-2)', flexWrap: 'wrap' }}>
-        <button className="btn-primary" disabled={pending} onClick={() => accept.mutate(proposal.id)}>
+        <button className="btn-primary" style={{ whiteSpace: 'normal' }} disabled={pending} onClick={() => accept.mutate(proposal.id)}>
           Accept — {proposal.action} as {proposal.reasonCode}
         </button>
         <button disabled={pending} onClick={() => setRejecting((v) => !v)} style={{

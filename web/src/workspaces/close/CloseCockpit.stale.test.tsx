@@ -18,6 +18,7 @@ function cockpit(overrides: Partial<CloseCockpitResponse> = {}): CloseCockpitRes
     status: 'OPEN', anchored: false, closeable: false, reopenCount: 0,
     restatementReason: null, reasonCode: null, staleAnchor: false,
     anchorStaleness: null,
+    pendingReview: false,
     ...overrides,
   };
 }

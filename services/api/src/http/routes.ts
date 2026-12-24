@@ -7,6 +7,9 @@ import type { SuiGrpcChainAdapter } from '@subledger/anchor-svc';
 import { ApiError, toEnvelope, entityNotFound, eventNotFound, exceptionNotFound, proposalNotFound } from './errors.js';
 import { accountAccess, entityAccess, fromParam, fromQuery, fromBody, fromEventParam, fromExceptionParam, fromProposalParam } from './access.js';
 import type { AuthDeps } from '../auth/ports.js';
+import type { ChainPort, GasSponsorPort } from '../chain/ports.js';
+import { registerChainRoutes } from '../chain/chainRoutes.js';
+import { unavailableSponsor } from '../chain/enokiSponsor.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 import { registerTenancyRoutes } from './tenancyRoutes.js';
@@ -49,7 +52,7 @@ import { buildLotsDTO } from '../lots/dto.js';
 import { evaluate, buildMerkle, leafHash, inclusionProof, eventTypeSchema, type JournalEntry } from '../deps/rulesEngine.js';
 import { buildSnapshot } from '../deps/snapshotSvc.js';
 import { SqliteSnapshotRepo } from '../store/sqliteSnapshotRepo.js';
-import { prepareAnchor, confirmAnchor, type AnchorServiceDeps } from './anchorService.js';
+import { toAnchorDTO } from './anchorService.js';
 import { SnapshotError } from '@subledger/snapshot-svc';
 import {
   getActivePolicy, getActiveCoaMapping, toResolvedPolicySet, buildCoaMappingFromRules, PolicyPersistenceError,
@@ -86,6 +89,10 @@ export interface RouteDeps {
   classifyClient: GeminiClient;
   copilotClient: GeminiClient;
   anchorAdapter: SuiGrpcChainAdapter;
+  /** Chain reads for the signer-governance routes; defaults to anchorAdapter (which implements it). */
+  chain?: ChainPort;
+  /** Pays gas for chain transactions; absent = refuses (503 SPONSOR_UNAVAILABLE), never a stand-in. */
+  sponsor?: GasSponsorPort;
   // Optional to mirror anchorAdapter: existing route tests construct RouteDeps without a live
   // gRPC client and never exercise the asset-registration path, which is the only consumer.
   // The POST /assets handler guards on its presence (see routes.ts anchorAdapter precedent).
@@ -319,8 +326,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   registerAuthRoutes(app, { db, auth: deps.auth, cookieSecure: deps.cookieSecure });
-  registerTenancyRoutes(app, { db, auth: deps.auth });
+  const chainDeps = {
+    db, cfg, chain: deps.chain ?? deps.anchorAdapter, sponsor: deps.sponsor ?? unavailableSponsor,
+    mutex: deps.mutex, now: () => new Date(deps.auth.now()),
+  };
+  registerTenancyRoutes(app, { db, auth: deps.auth, chain: chainDeps });
   registerAddressRoutes(app, { db, auth: deps.auth });
+  registerChainRoutes(app, chainDeps);
 
   // GET /policy/active — persisted policy (spec §5). ?entity is required (400 from the access
   // resolver), same as the write endpoints and /policy/history.
@@ -770,7 +782,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     try {
       const rawJson = JSON.stringify(req.body.event);
-      const { eventId, periodId } = ingestEvent(db, req.params.id, rawJson);
+      const { eventId, periodId, duplicate } = ingestEvent(db, req.params.id, rawJson);
+      // The same event sent again: answered with the one already stored, 200 rather than 201 — nothing was created.
+      if (duplicate) return reply.code(200).send({ eventId, periodId, duplicate: true });
       return reply.code(201).send({ eventId, periodId });
     } catch (err) {
       if (err instanceof PeriodLockedError) {
@@ -1481,9 +1495,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const { manifest: candidate } = buildMerkle(jes);
       const prev = getLatestSnapshot(db, req.params.id, periodId);
       if (prev && prev.merkleRoot === candidate.merkleRoot) {
-        // Fail loud: a non-FROZEN existing row (already ANCHORED) must NOT be returned as a
-        // freshly-freezable snapshot — the UI would offer Anchor and prepare would then 409.
-        if (prev.status !== 'FROZEN') {
+        // Fail loud: an already ANCHORED row must NOT be returned as a freshly-freezable
+        // snapshot — the UI would offer Anchor and prepare would then 409. A PENDING_REVIEW row
+        // (1b: its anchor proposal awaits approval) is the same content, returned as it stands.
+        if (prev.status !== 'FROZEN' && prev.status !== 'PENDING_REVIEW') {
           throw new ApiError(409, 'ALREADY_ANCHORED', `snapshot ${prev.id} is ${prev.status}; the period is already anchored`);
         }
         return {
@@ -1523,39 +1538,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         },
       };
     });
-  });
-
-  // 11. POST /entities/:id/anchor/prepare
-  app.post<{ Params: { id: string }; Body: { snapshotId?: string; walletAddress?: string; manifestHash?: string; merkleRoot?: string } }>('/entities/:id/anchor/prepare', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
-    const b = req.body ?? {};
-    if (!b.snapshotId || !b.walletAddress) {
-      throw new ApiError(400, 'VALIDATION', 'snapshotId and walletAddress are required');
-    }
-    // Anti-tamper: hashes are always derived server-side from the snapshot row. Reject any client-supplied hash.
-    if (b.manifestHash || b.merkleRoot) {
-      throw new ApiError(400, 'CLIENT_HASH_REJECTED', 'manifestHash and merkleRoot must not be supplied by the client; they are read from the server snapshot');
-    }
-    if (!deps.anchorAdapter) {
-      throw new ApiError(502, 'CHAIN_UNREACHABLE', 'SUI gRPC client not configured');
-    }
-    const ad: AnchorServiceDeps = { db, adapter: deps.anchorAdapter, mutex: deps.mutex, cfg };
-    return prepareAnchor(ad, { entityId: req.params.id, snapshotId: b.snapshotId, walletAddress: b.walletAddress });
-  });
-
-  // 12. POST /entities/:id/anchor/confirm
-  app.post<{ Params: { id: string }; Body: { snapshotId?: string; digest?: string; expectedSeq?: number } }>('/entities/:id/anchor/confirm', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
-    const b = req.body ?? {};
-    if (!b.snapshotId || !b.digest || typeof b.expectedSeq !== 'number') {
-      throw new ApiError(400, 'VALIDATION', 'snapshotId, digest, expectedSeq are required');
-    }
-    if (!deps.anchorAdapter) {
-      throw new ApiError(502, 'CHAIN_UNREACHABLE', 'SUI gRPC client not configured');
-    }
-    const ad: AnchorServiceDeps = { db, adapter: deps.anchorAdapter, mutex: deps.mutex, cfg };
-    const anchor = await confirmAnchor(ad, {
-      entityId: req.params.id, snapshotId: b.snapshotId, digest: b.digest, expectedSeq: b.expectedSeq,
-    });
-    return { anchor };
   });
 
   // Reconciliation Workspace (Phase 1 A-3)
@@ -1616,14 +1598,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const snap = getSnapshot(db, r.snapshotId);
       const latestSeq = snap ? getLatestSnapshotSeq(db, req.params.id, snap.periodId) : 0;
       return {
-        id: r.id, snapshotId: r.snapshotId, seq: r.seq, link: r.link,
-        digest: r.digest, explorerUrl: r.explorerUrl, anchoredAt: r.anchoredAt,
+        ...toAnchorDTO(r, cfg.anchorOriginalPackageId),
         merkleRoot: snap?.merkleRoot ?? null,
         periodId: snap?.periodId ?? '',
         leafCount: snap?.leafCount ?? 0,
         superseded: snap != null && snap.seq < latestSeq,
       };
-    });
+      // Seqs restart on the 1b chain: legacy rows (old chain) come first, so the last row is the latest anchor.
+    }).sort((a, b) => Number(b.legacy) - Number(a.legacy));
     let proof = null;
     const key = req.query.idempotencyKey;
     if (key) {

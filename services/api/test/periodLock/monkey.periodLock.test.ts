@@ -73,8 +73,6 @@ beforeEach(async () => {
   db = openDb(':memory:');
   seed(db, {
     entityId: cfg.entityId,
-    entityChainId: cfg.entityChainId,
-    entityCapId: cfg.entityCapId,
     originalPackageId: cfg.anchorOriginalPackageId,
   }, fixture as FixtureBundle);
   // D14: the fixture's RECEIPT (2026-06-01) and PAYMENT (2026-06-02) events require

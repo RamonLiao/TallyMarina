@@ -28,7 +28,7 @@ beforeEach(async () => {
   const db = openDb(':memory:');
   // openDb's ensurePolicySeed ran before this entity existed; insert it then re-run so
   // /policy/active (which now requires the entity + a persisted policy row) has both.
-  insertEntity(db, { id: cfg.entityId, displayName: 'Acme', chainObjectId: '0xchain', capObjectId: '0xcap', originalPackageId: '0xpkg' });
+  insertEntity(db, { id: cfg.entityId, displayName: 'Acme', chainObjectId: '0xchain', originalPackageId: '0xpkg' });
   ensurePolicySeed(db);
   app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,

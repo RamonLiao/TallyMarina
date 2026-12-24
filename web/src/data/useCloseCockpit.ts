@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CloseCockpitResponse } from '../api/types';
 import { ApiClientError } from '../api/client';
 import { getCloseCockpit } from '../api/endpoints';
+import { onChainActionDone } from './cockpitSignal';
 
 interface FetchedState {
   entityId: string | null;
@@ -45,6 +46,8 @@ export function useCloseCockpit(entityId: string | null, periodId: string) {
   }, [entityId, periodId]);
 
   useEffect(() => { void refetch(); }, [refetch]);
+  // A chain action of this company completed: what the cockpit shows (awaiting review, anchored) may have changed.
+  useEffect(() => onChainActionDone((id) => { if (id === entityId) void refetch(); }), [entityId, refetch]);
 
   // Render-time gate: expose data/error only when the stored (entityId, periodId)
   // matches the current pair. This fires on every render so the moment either

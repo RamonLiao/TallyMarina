@@ -22,7 +22,7 @@ const E = 'acme:pilot-001';
 let app: FastifyInstance;
 beforeEach(async () => {
   const db = openDb(':memory:');
-  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0x1', capObjectId: '0x2', originalPackageId: '0x3' });
+  insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' });
   app = buildSessionApp({ db, cfg, classifyClient: stub, copilotClient: stub, anchorAdapter: null as never, mutex: { run: (_k: string, fn: () => Promise<never>) => fn() } } as never);
   await app.ready();
 });

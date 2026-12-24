@@ -99,7 +99,7 @@ function jeLinesOf(db: Db, eventId: string): Array<{ account: string; side: stri
 describe('realized/unrealized split survives a rerun after a partial disposal (ledger follow-up, pre-TB)', () => {
   it('second 50% disposal after [reval → 50% disposal → rerun] reclassifies HALF the true P&L bucket (10000), not the ratio-misattributed 9000', async () => {
     const app = await buildTestApp(false);
-    insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+    insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
     registerTestAsset(app._db, E, USDC, 0);

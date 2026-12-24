@@ -115,6 +115,22 @@ it('a 404 MEMBER_NOT_FOUND on removing someone else does not deselect the compan
   expect(screen.getByLabelText('selected')).toHaveTextContent('e1');
 });
 
+it.each([
+  ['listed', 'this member is a signer of the company chain; remove all their addresses on chain first'],
+  ['pending', 'a pending proposal would make this member a signer of the company chain; withdraw or let it expire first'],
+])('removing or leaving is refused while on the signer list (%s): the server sentence is shown as it is and the company stays selected', async (_n, message) => {
+  setup();
+  const remove = vi.spyOn(endpoints, 'removeMember').mockRejectedValue(new ApiClientError('MEMBER_IS_SIGNER', message, 409));
+  await userEvent.click(await screen.findByRole('button', { name: 'Remove bob@x.co' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm Remove bob@x.co' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(message);
+  await userEvent.click(screen.getByRole('button', { name: 'Leave company' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm Leave company' }));
+  await waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole('alert')).toHaveTextContent(message);
+  expect(screen.getByLabelText('selected')).toHaveTextContent('e1');
+});
+
 it('renders an email containing markup as text, never as elements', async () => {
   vi.spyOn(endpoints, 'listMembers').mockResolvedValue({
     members: [{ accountId: 'a1', email: '<img src=x onerror=alert(1)>@x.co', joinedAt: '2026-12-01T00:00:00.000Z' }],

@@ -6,7 +6,7 @@ import { insertLotMovement, listLotMovements, foldRemainingLots, acquireLotSeq }
 
 function mkDb(): Db {
   const db = openDb(':memory:');
-  insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '0xc', capObjectId: '0xk', originalPackageId: '0xp' });
+  insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
   insertEvent(db, { id: 'ev1', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-01-01T00:00:00Z' }) });
   insertEvent(db, { id: 'ev2', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-02-01T00:00:00Z' }) });
   insertEvent(db, { id: 'ev3', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-03-01T00:00:00Z' }) });

@@ -19,9 +19,10 @@ export interface ApiConfig {
   anchorPackageId: string;
   anchorOriginalPackageId: string;
   entityId: string;
-  entityChainId: string;
-  entityCapId: string;
-  suiPk?: string;
+  /** Enoki private key used ONLY to sponsor gas. Absent -> the app boots and chain writes answer SPONSOR_UNAVAILABLE. */
+  enokiSponsorKey?: string;
+  /** How long a prepared (sponsored) chain transaction may stay unsigned before it is written off as NOT_LANDED and no longer handed to the sponsor. One already handed over is written off LANDING_GRACE_MS (chainService) later. The default is the sponsor's measured acceptance window (design §8 V6). */
+  chainTxTtlSeconds: number;
   geminiApiKey: string;
   aiModelClassify: string;
   aiModelCopilot: string;
@@ -66,6 +67,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   if (!Number.isFinite(triageMaterialityThreshold) || triageMaterialityThreshold <= 0) {
     throw new Error(`TRIAGE_MATERIALITY_THRESHOLD must be a positive number, got ${triageMatRaw}`);
   }
+  const ttlRaw = env['CHAIN_TX_TTL_SECONDS'];
+  const chainTxTtlSeconds = ttlRaw === undefined || ttlRaw === '' ? 60 : Number(ttlRaw);
+  if (!Number.isInteger(chainTxTtlSeconds) || chainTxTtlSeconds <= 0) {
+    throw new Error(`CHAIN_TX_TTL_SECONDS must be a positive integer, got ${ttlRaw}`);
+  }
   const memModeRaw = env['TRIAGE_MEMORY_MODE'];
   const memMode = (memModeRaw === undefined || memModeRaw === '' ? 'off' : memModeRaw) as string;
   if (!['off', 'local', 'memwal'].includes(memMode)) {
@@ -104,9 +110,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     anchorPackageId: req(env, 'ANCHOR_PACKAGE_ID'),
     anchorOriginalPackageId: req(env, 'ANCHOR_ORIGINAL_PACKAGE_ID'),
     entityId: req(env, 'ENTITY_ID'),
-    entityChainId: req(env, 'ENTITY_CHAIN_ID'),
-    entityCapId: req(env, 'ENTITY_CAP_ID'),
-    suiPk: env['SUI_PK'] && env['SUI_PK'] !== '' ? env['SUI_PK'] : undefined,
+    enokiSponsorKey: env['ENOKI_SPONSOR_KEY'] && env['ENOKI_SPONSOR_KEY'] !== '' ? env['ENOKI_SPONSOR_KEY'] : undefined,
+    chainTxTtlSeconds,
     geminiApiKey: req(env, 'GEMINI_API_KEY'),
     aiModelClassify: req(env, 'AI_MODEL_CLASSIFY'),
     aiModelCopilot: req(env, 'AI_MODEL_COPILOT'),

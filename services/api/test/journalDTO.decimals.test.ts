@@ -55,7 +55,7 @@ let db: Db;
 
 beforeEach(async () => {
   db = openDb(':memory:');
-  insertEntity(db, { id: ENTITY, displayName: 'E1', chainObjectId: '0xc', capObjectId: '0xcap', originalPackageId: '0xpkg' });
+  insertEntity(db, { id: ENTITY, displayName: 'E1', chainObjectId: '0xc', originalPackageId: '0xpkg' });
   // Register SUI only (canonical long form). USDC deliberately left unregistered.
   insertAssetIfAbsent(db, {
     entityId: ENTITY, coinType: SUI_LONG, decimals: 9, symbol: 'SUI', displayName: 'Sui',
