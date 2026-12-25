@@ -7,10 +7,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { LightMyRequestResponse } from 'fastify';
 import type { Db } from '../../src/store/db.js';
 import type { GeminiClient } from '../../src/ai/geminiClient.js';
-import { buildTestApp, stubClassifyClient, type TestApp } from '../helpers/app.js';
+import { addTestMember, buildTestApp, stubClassifyClient, type TestApp } from '../helpers/app.js';
 import { seedSnapshot } from '../helpers.js';
 import { answer, C, monthsOf, SUI, type Months } from '../helpers/month.js';
-import { lockThrough } from '../helpers/periods.js';
+import { lockThrough, withPeriods } from '../helpers/periods.js';
+import { insertEntity } from '../../src/store/entityStore.js';
 import { encodeReconBreakId } from '../../src/reconciliation/breakId.js';
 import { collectBreaks } from '../../src/reconciliation/collect.js';
 import { getReconDisposition } from '../../src/store/reconBreakStore.js';
@@ -251,6 +252,54 @@ describe('reconciliation counts the month it is asked about', () => {
     const may = await get('reconciliation?periodId=2026-05');
     expect(may.rows).toEqual([expect.objectContaining({ wallet: '0xw', coinType: SUI, breakMinor: '1000000000', material: true, statement: 'NONE' })]);
     expect((await get('reconciliation?periodId=2026-06')).rows).toEqual([]);
+  });
+
+  const lockAnswer = async () => answer(await c.lock('2026-05'));
+  const decideBreak = () => c.post(`recon-breaks/${encodeURIComponent(BREAK)}/disposition`, { periodId: '2026-05', state: 'dismissed', reasonCode: 'timing' });
+
+  // WHY: with no statement the zero is compared with nothing. "It nets out" is the reason a person has to give, not the program.
+  it('without a statement, a coin received and paid out again must be explained before the lock', async () => {
+    await c.receipt('2026-05-10T00:00:00Z');
+    await c.arrive('2026-05-11T00:00:00Z', { eventType: 'DIGITAL_ASSET_PAYMENT', economicPurpose: 'VENDOR_PAYMENT' });
+    for (const day of ['2026-05-10', '2026-05-11']) await c.price(day);
+    await c.classify();
+    expect((await ok(c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
+
+    const may = await get('reconciliation?periodId=2026-05');
+    expect(may.rows).toEqual([expect.objectContaining({ breakMinor: '0', material: true, statement: 'NONE' })]);
+    expect(may.summary).toMatchObject({ balanced: 0, material: 1, blockingMaterial: 1 });
+    expect((await c.cockpit('2026-05')).lights.filter((l) => l.status === 'red').map((l) => l.key)).toEqual(['recon']);
+    expect(await lockAnswer()).toEqual([409, 'LIGHTS_NOT_GREEN']);
+    // The freeze asks again, for a month that got locked some other way.
+    lockThrough(db, C, '2026-05');
+    expect(answer(await c.post('snapshot', { periodId: '2026-05' }))).toEqual([409, 'RECON_BREAKS_BLOCKING']);
+    db.prepare('DELETE FROM period_lock WHERE entity_id = ?').run(C);
+
+    await ok(decideBreak());
+    expect((await get('reconciliation?periodId=2026-05')).summary).toMatchObject({ balanced: 0, blockingMaterial: 0 });
+    expect(await lockAnswer()).toEqual([200, undefined]);
+  });
+
+  it('without a statement, the smallest net amount must be explained too', async () => {
+    entry('2026-05', { qty: '1' });
+    expect((await get('reconciliation?periodId=2026-05')).rows).toEqual([expect.objectContaining({ breakMinor: '1', material: true })]);
+    expect(await lockAnswer()).toEqual([409, 'LIGHTS_NOT_GREEN']);
+    await ok(decideBreak());
+    expect(await lockAnswer()).toEqual([200, undefined]);
+  });
+
+  it('with a statement, a coin that nets to the stated balance is balanced and needs no decision', async () => {
+    const id = 'opening-lot-recon-test:entity'; // its June statement: opening 300000000, closing 300000000, tolerance 0
+    insertEntity(db, { id, displayName: 'x', chainObjectId: null, originalPackageId: null });
+    withPeriods(db, id);
+    addTestMember(db, id);
+    const line = (side: string) => ({ account: 'DigitalAssets', side, amountMinor: '7', origCoinType: '0xface::tok::TOK', origQtyMinor: '5' });
+    db.prepare("INSERT INTO events (id, entity_id, raw_json, status, period_id) VALUES ('ev-s', ?, '{\"wallet\":\"0xopenwallet\"}', 'POSTED', '2026-06')").run(id);
+    db.prepare(`INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id)
+      VALUES ('je-s', ?, 'ev-s', ?, 'k-s', 'h', '2026-06')`).run(id, JSON.stringify({ lines: [line('DEBIT'), line('CREDIT')] }));
+    const r = (await ok(app.inject({ method: 'GET', url: `/entities/${id}/reconciliation?periodId=2026-06` }))).json() as Record<string, any>;
+    expect(r.rows).toEqual([expect.objectContaining({ breakMinor: '0', material: false, statement: 'MOCK', control: { debitMinor: '5', creditMinor: '5', legs: 2 } })]);
+    expect(r.summary).toMatchObject({ balanced: 1, material: 0, blockingMaterial: 0 });
   });
 
   it('a month with a statement does not say it has none', () => {

@@ -250,7 +250,8 @@ function reconDTO(db: Db, entityId: string, periodId: string, liveWallet: string
   // own predicate. Counting `open` alone hid deferred breaks: the badge read 0 while the freeze
   // route still 409'd.
   const blockingMaterial = rows.filter((r) => r.material && blocksClose(r.disposition)).length;
-  const balanced = rows.filter((r) => BigInt(r.breakMinor) === 0n).length;
+  // Nothing is balanced against a statement that does not exist.
+  const balanced = rows.filter((r) => r.statement !== 'NONE' && BigInt(r.breakMinor) === 0n).length;
   // Registry tally (call site 4): assets whose scale we do not know. Counted separately from
   // `material` because it is orthogonal to both materiality and disposition — see
   // unregisteredAssetBlockers. The UI renders this as its own badge / suppresses controls.

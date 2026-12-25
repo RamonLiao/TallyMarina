@@ -24,6 +24,7 @@ export interface ReconBreak {
   statementMinor: string; breakMinor: string; thresholdMinor: string;
   /** 'NONE' = there is no statement for this month, so statementMinor '0' is a placeholder, not a stated balance. */
   statement: 'MOCK' | 'NONE';
+  /** A person must decide this row before the month can lock. */
   material: boolean;
   control: { debitMinor: string; creditMinor: string; legs: number };
 }
@@ -73,7 +74,8 @@ export function collectBreaks(db: Db, entityId: string, periodId: string): Recon
     const abs = brk < 0n ? -brk : brk;
     // material = a nonzero break at or above threshold. A zero break is always balanced,
     // even when threshold === 0 (zero-tolerance still requires an actual difference).
-    const material = abs > 0n && abs >= threshold;
+    // Without a statement there is nothing to balance against: whatever moved must be explained, also when it nets to zero.
+    const material = loaded === null ? ctl.debit > 0n || ctl.credit > 0n : abs > 0n && abs >= threshold;
     const asset = getAssetDecimals(db, entityId, coinType);
     const breakMinor = brk.toString();
     out.push({
