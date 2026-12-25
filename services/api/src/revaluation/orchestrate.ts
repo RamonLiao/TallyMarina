@@ -18,7 +18,8 @@
 // - Replay gate (contract #6): latestRun with identical fingerprints AND identical policy
 //   version → 409 REVAL_ALREADY_CURRENT.
 // - Rerun (contract #7): reversal JE per old `reval:` JE (Dr/Cr swapped, key bound to the
-//   OLD run id) → supersedeValuationsOfRun (seq>0 only) → new run, all in ONE transaction.
+//   OLD run id) → supersedeValuationsOfRun (seq>0 only; on GAAP_FV not for lots
+//   sold out since) → new run, all in ONE transaction.
 //   `reval-open:` JEs are NOT reversed: the pinned reversal key `reval-rev:${oldRunId}:
 //   ${coinType}` would collide with the `reval:` reversal of the same coin, and the
 //   cumulative-effect transition is permanent by the same D6 invariant that keeps seq-0
@@ -244,16 +245,17 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
   // resurrect a skip into a reversal.
   const coinByRemainingLot = new Map(ctx.lots.map((l) => [l.lotId, l.coinType]));
   const reverseCoins = new Set<string>();
+  const soldOut: string[] = []; // not reversed, so not superseded either
   if (ctx.latest) {
     for (const lotId of valuedLotIdsOfRun(db, ctx.entityId, ctx.latest.id)) {
       const coin = coinByRemainingLot.get(lotId);
-      if (coin !== undefined) reverseCoins.add(coin);
+      if (coin !== undefined) reverseCoins.add(coin); else soldOut.push(lotId);
     }
   }
   const reversalJes = ctx.latest
     ? reversalDrafts(db, ctx.entityId, ctx.latest, reverseCoins, coinByRemainingLot)
     : [];
-  if (ctx.latest) supersedeValuationsOfRun(db, ctx.latest.id, run.id);
+  if (ctx.latest) supersedeValuationsOfRun(db, ctx.latest.id, run.id, soldOut);
 
   // Contract #2: entity-level, not per-lot. seq-0 rows are permanent (never superseded), so
   // this read is stable across reruns and immune to the supersede above.

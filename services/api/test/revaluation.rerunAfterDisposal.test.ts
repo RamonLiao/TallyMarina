@@ -277,7 +277,7 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
     return { run2, run3: rr.body.runId! };
   }
 
-  it('series D (decision regression guard) — two old lots of the same coin, one FULLY disposed: the SURVIVING sibling keeps the coin in the reversal set (reversal fires; disposed lot superseded; its release survives)', async () => {
+  it('series D (decision regression guard) — two old lots of the same coin, one FULLY disposed: the SURVIVING sibling keeps the coin in the reversal set (reversal fires; the disposed lot keeps its valuation and its release)', async () => {
     // This is the mutation guard for the lot-level DECISION: a naive "skip if any lot of this
     // coin was disposed" would wrongly drop lot B's reversal → reversalJe null here. It asserts
     // ONLY the decision + supersession bookkeeping; the reversal AMOUNT invariant is pinned
@@ -287,9 +287,9 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
 
     // Coin stayed in the reversal set because lot B (an old-run-valued lot) survives.
     expect(reversalJe(app._db)).not.toBeNull();
-    // Lot A (disposed) run2 REVALUE row is superseded by run3; lot A's release row survives.
+    // Lot A (disposed) was not reversed, so its run2 REVALUE row stays live, and so does its release row.
     const aRows = db_lvRows(app._db, 'OPEN-open-sui');
-    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBe(run3);
+    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBeNull();
     expect(aRows.find((r) => r.reason === 'DISPOSAL_RELEASE')!.superseded_by).toBeNull();
     // Lot B got a fresh reval row under run3.
     const bRows = db_lvRows(app._db, 'OPEN-open-sui-b');
@@ -320,10 +320,11 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
     const revDa = rev.lines.find((l) => l.account === 'DigitalAssets')!;
     expect(revDa).toMatchObject({ side: 'CREDIT', amountMinor: '20000' });
 
-    // Bookkeeping unchanged by the amount fix: lot A's run2 REVALUE superseded by run3, its
-    // release survives; lot B gets a fresh run3 reval row.
+    // Lot A's live rows close it at zero: opening +20000, run2 +20000, release −40000 (its cost, 100000, left with the
+    // swap). Superseding the run2 row, which nothing reversed, would leave −20000 on a lot with no units.
     const aRows = db_lvRows(app._db, 'OPEN-open-sui');
-    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBe(run3);
+    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBeNull();
+    expect(aRows.filter((r) => r.superseded_by === null).reduce((t, r) => t + BigInt(r.delta_minor), 0n)).toBe(0n);
     expect(aRows.find((r) => r.reason === 'DISPOSAL_RELEASE')!.superseded_by).toBeNull();
     const bRows = db_lvRows(app._db, 'OPEN-open-sui-b');
     expect(bRows.find((r) => r.reason === 'REVALUE' && r.run_id === run3)).toBeTruthy();

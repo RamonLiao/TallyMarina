@@ -218,10 +218,14 @@ export function awaitsRerun(db: Db, entityId: string, periodId: string, lotIds: 
 // guard is the entire enforcement of that invariant; removing it would let a routine
 // re-valuation run silently erase the ASU-2023-08 opening baseline.
 // On the cost tracks the run's write-down goes together with the part of it that disposals released (releaseImpairment).
-export function supersedeValuationsOfRun(db: Db, runId: string, byRunId: string): number {
+// GAAP_FV: `soldOut` are the lots of the run with no units left. The rerun neither reverses nor books anything for them
+// (their value went into the disposal's entry), so their rows stay live next to the release that closes them: the pair is
+// what keeps such a lot at zero, and what the roll-forward shows as the month's gain or loss on the units before the sale.
+export function supersedeValuationsOfRun(db: Db, runId: string, byRunId: string, soldOut: string[] = []): number {
   const result = db.prepare(
-    "UPDATE lot_valuation SET superseded_by = ? WHERE run_id = ? AND seq > 0 AND (reason != 'DISPOSAL_RELEASE' OR basis != 'GAAP_FV')",
-  ).run(byRunId, runId);
+    `UPDATE lot_valuation SET superseded_by = ? WHERE run_id = ? AND seq > 0 AND (basis != 'GAAP_FV'
+       OR (reason != 'DISPOSAL_RELEASE' AND lot_id NOT IN (SELECT value FROM json_each(?))))`,
+  ).run(byRunId, runId, JSON.stringify(soldOut));
   return result.changes;
 }
 
