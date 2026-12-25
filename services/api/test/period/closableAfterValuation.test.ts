@@ -479,6 +479,34 @@ describe('two lots cannot share one id across wallets or coins', () => {
     expect(co.ledger()).toBe(100n);
   });
 
+  describe('a swap of a coin into itself with the digest and index of the receipt it sells', () => {
+    const intoItself = { considerationAsset: SUI, considerationQtyMinor: minor(9), considerationDecimals: 9 };
+
+    it('is refused with its reason; the next event posts, and the month locks once it is dismissed', async () => {
+      const co = await Company.open('IFRS_COST');
+      await co.priceDay('2026-05', 10);
+      await co.post('2026-05', receipt(10));
+      const id = await co.queue('2026-05', { ...sale(10, A), ...SAME, ...intoItself });
+      const next = await co.queue('2026-05', { quantityMinor: minor(5) });
+      expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ posted: 1, skipped: 1 });
+      expect([co.status(id), co.status(next)]).toEqual(['AUTO', 'POSTED']);
+      expect(co.ledger()).toBe(15n * 10n);
+      expect(await co.reasons('2026-05')).toEqual([[id, 'ARRIVAL_INTO_LOT_BEING_SOLD']]);
+      await co.revalue('2026-05', 10);
+      expect((await co.c.light('2026-05', 'classification')).status).toBe('red');
+      await dismiss(co, '2026-05', id);
+      await co.lock('2026-05');
+    });
+
+    it('with its own index it posts', async () => {
+      const co = await Company.open('IFRS_COST');
+      await co.priceDay('2026-05', 10);
+      await co.post('2026-05', receipt(10));
+      await co.post('2026-05', { ...sale(10, A), ...SAME, eventIndex: 1, ...intoItself });
+      expect(co.ledger()).toBe(9n * 10n);
+    });
+  });
+
   it('the other lot is sold out: its id is still taken', async () => {
     const co = await Company.open('IFRS_COST');
     await co.priceDay('2026-05', 10);

@@ -11,6 +11,8 @@ import { latestValuationForLot } from '../store/revaluationStore.js';
  *   come from the transaction (receipt, swap, gas rebate), the payload's own event id (opening lot) or the source lot (move).
  * - Units entering a lot id that has units, or had them, in another wallet or coin would make two lots of one id. Movements
  *   are kept per wallet and coin, valuations per lot id, so the two would read each other's valuations.
+ * - Units entering a lot the same event takes units from (a coin swapped for itself under its receipt's own identity) would
+ *   be two movements under one key.
  * - A move between own wallets out of such a lot is refused by the engine too, on lots read before the write. This is
  *   asked inside it.
  */
@@ -21,5 +23,7 @@ export function valuedLotRefusal(db: Db, ev: EventRow, movements: LotMovement[])
   const type = ev.finalEventType ?? (JSON.parse(ev.rawJson) as { eventType?: unknown }).eventType;
   if (type === 'INTERNAL_TRANSFER' && movements.some((m) => leaving(m) && valued(m))) return 'REVALUED_LOT_NON_SWAP_DISPOSAL';
   if (movements.some((m) => !leaving(m) && taken.get(ev.entityId, m.lotId, m.wallet, m.coinType))) return 'LOT_ID_USED_IN_ANOTHER_WALLET_OR_COIN';
+  const from = new Set(movements.filter(leaving).map((m) => m.lotId));
+  if (movements.some((m) => !leaving(m) && from.has(m.lotId))) return 'ARRIVAL_INTO_LOT_BEING_SOLD';
   return movements.some((m) => !leaving(m) && valued(m)) ? 'ARRIVAL_INTO_REVALUED_LOT' : null;
 }
