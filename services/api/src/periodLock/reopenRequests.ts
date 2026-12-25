@@ -13,11 +13,13 @@ export interface ReopenRequestRow {
   requestedByAccount: string; requestedBy: string; requestedAt: number;
   decidedByAccount: string | null; decidedBy: string | null; decidedAt: number | null;
   separation: Separation | null; membersRemovedSinceLock: string[] | null; // null unless APPROVED
+  membersJoinedSinceLock: string[] | null; // null = not recorded, [] = checked, nobody
 }
 export interface Actor { accountId: string; email: string }
 
 function map(r: Record<string, unknown>): ReopenRequestRow {
   const removed = r.members_removed_json as string | null;
+  const joined = r.members_joined_json as string | null;
   return {
     id: r.id as string, entityId: r.entity_id as string, periodId: r.period_id as string,
     status: r.status as ReopenRequestStatus, reasonCode: r.reason_code as ReopenReasonCode,
@@ -29,6 +31,7 @@ function map(r: Record<string, unknown>): ReopenRequestRow {
     decidedAt: (r.decided_at as number | null) ?? null,
     separation: (r.separation as Separation | null) ?? null,
     membersRemovedSinceLock: removed === null ? null : (JSON.parse(removed) as string[]),
+    membersJoinedSinceLock: joined === null ? null : (JSON.parse(joined) as string[]),
   };
 }
 
@@ -54,13 +57,14 @@ function loadOpen(db: Db, entityId: string, requestId: string): ReopenRequestRow
 /** Writes the decision only while the request is still OPEN, so it can be decided once. */
 function decide(db: Db, requestId: string, d: {
   status: Exclude<ReopenRequestStatus, 'OPEN'>; actor: Actor; now: number;
-  separation: Separation | null; membersRemoved: string[] | null;
+  separation: Separation | null; membersRemoved: string[] | null; membersJoined: string[] | null;
 }): void {
   const { changes } = db.prepare(
-    `UPDATE reopen_request SET status=?, decided_by_account=?, decided_by=?, decided_at=?, separation=?, members_removed_json=?
+    `UPDATE reopen_request SET status=?, decided_by_account=?, decided_by=?, decided_at=?, separation=?, members_removed_json=?, members_joined_json=?
      WHERE id=? AND status='OPEN'`,
   ).run(d.status, d.actor.accountId, d.actor.email, d.now, d.separation,
-        d.membersRemoved === null ? null : JSON.stringify(d.membersRemoved), requestId);
+        d.membersRemoved === null ? null : JSON.stringify(d.membersRemoved),
+        d.membersJoined === null ? null : JSON.stringify(d.membersJoined), requestId);
   if (changes !== 1) throw closed(requestId);
 }
 
@@ -70,6 +74,19 @@ function removedSince(db: Db, entityId: string, lockedAt: number): string[] {
     `SELECT subject_email AS email FROM membership_log
      WHERE entity_id = ? AND action IN ('remove','leave') AND at >= ? ORDER BY id`,
   ).all(entityId, new Date(lockedAt).toISOString()) as { email: string }[];
+  return [...new Set(rows.map((r) => r.email))];
+}
+
+/**
+ * Which of the requester and the approver joined at or after the current lock, oldest join first, each once. Read from
+ * the log, not `membership`: whoever has left again has no row there.
+ */
+export function joinedSinceLock(db: Db, req: ReopenRequestRow, approverEmail: string): string[] {
+  const lockedAt = getPeriodLock(db, req.entityId, req.periodId).lockedAt ?? 0;
+  const rows = db.prepare(
+    `SELECT subject_email AS email FROM membership_log
+     WHERE entity_id = ? AND action = 'accept' AND at >= ? AND subject_email IN (?, ?) ORDER BY id`,
+  ).all(req.entityId, new Date(lockedAt).toISOString(), req.requestedBy, approverEmail) as { email: string }[];
   return [...new Set(rows.map((r) => r.email))];
 }
 
@@ -127,6 +144,7 @@ export function approveReopenRequest(
     decide(db, req.id, {
       status: 'APPROVED', actor: a.actor, now: a.now, separation,
       membersRemoved: removedSince(db, a.entityId, lockedAt),
+      membersJoined: joinedSinceLock(db, req, a.actor.email),
     });
     let lock: PeriodLockRow;
     try {
@@ -157,7 +175,7 @@ export function closeReopenRequest(
     assertMember(db, a.entityId, a.actor.accountId);
     decide(db, req.id, {
       status: req.requestedByAccount === a.actor.accountId ? 'WITHDRAWN' : 'DECLINED',
-      actor: a.actor, now: a.now, separation: null, membersRemoved: null,
+      actor: a.actor, now: a.now, separation: null, membersRemoved: null, membersJoined: null,
     });
     out = byId(db, req.id);
   })();

@@ -68,3 +68,24 @@ describe('separation columns on an existing database', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('the joined-after-lock column on an existing database', () => {
+  // WHY: approvals made before this change were never checked; they must stay NULL and survive the upgrade.
+  it('a reopen_request table from before the column keeps its rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reopen-joined-'));
+    try {
+      const path = join(dir, 'legacy.db');
+      const old = openDb(path);
+      seed(old);
+      insertRequest(old, 'ror_1', 'APPROVED');
+      old.exec('ALTER TABLE reopen_request DROP COLUMN members_joined_json');
+      const before = old.prepare('SELECT * FROM reopen_request').get() as Record<string, unknown>;
+      old.close();
+
+      const db = openDb(path);
+      expect(db.prepare('SELECT * FROM reopen_request').get()).toEqual({ ...before, members_joined_json: null });
+      db.close();
+      openDb(path).close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

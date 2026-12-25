@@ -59,7 +59,7 @@ async function signed(who: Who, o: InjectOptions): Promise<LightMyRequestRespons
   return submit(who, o, prep.json() as { nonce: string; statement: string });
 }
 
-interface Dto { id: string; status: string; requestedBy: string; decidedBy: string | null; separation: string | null; membersRemovedSinceLock: string[] | null }
+interface Dto { id: string; status: string; requestedBy: string; decidedBy: string | null; separation: string | null; membersRemovedSinceLock: string[] | null; membersJoinedSinceLock: string[] | null }
 const code = (r: LightMyRequestResponse) => (r.json() as { error?: { code?: string } }).error?.code;
 const errMessage = (r: LightMyRequestResponse) => (r.json() as { error: { message: string } }).error.message;
 async function file(who: Who = a, payload: unknown = BODY, entityId = E): Promise<Dto> {
@@ -68,7 +68,7 @@ async function file(who: Who = a, payload: unknown = BODY, entityId = E): Promis
   expect(r.body).not.toContain('acc_');
   return (r.json() as { request: Dto }).request;
 }
-interface View { requests: Dto[]; viewer: { isRequester: boolean; approvalWouldBe: string | null } }
+interface View { requests: Dto[]; viewer: { isRequester: boolean; approvalWouldBe: string | null; joinedSinceLock: string[] } }
 async function view(who: Who, periodId = P): Promise<View> {
   const r = await send(who, { method: 'GET', url: `${base()}?periodId=${periodId}` });
   expect(r.statusCode, r.body).toBe(200);
@@ -299,15 +299,15 @@ describe('tenancy', () => {
 });
 
 describe('GET viewer: the server says what this account may do', () => {
-  const none = { isRequester: false, approvalWouldBe: null };
+  const none = { isRequester: false, approvalWouldBe: null, joinedSinceLock: [] };
 
   it('requester and other member of a two-member company; nothing open', async () => {
     const b = await join_('b@x.test');
     lock();
     expect(await view(a)).toEqual({ requests: [], viewer: none });
     const r = await file();
-    expect((await view(a)).viewer).toEqual({ isRequester: true, approvalWouldBe: null });
-    expect((await view(b)).viewer).toEqual({ isRequester: false, approvalWouldBe: 'SEPARATED' });
+    expect((await view(a)).viewer).toEqual({ isRequester: true, approvalWouldBe: null, joinedSinceLock: [] });
+    expect((await view(b)).viewer).toEqual({ isRequester: false, approvalWouldBe: 'SEPARATED', joinedSinceLock: [] });
     await signed(b, decideReq(r.id, 'approve'));
     const after = await view(a);
     expect(after.viewer).toEqual(none);
@@ -318,7 +318,7 @@ describe('GET viewer: the server says what this account may do', () => {
   it('the only member is told the approval will be SINGLE_MEMBER', async () => {
     lock();
     await file();
-    expect((await view(a)).viewer).toEqual({ isRequester: true, approvalWouldBe: 'SINGLE_MEMBER' });
+    expect((await view(a)).viewer).toEqual({ isRequester: true, approvalWouldBe: 'SINGLE_MEMBER', joinedSinceLock: [] });
   });
 
   // WHY: a single-member warning here would be wrong — the request came from someone else.
@@ -327,7 +327,37 @@ describe('GET viewer: the server says what this account may do', () => {
     lock();
     await file(b);
     expect((await send(a, { method: 'DELETE', url: `/entities/${E}/members/${b.accountId}` })).statusCode).toBe(204);
-    expect((await view(a)).viewer).toEqual({ isRequester: false, approvalWouldBe: 'SEPARATED' });
+    expect((await view(a)).viewer).toEqual({ isRequester: false, approvalWouldBe: 'SEPARATED', joinedSinceLock: [] });
+  });
+});
+
+describe('who joined after the lock', () => {
+  /** A real invitation and first login: join_ writes no log entry, so it would prove nothing here. */
+  async function invited(email: string): Promise<Who> {
+    const r = await app.inject({ method: 'POST', url: `/entities/${E}/invitations`, payload: { email } });
+    expect(r.statusCode, r.body).toBeLessThan(300);
+    return { ...(await loginAs(app, { email })), email };
+  }
+
+  it('the approver is warned before approving, and the record names them afterwards', async () => {
+    lock();
+    const r = await file();
+    const b = await invited('b@x.test');
+    expect((await view(b)).viewer).toEqual({ isRequester: false, approvalWouldBe: 'SEPARATED', joinedSinceLock: [b.email] });
+    const ok = await signed(b, decideReq(r.id, 'approve'));
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect((ok.json() as { request: Dto }).request.membersJoinedSinceLock).toEqual([b.email]);
+    expect((await view(a)).requests[0]!.membersJoinedSinceLock).toEqual([b.email]);
+  });
+
+  // WHY: the list is what accuses; the browser must not be able to empty it.
+  it('a list sent in the approve body changes nothing', async () => {
+    lock();
+    const r = await file();
+    const b = await invited('b@x.test');
+    const ok = await signed(b, decideReq(r.id, 'approve', E, { membersJoinedSinceLock: [] }));
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect((await view(a)).requests[0]!.membersJoinedSinceLock).toEqual([b.email]);
   });
 });
 

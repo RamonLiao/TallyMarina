@@ -199,7 +199,10 @@ export function ReopenSection({ entityId, periodId, status, reopenCount, onChang
           {confirming !== null && (
             <div className="reopen-confirm">
               <SignConfirm
-                detail={VERBS[confirming].detail(open.requestedBy, periodId)}
+                detail={VERBS[confirming].detail(open.requestedBy, periodId) + (
+                  confirming === 'approve' && data.viewer.joinedSinceLock.length
+                    ? ` The record will show who joined after the lock: ${data.viewer.joinedSinceLock.join(', ')}.` : ''
+                )}
                 confirmLabel={VERBS[confirming].confirm}
                 confirmVariant={confirming === 'approve' ? 'primary' : 'danger'}
                 phase={busy ? 'signing' : 'idle'}
@@ -244,6 +247,12 @@ function HistoryList({ rows }: { rows: ReopenRequestDTO[] }) {
           <p className="reopen-meta reopen-meta--pre">{r.restatementReason}</p>
           {r.separation === 'SEPARATED' && <p className="reopen-meta">Separated</p>}
           {r.separation === 'SINGLE_MEMBER' && <p className="reopen-single">{SINGLE_MARK}</p>}
+          {!!r.membersJoinedSinceLock?.length && (
+            <p className="reopen-text">Joined after the lock: {r.membersJoinedSinceLock.join(', ')}</p>
+          )}
+          {r.status === 'APPROVED' && r.membersJoinedSinceLock === null && (
+            <p className="reopen-text">Joins after the lock were not recorded</p>
+          )}
           {!!r.membersRemovedSinceLock?.length && (
             <p className="reopen-text">Members removed since the lock: {r.membersRemovedSinceLock.join(', ')}</p>
           )}

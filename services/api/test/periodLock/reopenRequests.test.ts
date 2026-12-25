@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../../src/store/db.js';
 import { addMember, removeMember } from '../../src/store/tenancyStore.js';
-import { createInvitation } from '../../src/store/invitationStore.js';
+import { acceptInvitationsForEmail, createInvitation } from '../../src/store/invitationStore.js';
 import { getPeriodLock, lockPeriod, reopenPeriod } from '../../src/periodLock/store.js';
 import {
   approveReopenRequest, closeReopenRequest, countMembers, createReopenRequest, listReopenRequests,
@@ -23,6 +23,11 @@ beforeEach(() => {
 });
 
 const join = (who = B, entityId = 'e1') => addMember(db, entityId, who.accountId, 1);
+/** A join the way it really happens: only an accepted invitation writes the membership log. */
+const accept = (who: typeof A, now: number, entityId = 'e1') => {
+  createInvitation(db, entityId, who.email, 'seed@x.test', now);
+  acceptInvitationsForEmail(db, who.accountId, who.email, now);
+};
 const lock = (now = 1000, entityId = 'e1') =>
   lockPeriod(db, { entityId, periodId: 'P1', lightsSnapshot: '{}', lockedBy: A.email, now });
 const request = (actor = A, now = 2000, entityId = 'e1') => createReopenRequest(db, {
@@ -62,7 +67,7 @@ describe('reopen requests', () => {
     const out = approve(r.id);
     expect(out.request).toEqual({
       ...r, status: 'APPROVED', decidedByAccount: B.accountId, decidedBy: B.email, decidedAt: 3000,
-      separation: 'SEPARATED', membersRemovedSinceLock: [],
+      separation: 'SEPARATED', membersRemovedSinceLock: [], membersJoinedSinceLock: [],
     });
     expect(out.lock).toEqual(period());
     expect(period()).toMatchObject({
@@ -220,5 +225,80 @@ describe('reopen requests', () => {
     const second = approve(request(B, 5000).id, A, 6000).request;
     expect(stored()).toEqual([second, first]);
     expect(period()).toMatchObject({ reopenCount: 2, reopenRequestId: second.id });
+  });
+});
+
+describe('who joined after the lock', () => {
+  const joinedOn = (requester = A, approver = B, approvedAt = 3000) =>
+    approve(request(requester).id, approver, approvedAt).request.membersJoinedSinceLock;
+
+  // WHY: a second account invited after the lock makes a self-approved reopen look reviewed.
+  it('an approver who joined after the lock is named', () => {
+    lock(); accept(B, 1500);
+    const out = approve(request().id).request;
+    expect(out).toMatchObject({ separation: 'SEPARATED', membersJoinedSinceLock: ['b@x.test'] });
+    expect(stored()[0]!.membersJoinedSinceLock).toEqual(['b@x.test']);
+  });
+
+  // WHY: the second account may just as well be the one asking.
+  it('a requester who joined after the lock is named', () => {
+    lock(); accept(B, 1500);
+    expect(joinedOn(B, A)).toEqual(['b@x.test']);
+  });
+
+  // WHY: leaving before the approval deletes the membership row; only the log still knows.
+  it('a requester who joined and left before the approval is named', () => {
+    lock(); accept(B, 1500);
+    const r = request(B);
+    removeMember(db, 'e1', B.accountId, A.email, 2500);
+    expect(approve(r.id, A).request).toMatchObject({
+      membersJoinedSinceLock: ['b@x.test'], membersRemovedSinceLock: ['b@x.test'],
+    });
+  });
+
+  it("a join in the lock's own millisecond counts", () => {
+    lock(1000); accept(B, 1000);
+    expect(joinedOn()).toEqual(['b@x.test']);
+  });
+
+  it('someone who left and came back is named once', () => {
+    join(); lock(1000);
+    removeMember(db, 'e1', B.accountId, A.email, 1200);
+    accept(B, 1300);
+    removeMember(db, 'e1', B.accountId, A.email, 1400);
+    accept(B, 1500);
+    expect(joinedOn()).toEqual(['b@x.test']);
+  });
+
+  it('members from before the lock are not named', () => {
+    accept(B, 500); lock(1000);
+    expect(joinedOn()).toEqual([]);
+  });
+
+  // WHY: only the two people who made this decision are disclosed.
+  it('a newcomer who took no part is not named', () => {
+    join(); lock(); accept(C, 1500);
+    expect(joinedOn()).toEqual([]);
+  });
+
+  it('a join in another company is not named', () => {
+    join(); lock(); accept(B, 1500, 'e2');
+    expect(joinedOn()).toEqual([]);
+  });
+
+  it('a join under an earlier lock is not named', () => {
+    lock(1000); accept(B, 1500);
+    expect(joinedOn()).toEqual(['b@x.test']);
+    lock(4000);
+    expect(joinedOn(A, B, 6000)).toEqual([]);
+  });
+
+  // WHY: null means nobody checked; it must not read as "checked, nobody".
+  it('OPEN, WITHDRAWN and DECLINED requests record nothing', () => {
+    lock(); accept(B, 1500);
+    const open = request(A, 2000);
+    expect(open.membersJoinedSinceLock).toBeNull();
+    expect(close(open.id, A).membersJoinedSinceLock).toBeNull();
+    expect(close(request(A, 2001).id, B).membersJoinedSinceLock).toBeNull();
   });
 });

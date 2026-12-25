@@ -24,16 +24,16 @@ afterEach(() => { setActionSigner(null); vi.unstubAllGlobals(); cockpitRefetch.m
 const row = (over: Partial<ReopenRequestDTO> = {}): ReopenRequestDTO => ({
   id: 'ror_1', periodId: '2026-Q2', status: 'OPEN', reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot',
   affectedAmountEstimate: '150000', requestedBy: 'a@x.test', requestedAt: Date.UTC(2026, 11, 24, 6, 2),
-  decidedBy: null, decidedAt: null, separation: null, membersRemovedSinceLock: null, ...over,
+  decidedBy: null, decidedAt: null, separation: null, membersRemovedSinceLock: null, membersJoinedSinceLock: null, ...over,
 });
 const approved = (over: Partial<ReopenRequestDTO> = {}) => row({
   status: 'APPROVED', decidedBy: 'b@x.test', decidedAt: Date.UTC(2026, 11, 24, 7, 0), separation: 'SEPARATED',
-  membersRemovedSinceLock: [], ...over,
+  membersRemovedSinceLock: [], membersJoinedSinceLock: [], ...over,
 });
-const OTHER: ReopenViewer = { isRequester: false, approvalWouldBe: 'SEPARATED' };
-const WAITING: ReopenViewer = { isRequester: true, approvalWouldBe: null };
-const SOLO: ReopenViewer = { isRequester: true, approvalWouldBe: 'SINGLE_MEMBER' };
-const NONE: ReopenViewer = { isRequester: false, approvalWouldBe: null };
+const OTHER: ReopenViewer = { isRequester: false, approvalWouldBe: 'SEPARATED', joinedSinceLock: [] };
+const WAITING: ReopenViewer = { isRequester: true, approvalWouldBe: null, joinedSinceLock: [] };
+const SOLO: ReopenViewer = { isRequester: true, approvalWouldBe: 'SINGLE_MEMBER', joinedSinceLock: [] };
+const NONE: ReopenViewer = { isRequester: false, approvalWouldBe: null, joinedSinceLock: [] };
 
 /** A server whose GET answers `state`; signed posts answer `post` (status, body) and may change `state` first. */
 function server(requests: ReopenRequestDTO[] = [], viewer: ReopenViewer = NONE) {
@@ -294,6 +294,43 @@ describe('ReopenSection', () => {
     noActions();
   });
 
+  it('names who joined after the lock in the history', async () => {
+    // WHY: a second account invited after the lock still reads "Separated"; this line is what gives it away.
+    server([
+      approved({ id: '1', membersJoinedSinceLock: ['b@x.test'] }),
+      approved({ id: '2', membersJoinedSinceLock: [] }),
+      approved({ id: '3', membersJoinedSinceLock: null }),
+      row({ id: '4', status: 'DECLINED', decidedBy: 'd@x.test', decidedAt: 1 }),
+    ]);
+    renderSection({ status: 'OPEN', reopenCount: 3 });
+    await screen.findByRole('heading', { name: 'Reopen history' });
+    const [named, nobody, unrecorded, declined] = screen.getAllByRole('listitem');
+    expect(named).toHaveTextContent('Joined after the lock: b@x.test');
+    expect(nobody).not.toHaveTextContent('Joined after the lock');
+    expect(unrecorded).not.toHaveTextContent('Joined after the lock');
+    // WHY: an approval from before joins were tracked must not read like one that was checked and found clean.
+    expect(unrecorded).toHaveTextContent('Joins after the lock were not recorded');
+    for (const li of [named, nobody, declined]) expect(li).not.toHaveTextContent('not recorded');
+  });
+
+  it('says before signing that the record will name a newcomer', async () => {
+    server([row()], { ...OTHER, joinedSinceLock: ['b@x.test'] });
+    renderSection();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve & reopen' }));
+    const box = () => screen.getByRole('group', { name: /Sign with/ });
+    expect(box()).toHaveTextContent('The record will show who joined after the lock: b@x.test.');
+    await userEvent.click(within(box()).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(btn('Decline'));
+    expect(box()).not.toHaveTextContent('joined after the lock');
+  });
+
+  it('approving with nobody new says nothing about joining', async () => {
+    server([row()], OTHER);
+    renderSection();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve & reopen' }));
+    expect(screen.getByRole('group', { name: /Sign with/ })).not.toHaveTextContent('joined after the lock');
+  });
+
   it('keeps rows after the fifth behind "Show N earlier"', async () => {
     server(Array.from({ length: 7 }, (_, i) => approved({ id: String(i) })));
     const { container } = renderSection({ status: 'OPEN', reopenCount: 7 });
@@ -311,10 +348,12 @@ describe('ReopenSection', () => {
 
   it('renders user text as text', async () => {
     const attack = '<img src=x onerror=alert(1)>';
-    server([row({ restatementReason: attack, affectedAmountEstimate: attack }), approved({ id: '2', restatementReason: attack, membersRemovedSinceLock: [attack] })], OTHER);
+    server([row({ restatementReason: attack, affectedAmountEstimate: attack }), approved({ id: '2', restatementReason: attack, membersRemovedSinceLock: [attack], membersJoinedSinceLock: [attack] })], { ...OTHER, joinedSinceLock: [attack] });
     const { container } = renderSection();
-    await screen.findByRole('button', { name: 'Approve & reopen' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve & reopen' }));
     expect(screen.getAllByText(attack).length).toBeGreaterThan(0);
+    expect(screen.getByText(`Joined after the lock: ${attack}`)).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /Sign with/ })).toHaveTextContent(`joined after the lock: ${attack}.`);
     expect(container.querySelector('img')).toBeNull();
   });
 
