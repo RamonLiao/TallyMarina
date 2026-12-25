@@ -4,13 +4,15 @@ import { stubSignedServer, cleanupSignedServer } from '../test/signedFetchHarnes
 
 afterEach(() => { cleanupSignedServer(); });
 
-// WHY: each of these nine routes is rejected by the server with 401 ACTION_SIGNATURE_REQUIRED unless the
+// WHY: each of these eleven routes is rejected by the server with 401 ACTION_SIGNATURE_REQUIRED unless the
 // request goes through the two-phase protocol. Every row must prove: a prepare request first, then ONE
 // final request with the same method/path/body and the signature headers.
 const cases: Array<[string, string, string, () => Promise<unknown>, unknown]> = [
   ['decide', 'POST', '/reviews/ev%201/decide', () => ep.decide('ev 1', { finalEventType: 'T', finalPurpose: 'P' }), { event: {} }],
   ['lockPeriod', 'POST', '/entities/e1/period/lock', () => ep.lockPeriod('e1', '2026-Q2'), {}],
-  ['reopenPeriod', 'POST', '/entities/e1/period/reopen', () => ep.reopenPeriod('e1', { periodId: '2026-Q2', restatementReason: 'r', reasonCode: 'ERROR_CORRECTION' }), {}],
+  ['requestReopen', 'POST', '/entities/e1/period/reopen-requests', () => ep.requestReopen('e1', { periodId: '2026-Q2', restatementReason: 'r', reasonCode: 'ERROR_CORRECTION' }), {}],
+  ['approveReopen', 'POST', '/entities/e1/period/reopen-requests/ror%201/approve', () => ep.approveReopen('e1', 'ror 1'), {}],
+  ['closeReopen', 'POST', '/entities/e1/period/reopen-requests/ror%201/close', () => ep.closeReopen('e1', 'ror 1'), {}],
   ['disposeException', 'POST', '/exceptions/x%3A1/disposition', () => ep.disposeException('x:1', { state: 'resolved', reasonCode: 'RECLASSIFIED' }), {}],
   ['disposeReconBreak', 'POST', '/entities/e1/recon-breaks/w%7Cc/disposition', () => ep.disposeReconBreak('e1', 'w|c', { state: 'deferred', reasonCode: 'error', reasonNote: null }), {}],
   ['acceptProposal', 'POST', '/triage/proposals/7/accept', () => ep.acceptProposal(7), {}],

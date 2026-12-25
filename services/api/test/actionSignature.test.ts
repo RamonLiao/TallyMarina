@@ -15,13 +15,14 @@ import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { addMember } from '../src/store/tenancyStore.js';
 import { consumeAuthChallenge } from '../src/store/authStore.js';
 import { lockPeriod } from '../src/periodLock/store.js';
+import { createReopenRequest } from '../src/periodLock/reopenRequests.js';
 import { DEMO_COA_RULES } from '../src/http/policyConstants.js';
 import { entityAccess, fromParam } from '../src/http/access.js';
 import { buildActionStatement, canonicalJson, sha256Hex } from '../src/auth/statements.js';
 import { commitActionSignature } from '../src/auth/actionSignature.js';
 import { ApiError } from '../src/http/errors.js';
 import type { FixtureBundle } from '../src/deps/ingestion.js';
-import { buildSessionApp, testDeps, attachDefaultSession, stubClassifyClient, type TestApp } from './helpers/app.js';
+import { buildSessionApp, testDeps, attachDefaultSession, stubClassifyClient, TEST_ACCOUNT_EMAIL, TEST_ACCOUNT_ID, type TestApp } from './helpers/app.js';
 import { buildApp } from '../src/app.js';
 import { loginAs } from './helpers/auth.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
@@ -67,6 +68,15 @@ const sigRows = (db: Db) => count(db, 'SELECT COUNT(*) AS n FROM action_signatur
 const actionChallenges = (db: Db) => count(db, "SELECT COUNT(*) AS n FROM auth_challenge WHERE purpose = 'action'");
 const code = (r: { json(): unknown }) => (r.json() as { error: { code: string } }).error.code;
 
+/** A request filed by the default account on a locked period, straight into the store: it leaves no signature row. */
+function fileReopen(db: Db, periodId: string): string {
+  lockPeriod(db, { entityId: E, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+  return createReopenRequest(db, {
+    entityId: E, periodId, reasonCode: 'ERROR_CORRECTION', restatementReason: 'fix', affectedAmountEstimate: null,
+    actor: { accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL }, now: 2,
+  }).id;
+}
+
 interface Case {
   action: string; target: string;
   req: InjectOptions;
@@ -103,14 +113,35 @@ const cases: Array<[string, (db: Db) => Case]> = [
       await makeRevaluationGreen(app, E, P);
     },
   })],
-  ['period.reopen', (db) => {
+  ['period.reopen.request', (db) => {
     lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
     const body = { restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' };
+    const url = `/entities/${E}/period/reopen-requests`;
     return {
-      action: 'period.reopen', target: `period:${P}`,
-      req: { method: 'POST', url: `/entities/${E}/period/reopen`, payload: { periodId: P, ...body } },
-      otherTarget: { method: 'POST', url: `/entities/${E}/period/reopen`, payload: { periodId: '2026-Q3', ...body } },
+      action: 'period.reopen.request', target: `period:${P}`,
+      req: { method: 'POST', url, payload: { periodId: P, ...body } },
+      otherTarget: { method: 'POST', url, payload: { periodId: '2026-Q3', ...body } },
+      applied: (d) => count(d, `SELECT COUNT(*) AS n FROM reopen_request WHERE period_id = '${P}' AND status = 'OPEN'`) === 1,
+    };
+  }],
+  ['period.reopen.approve', (db) => {
+    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-Q3');
+    const url = (r: string) => `/entities/${E}/period/reopen-requests/${r}/approve`;
+    return {
+      action: 'period.reopen.approve', target: `reopen_request:${id}`,
+      req: { method: 'POST', url: url(id) },
+      otherTarget: { method: 'POST', url: url(id2) },
       applied: (d) => count(d, `SELECT COUNT(*) AS n FROM period_lock WHERE period_id = '${P}' AND status = 'OPEN'`) === 1,
+    };
+  }],
+  ['period.reopen.close', (db) => {
+    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-Q3');
+    const url = (r: string) => `/entities/${E}/period/reopen-requests/${r}/close`;
+    return {
+      action: 'period.reopen.close', target: `reopen_request:${id}`,
+      req: { method: 'POST', url: url(id) },
+      otherTarget: { method: 'POST', url: url(id2) },
+      applied: (d) => count(d, `SELECT COUNT(*) AS n FROM reopen_request WHERE id = '${id}' AND status = 'WITHDRAWN'`) === 1,
     };
   }],
   ['exception.dispose', (db) => {
@@ -254,7 +285,7 @@ describe.each(cases)('signed action %s', (_name, make) => {
 
   it('a signature over the prepared statement is refused (400 ACTION_CHALLENGE_MISMATCH) when the target differs', async () => {
     // a target-only difference (same body) exists only for routes whose target comes from the URL;
-    // period.lock / period.reopen carry the target in the body, policy.patch / coa.put have a constant target.
+    // period.lock / period.reopen.request carry the target in the body, policy.patch / coa.put have a constant target.
     const other = c.otherTarget;
     if (other === null) return;
     const p = await prepare(app, other);
@@ -348,8 +379,8 @@ describe('signed actions, cross-cutting', () => {
   });
 
   it("if the handler's write fails, no signature row is written and the nonce is not consumed", async () => {
-    // the period is OPEN, so reopenPeriod throws ILLEGAL_TRANSITION inside the write transaction
-    const req: InjectOptions = { method: 'POST', url: `/entities/${E}/period/reopen`, payload: { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' } };
+    // the period is OPEN, so createReopenRequest throws ILLEGAL_TRANSITION inside the write transaction
+    const req: InjectOptions = { method: 'POST', url: `/entities/${E}/period/reopen-requests`, payload: { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' } };
     const p = await prepare(app, req);
     const r = await submit(app, req, p.nonce, await app.session.signer.sign(p.statement), app.session.signer.address);
     expect(r.statusCode).toBe(409);

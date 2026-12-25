@@ -11,14 +11,14 @@ export async function run(): Promise<void> {
   // ── Step 1: Run pipeline so all non-recon lights can reach green ──
   await runPipeline(db, cfg, stubClassify, { periodId });
 
-  // ── Step 2: Assert 6 lights present via /close-cockpit ──
+  // ── Step 2: Assert 7 lights present via /close-cockpit ──
   const cockpitRes = await inject(app, 'GET', `/entities/${entity}/close-cockpit?periodId=${periodId}`);
   assert(cockpitRes.status === 200, `close-cockpit failed: ${cockpitRes.status} ${JSON.stringify(cockpitRes.body)}`);
   const cockpit = cockpitRes.body;
   const lights: Array<{ key: string; status: string; label: string; real: boolean }> = cockpit.lights ?? [];
-  assert(lights.length === 6, `expected 6 lights, got ${lights.length}: ${JSON.stringify(lights.map((l) => l.key))}`);
+  assert(lights.length === 7, `expected 7 lights, got ${lights.length}: ${JSON.stringify(lights.map((l) => l.key))}`);
 
-  const expectedKeys = ['classification', 'je', 'recon', 'completeness', 'pricing', 'export'];
+  const expectedKeys = ['classification', 'je', 'recon', 'registry', 'completeness', 'revaluation', 'export'];
   for (const key of expectedKeys) {
     assert(
       lights.some((l) => l.key === key),
@@ -26,30 +26,23 @@ export async function run(): Promise<void> {
     );
   }
 
-  // ── Step 3: Reopen rejection — missing restatementReason ──
-  // Period is OPEN here, so ILLEGAL_TRANSITION fires before validation on some impls.
-  // Accept either 400 VALIDATION or 409 ILLEGAL_TRANSITION for this guard.
-  const r1 = await inject(app, 'POST', `/entities/${entity}/period/reopen`, {
+  // ── Step 3: Reopen request rejection — missing restatementReason ──
+  const requestsUrl = `/entities/${entity}/period/reopen-requests`;
+  const r1 = await inject(app, 'POST', requestsUrl, {
     periodId,
     reasonCode: 'ERROR_CORRECTION',
   });
-  assert(
-    r1.status >= 400,
-    `reopen without restatementReason must reject (4xx), got ${r1.status}: ${JSON.stringify(r1.body)}`,
-  );
+  expectErr(r1, 400, 'VALIDATION');
 
-  // ── Step 4: Reopen rejection — missing reasonCode ──
-  const r2 = await inject(app, 'POST', `/entities/${entity}/period/reopen`, {
+  // ── Step 4: Reopen request rejection — missing reasonCode ──
+  const r2 = await inject(app, 'POST', requestsUrl, {
     periodId,
     restatementReason: 'correcting misclassification',
   });
-  assert(
-    r2.status >= 400,
-    `reopen without reasonCode must reject (4xx), got ${r2.status}: ${JSON.stringify(r2.body)}`,
-  );
+  expectErr(r2, 400, 'VALIDATION');
 
-  // ── Step 5: Reopen of OPEN period → 409 ILLEGAL_TRANSITION ──
-  const r3 = await inject(app, 'POST', `/entities/${entity}/period/reopen`, {
+  // ── Step 5: Reopen request on an OPEN period → 409 ILLEGAL_TRANSITION ──
+  const r3 = await inject(app, 'POST', requestsUrl, {
     periodId,
     restatementReason: 'correcting misclassification',
     reasonCode: 'ERROR_CORRECTION',
@@ -94,15 +87,19 @@ export async function run(): Promise<void> {
     `double-lock must be 409, got ${lock2.status}: ${JSON.stringify(lock2.body)}`,
   );
 
-  // ── Step 9: Valid reopen of LOCKED period ──
-  const reopen = await inject(app, 'POST', `/entities/${entity}/period/reopen`, {
+  // ── Step 9: Reopen the LOCKED period: request, then approval ──
+  const filed = await inject(app, 'POST', requestsUrl, {
     periodId,
     restatementReason: 'correcting misclassification',
     reasonCode: 'ERROR_CORRECTION',
   });
+  assert(filed.status === 201, `reopen request failed: ${filed.status} ${JSON.stringify(filed.body)}`);
+  const reopen = await inject(app, 'POST', `${requestsUrl}/${filed.body.request.id}/approve`);
+  assert(reopen.status === 200, `approval failed: ${reopen.status} ${JSON.stringify(reopen.body)}`);
+  // The scenario company has one member, so self-approval passes and is marked as not separated.
   assert(
-    reopen.status === 200 || reopen.status === 201,
-    `valid reopen failed: ${reopen.status} ${JSON.stringify(reopen.body)}`,
+    reopen.body.request?.separation === 'SINGLE_MEMBER',
+    `expected the approval marked SINGLE_MEMBER, got ${reopen.body.request?.separation}`,
   );
   const reopenedLock = reopen.body.lock;
   assert(
@@ -139,6 +136,6 @@ export async function run(): Promise<void> {
   }
 
   console.log(
-    `(S4) cockpit 6-lights ✓ | reopen SoD/reason rejections ✓ | ILLEGAL_TRANSITION (reopen OPEN) ✓ | lock OPEN→LOCKED ✓ | double-lock 409 ✓ | reopen LOCKED→OPEN (reopenCount=${reopenedLock?.reopenCount}) ✓`,
+    `(S4) cockpit 7-lights ✓ | reopen reason rejections ✓ | ILLEGAL_TRANSITION (reopen OPEN) ✓ | lock OPEN→LOCKED ✓ | double-lock 409 ✓ | reopen LOCKED→OPEN, SINGLE_MEMBER (reopenCount=${reopenedLock?.reopenCount}) ✓`,
   );
 }

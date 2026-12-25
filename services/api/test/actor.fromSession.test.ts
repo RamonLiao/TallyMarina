@@ -181,7 +181,7 @@ describe('actor columns come from the session, never from the request body', () 
       await makeRevaluationGreen(app, E, P);
     });
 
-    it('period lock then reopen store the session email (lock also stales proposals under it)', async () => {
+    it('period lock, reopen request and approval store the session emails (lock also stales proposals under it)', async () => {
       // an open proposal on a fixture event: the lock sweeps it stale without turning any light red
       const evId = (app._db.prepare("SELECT id FROM events LIMIT 1").get() as { id: string }).id;
       const proposalId = seedProposal(app._db, evId);
@@ -192,10 +192,18 @@ describe('actor columns come from the session, never from the request body', () 
       expect(dump(app._db, `SELECT decided_by FROM triage_proposal WHERE id = ${proposalId}`).actors).toEqual([ME]);
       expect(dump(app._db, `SELECT decided_by FROM triage_proposal_log WHERE proposal_id = ${proposalId} AND status = 'stale'`).actors).toEqual([ME]);
 
-      const reopen = await post(app, `/entities/${E}/period/reopen`, { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION', ...FORGED });
+      // two accounts: one asks, the other approves, both sending forged actor fields
+      const other = await loginAs(app, { email: 'approver@example.com' });
+      addMember(app._db, E, other.accountId, Date.now());
+      const filed = await post(app, `/entities/${E}/period/reopen-requests`, { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION', ...FORGED });
+      expect(filed.statusCode, filed.body).toBe(201);
+      const { request } = filed.json() as { request: { id: string } };
+      const reopen = await signedInject(app, other, { method: 'POST', url: `/entities/${E}/period/reopen-requests/${request.id}/approve`, payload: FORGED });
       expect(reopen.statusCode, reopen.body).toBe(200);
-      expect(dump(app._db, 'SELECT * FROM period_lock').all).not.toContain('mallory');
-      expect(dump(app._db, 'SELECT requested_by, approved_by FROM period_lock').actors).toEqual([ME, ME]);
+      expect(filed.body + reopen.body).not.toContain('mallory');
+      expect(dump(app._db, 'SELECT * FROM period_lock', 'SELECT * FROM reopen_request').all).not.toContain('mallory');
+      expect(dump(app._db, 'SELECT requested_by, approved_by FROM period_lock').actors).toEqual([ME, 'approver@example.com']);
+      expect(dump(app._db, 'SELECT requested_by, decided_by FROM reopen_request').actors).toEqual([ME, 'approver@example.com']);
     });
   });
 });

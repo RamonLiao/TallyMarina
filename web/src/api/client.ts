@@ -147,6 +147,9 @@ const APPROVAL_MESSAGES: Record<string, string> = {
   SIGNATURE_VERIFY_UNAVAILABLE: 'Signature verification is temporarily unavailable. Try again shortly.',
   SIGNING_CANCELLED: 'Signing was cancelled.',
   SIGNING_FAILED: 'Signing failed. Sign in again with Google and retry.',
+  REOPEN_NEEDS_OTHER_MEMBER: 'Another member has to approve this request.',
+  REOPEN_REQUEST_CLOSED: 'This request was already decided.',
+  REOPEN_REQUEST_EXISTS: 'A reopen request for this period is already open.',
 };
 
 /** The one place approval failures are turned into UI copy. */

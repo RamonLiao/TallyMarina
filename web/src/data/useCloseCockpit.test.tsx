@@ -144,3 +144,47 @@ it('error is also gated — prior entity error does not bleed', async () => {
   // e1's error must be gated out (state.entityId 'e1' !== current 'e2').
   expect(result.current.error).toBeUndefined();
 });
+
+describe('a re-read that fails', () => {
+  const respond = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
+  async function loaded(status = 'LOCKED') {
+    vi.stubGlobal('fetch', respond(200, makePayload(status)));
+    const h = renderHook(() => useCloseCockpit('e1', 'p1'));
+    await waitFor(() => expect(h.result.current.data?.status).toBe(status));
+    return h;
+  }
+
+  it('keeps the last known state with an error, and a later success clears the error', async () => {
+    // WHY: every return to the window re-reads the cockpit; one dropped connection used to blank the whole Close
+    // screen, with half-typed forms on it, until a reload.
+    const { result } = await loaded();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    await act(async () => { await result.current.refetch(); });
+    expect(result.current.data?.status).toBe('LOCKED');
+    expect(result.current.error).toBeTruthy();
+    vi.stubGlobal('fetch', respond(200, makePayload('OPEN')));
+    await act(async () => { await result.current.refetch(); });
+    expect(result.current.data?.status).toBe('OPEN');
+    expect(result.current.error).toBeUndefined();
+  });
+
+  it.each([['company', 'e2', 'p1'], ['period', 'e1', 'p2']])('never shows the previous %s\'s state when the first read of the new one fails', async (_n, entityId, periodId) => {
+    // WHY: keeping the last known state must stop at the company and period it was read for; one company's LOCKED
+    // status under another's name is worse than an empty screen.
+    vi.stubGlobal('fetch', respond(200, makePayload('LOCKED')));
+    const h = renderHook(({ e, p }) => useCloseCockpit(e, p), { initialProps: { e: 'e1', p: 'p1' } });
+    await waitFor(() => expect(h.result.current.data?.status).toBe('LOCKED'));
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    h.rerender({ e: entityId, p: periodId });
+    await waitFor(() => expect(h.result.current.error).toBeTruthy());
+    expect(h.result.current.data).toBeUndefined();
+  });
+
+  it.each([401, 403, 404])('drops the state when the server refuses with %i (access may be gone)', async (status) => {
+    const { result } = await loaded();
+    vi.stubGlobal('fetch', respond(status, { error: { code: 'X', message: 'no' } }));
+    await act(async () => { await result.current.refetch(); });
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.error).toBe(`close-cockpit ${status}`);
+  });
+});

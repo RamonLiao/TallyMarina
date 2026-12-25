@@ -47,12 +47,14 @@ describe('SqliteSnapshotRepo — AuditSnapshotRepo contract', () => {
     new SqliteSnapshotRepo(db).freeze({ manifest: manifest('aa') as never, manifestHash: 'h1' });
     const repo = new SqliteSnapshotRepo(db, {
       reasonCode: 'error-correction', reason: 'bad price', affectedAmountEstimate: '999',
-      requestedBy: 'alice', approvedBy: 'bob',
+      requestedBy: 'alice', approvedBy: 'bob', separation: 'SINGLE_MEMBER', requestId: 'ror_1',
     });
     repo.freeze({ manifest: manifest('bb') as never, manifestHash: 'h2' }, { restate: true });
     expect(getSnapshot(db, `snap-${E}-${P}-1`)!.restatementReasonCode).toBeNull();
     expect(getSnapshot(db, `snap-${E}-${P}-2`)!.restatementReasonCode).toBe('error-correction');
     expect(getSnapshot(db, `snap-${E}-${P}-2`)!.restatementApprovedBy).toBe('bob');
+    expect(getSnapshot(db, `snap-${E}-${P}-1`)).toMatchObject({ restatementSeparation: null, restatementRequestId: null });
+    expect(getSnapshot(db, `snap-${E}-${P}-2`)).toMatchObject({ restatementSeparation: 'SINGLE_MEMBER', restatementRequestId: 'ror_1' });
   });
 
   it('get returns latest version', () => {

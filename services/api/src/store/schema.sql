@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
   restatement_requested_by TEXT,
   restatement_approved_by TEXT,
   proposal_id TEXT,
+  restatement_separation TEXT,
+  restatement_request_id TEXT,
   UNIQUE (entity_id, period_id, seq)
 );
 -- package_id: the ORIGINAL (type-defining) package id the anchor was made under (stable across upgrades); rows of
@@ -133,6 +135,8 @@ CREATE TABLE IF NOT EXISTS period_lock (
   affected_amount_estimate TEXT,
   requested_by            TEXT,
   approved_by             TEXT,
+  reopen_separation       TEXT,
+  reopen_request_id       TEXT,
   PRIMARY KEY (entity_id, period_id)
 );
 CREATE TABLE IF NOT EXISTS onboarding_challenge (
@@ -407,3 +411,13 @@ CREATE TABLE IF NOT EXISTS chain_tx (
 );
 CREATE INDEX IF NOT EXISTS chain_tx_entity ON chain_tx(entity_id, created_at);
 CREATE INDEX IF NOT EXISTS chain_tx_account ON chain_tx(account_id, created_at);
+
+-- Requests to reopen a locked period: every request is kept, and at most one per company and period is OPEN.
+CREATE TABLE IF NOT EXISTS reopen_request (
+  id TEXT PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities(id), period_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('OPEN','APPROVED','WITHDRAWN','DECLINED')),
+  reason_code TEXT NOT NULL, restatement_reason TEXT NOT NULL, affected_amount_estimate TEXT,
+  requested_by_account TEXT NOT NULL REFERENCES account(id), requested_by TEXT NOT NULL, requested_at INTEGER NOT NULL,
+  decided_by_account TEXT REFERENCES account(id), decided_by TEXT, decided_at INTEGER,
+  separation TEXT CHECK (separation IN ('SEPARATED','SINGLE_MEMBER')), members_removed_json TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS reopen_request_open ON reopen_request(entity_id, period_id) WHERE status = 'OPEN';

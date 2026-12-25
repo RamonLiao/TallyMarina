@@ -38,7 +38,15 @@ export function useCloseCockpit(entityId: string | null, periodId: string) {
       if (gen === genRef.current) {
         // Keep the message the raw-fetch version showed for HTTP failures.
         const msg = e instanceof ApiClientError ? `close-cockpit ${e.status}` : (e as Error).message;
-        setState({ entityId: capturedEntityId, periodId: capturedPeriodId, error: msg });
+        // Keep what this company and period last answered: a dropped connection on a re-read must not blank the
+        // screen (and throw away half-typed forms). A refusal is not a hiccup: the reader may have lost access.
+        const refused = e instanceof ApiClientError && [401, 403, 404].includes(e.status);
+        setState(prev => ({
+          entityId: capturedEntityId,
+          periodId: capturedPeriodId,
+          data: !refused && prev.entityId === capturedEntityId && prev.periodId === capturedPeriodId ? prev.data : undefined,
+          error: msg,
+        }));
       }
     } finally {
       if (gen === genRef.current) setLoading(false);

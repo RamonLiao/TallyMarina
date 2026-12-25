@@ -2,7 +2,7 @@
  * Integration tests for Period Close Cockpit endpoints:
  *   GET  /entities/:id/close-cockpit
  *   POST /entities/:id/period/lock
- *   POST /entities/:id/period/reopen
+ *   POST /entities/:id/period/reopen-requests (+ /approve)
  * And the modified POST /entities/:id/snapshot (LOCKED-gate).
  *
  * WHY each test matters is noted inline — these encode control intent, not just HTTP codes.
@@ -23,6 +23,7 @@ import { upsertReconDisposition } from '../../src/store/reconBreakStore.js';
 import { makeRevaluationGreen } from '../helpers/revaluation.js';
 import { insertPricePoint } from '../../src/store/pricePointStore.js';
 import { buildSessionApp } from '../helpers/app.js';
+import { reopenPeriodViaRequest } from '../helpers/reopen.js';
 import { applyDisposition } from '../../src/exceptions/disposition.js';
 
 const RECON_BREAKS = [
@@ -229,28 +230,28 @@ describe('Period Close Cockpit — integration', () => {
   });
 
   // Test 6
-  it('POST /period/reopen with empty restatementReason → 400 VALIDATION', async () => {
+  it('POST /period/reopen-requests with empty restatementReason → 400 VALIDATION', async () => {
     // WHY: every reopen must record a material explanation for the audit trail.
     // Accepting empty reasons would undermine ASC 250 / IAS 8 disclosure requirements.
     await makeAllGreen();
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
     const r = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/period/reopen',
-      payload: { restatementReason: '', reasonCode: 'ERROR_CORRECTION' },
+      method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
+      payload: { periodId: '2026-Q2', restatementReason: '', reasonCode: 'ERROR_CORRECTION' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
   });
 
   // Test 7
-  it('POST /period/reopen with unknown reasonCode → 400 VALIDATION', async () => {
+  it('POST /period/reopen-requests with unknown reasonCode → 400 VALIDATION', async () => {
     // WHY: unknown reason codes cannot be mapped to disclosure treatment;
     // accepting them silently would produce unclassified restatements.
     await makeAllGreen();
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
     const r = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/period/reopen',
-      payload: { restatementReason: 'Fix something', reasonCode: 'TOTALLY_UNKNOWN' },
+      method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
+      payload: { periodId: '2026-Q2', restatementReason: 'Fix something', reasonCode: 'TOTALLY_UNKNOWN' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
@@ -262,10 +263,7 @@ describe('Period Close Cockpit — integration', () => {
     // reopenCount, so the audit trail shows exactly how many times the period was unwound.
     await makeAllGreen();
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
-    const r = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/period/reopen',
-      payload: { restatementReason: 'Found a late-arriving txn', reasonCode: 'LATE_ARRIVING_TXN' },
-    });
+    const r = await reopenPeriodViaRequest(app, 'acme:pilot-001', { periodId: '2026-Q2', restatementReason: 'Found a late-arriving txn', reasonCode: 'LATE_ARRIVING_TXN' });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { lock: { status: string; reopenCount: number } };
     expect(body.lock.status).toBe('OPEN');

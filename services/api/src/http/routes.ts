@@ -14,6 +14,8 @@ import { registerAuthRoutes } from './authRoutes.js';
 import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 import { registerTenancyRoutes } from './tenancyRoutes.js';
 import { registerAddressRoutes } from './addressRoutes.js';
+import { registerReopenRoutes } from './reopenRoutes.js';
+import { optStr } from './body.js';
 import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
 import { AnchorError } from '../deps/anchorSvc.js';
@@ -36,8 +38,7 @@ import { applyReconDisposition } from '../reconciliation/disposition.js';
 import { getReconDisposition } from '../store/reconBreakStore.js';
 import { RECON_REASON_CODES, type ReconReasonCode } from '../reconciliation/types.js';
 import { encodeReconBreakId, decodeReconBreakId, ReconBreakIdError } from '../reconciliation/breakId.js';
-import { REOPEN_REASON_CODES, type ReopenReasonCode } from '../periodLock/state.js';
-import { getPeriodLock, lockPeriod, reopenPeriod } from '../periodLock/store.js';
+import { getPeriodLock, lockPeriod } from '../periodLock/store.js';
 import { buildCockpit } from '../periodLock/cockpit.js';
 import { buildTrialBalance } from '../reports/trialBalance.js';
 import { buildRollForward } from '../reports/rollForward.js';
@@ -122,14 +123,7 @@ function eventDTO(e: EventRow) {
 
 export const DEFAULT_PERIOD = '2026-Q2';
 
-// Target of the period lock/reopen approvals: the body's periodId, or the default period when reopen omits it.
-/** A body field that must be a string when given (absent or null = not given); anything else is 400 and never reaches a DB bind or a string method. */
-function optStr(v: unknown, name: string): string | undefined {
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'string') throw new ApiError(400, 'VALIDATION', `${name} must be a string`);
-  return v;
-}
-
+// Target of the period lock approval: the body's periodId. The handler refuses an absent one, so the default only shapes its prepare.
 const periodTarget = (r: { body?: unknown }): string => {
   const id = (r.body as { periodId?: unknown } | null | undefined)?.periodId;
   return `period:${typeof id === 'string' && id.length > 0 ? id : DEFAULT_PERIOD}`;
@@ -331,6 +325,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     mutex: deps.mutex, now: () => new Date(deps.auth.now()),
   };
   registerTenancyRoutes(app, { db, auth: deps.auth, chain: chainDeps });
+  registerReopenRoutes(app, { db, auth: deps.auth });
   registerAddressRoutes(app, { db, auth: deps.auth });
   registerChainRoutes(app, chainDeps);
 
@@ -1222,41 +1217,6 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } }>('/entities/:id/period/reopen', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.reopen', target: periodTarget } } }, async (req) => {
-    requireEntity(db, req.params.id);
-    const b = req.body as { periodId?: string; restatementReason?: string; reasonCode?: string; affectedAmountEstimate?: string } | undefined ?? {};
-    // The signed target says DEFAULT_PERIOD for an absent periodId and for anything that is not a non-empty string;
-    // the handler must act on exactly that period, so an empty or non-string periodId is refused instead of coerced.
-    const givenPeriod = optStr(b.periodId, 'periodId');
-    if (givenPeriod === '') throw new ApiError(400, 'VALIDATION', 'periodId must not be empty');
-    const periodId = givenPeriod ?? DEFAULT_PERIOD;
-    const reason = (optStr(b.restatementReason, 'restatementReason') ?? '').trim();
-    const affectedAmountEstimate = optStr(b.affectedAmountEstimate, 'affectedAmountEstimate') ?? null;
-    if (!reason) throw new ApiError(400, 'VALIDATION', 'restatementReason required');
-    if (reason.length > 512) throw new ApiError(400, 'VALIDATION', 'restatementReason exceeds 512 chars');
-    if (!b.reasonCode || !REOPEN_REASON_CODES.includes(b.reasonCode as ReopenReasonCode)) {
-      throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
-    }
-    try {
-      // requested_by and approved_by are currently the same session account (single-person confirmation);
-      // separation of duties is NOT solved here and is planned for a later phase.
-      const row = db.transaction(() => {
-        const reopened = reopenPeriod(db, {
-          entityId: req.params.id, periodId, restatementReason: reason,
-          reasonCode: b.reasonCode as ReopenReasonCode,
-          affectedAmountEstimate,
-          requestedBy: req.auth!.email, approvedBy: req.auth!.email, now: Date.now(),
-        });
-        commitActionSignature(db, req);
-        return reopened;
-      })();
-      return { lock: row };
-    } catch (err) {
-      if ((err as Error).message.startsWith('ILLEGAL_TRANSITION')) throw new ApiError(409, 'ILLEGAL_TRANSITION', (err as Error).message);
-      throw err;
-    }
-  });
-
   app.post<{ Params: { exceptionId: string }; Body: { state?: string; reasonCode?: string; reasonNote?: string; periodId?: string } }>('/exceptions/:exceptionId/disposition', { config: { access: entityAccess(fromExceptionParam('exceptionId')), signed: { action: 'exception.dispose', target: (r) => `exception:${(r.params as { exceptionId: string }).exceptionId}` } } }, async (req) => {
     const decoded = decodeURIComponent(req.params.exceptionId);
     const sep = decoded.indexOf(':');
@@ -1520,6 +1480,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           reasonCode: lock.reasonCode, reason: lock.restatementReason,
           affectedAmountEstimate: lock.affectedAmountEstimate,
           requestedBy: lock.requestedBy, approvedBy: lock.approvedBy,
+          separation: lock.reopenSeparation, requestId: lock.reopenRequestId,
         };
       }
       const repo = new SqliteSnapshotRepo(db, provenance);

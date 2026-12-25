@@ -134,6 +134,8 @@
   overflow-wrap: anywhere;
 }
 .cockpit-verdict { font-weight: 600; }
+.cockpit-read-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.cockpit-read-error p { margin: 0; color: var(--debit); font-size: var(--text-sm); min-width: 0; overflow-wrap: anywhere; }
 /* The period's anchor waits for a second signer: neither open nor anchored. Geometry of .stale-anchor-chip, ink text. */
 .review-chip {
   display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
@@ -213,16 +215,37 @@
    the whole page to scroll horizontally at 390px (same fix as .stale-anchor-chip). */
 .reval-price-history .policy-history-row { overflow-wrap: anywhere; }
 
-/* ── ReopenDialog ── */
-.reopen-ribbon { background: color-mix(in srgb, var(--warn, #c28a1e) 14%, transparent); color: var(--warn, #c28a1e); padding: var(--s-2, 8px) var(--s-3, 12px); border-radius: var(--r-md, 12px); margin-bottom: var(--s-3, 12px); }
-.reopen-steps { list-style: none; padding: 0; display: flex; flex-direction: column; gap: var(--s-3, 12px); }
-.reopen-steps li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1, 8px); }
-.reopen-steps label { display: flex; flex-direction: column; gap: 4px; }
-.reopen-steps label, .reopen-steps textarea { width: 100%; max-width: 480px; }
-/* Same field look as the price form above it (policy-coa-input), so the block does not fall back to browser defaults. */
-.reopen-steps select, .reopen-steps input, .reopen-steps textarea { font-family: inherit; font-size: var(--text-sm); padding: 6px 8px; border: 1px solid var(--paper-line); border-radius: var(--radius-sm); background: var(--paper); color: inherit; box-sizing: border-box; }
-.reopen-steps textarea { min-height: 72px; resize: vertical; }
-/* The cockpit is a stretching column; the trigger is a button, not a bar. */
+/* ── Reopen card ── */
+.reopen-card { container-type: inline-size; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.reopen-card > * { margin: 0; }
+.reopen-card p { margin: 0; }
+/* The live status line stays in the tree while empty; it must not take a gap. */
+.reopen-card > .st-ok:empty { position: absolute; }
 .reopen-trigger { align-self: flex-start; }
-.step--idle { opacity: .5; }
-@media (max-width: 640px) { .reopen-steps { gap: var(--s-2, 8px); } }
+.reopen-chip { font-family: inherit; cursor: pointer; }
+.reopen-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.reopen-form label { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 480px; }
+/* Same field look as the price form (policy-coa-input), so the block does not fall back to browser defaults. */
+.reopen-form select, .reopen-form input, .reopen-form textarea { width: 100%; font-family: inherit; font-size: var(--text-sm); padding: 6px 8px; border: 1px solid var(--paper-line); border-radius: var(--radius-sm); background: var(--paper); color: inherit; box-sizing: border-box; }
+.reopen-form textarea { min-height: 72px; resize: vertical; }
+.reopen-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+/* aria-disabled buttons keep focus and clicks, so they look disabled themselves (same as .st-signconfirm). */
+.reopen-form button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.reopen-block { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--paper-line); }
+.reopen-body { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.reopen-body > *, .reopen-rows li > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.reopen-title { font-weight: 600; color: var(--ink); }
+.reopen-meta { color: var(--ink-soft); font-size: var(--text-sm); }
+.reopen-body > .reopen-reason { color: var(--ink); max-width: min(68ch, 100%); white-space: pre-wrap; }
+.reopen-meta--pre { white-space: pre-wrap; }
+.reopen-text { color: var(--ink); font-size: var(--text-sm); overflow-wrap: anywhere; }
+/* Ink on a warn tint: warn text on a warn tint is only about 2.4:1. */
+.reopen-single { color: var(--ink); background: color-mix(in srgb, var(--warn) 12%, var(--paper-card)); font-size: var(--text-sm); padding: 4px 8px; border-radius: var(--radius-sm); }
+.reopen-confirm { grid-column: 1 / -1; min-width: 0; }
+.reopen-history { padding-top: var(--space-2); border-top: 1px solid var(--paper-line); }
+.reopen-history__head { font-size: var(--text-sm); margin: 0 0 var(--space-1); }
+.reopen-rows { list-style: none; margin: 0; padding: 0; }
+.reopen-rows li { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; padding: var(--space-1) 0; border-bottom: 1px solid var(--paper-line); }
+@container (max-width: 519px) {
+  .reopen-block { grid-template-columns: minmax(0, 1fr); }
+}

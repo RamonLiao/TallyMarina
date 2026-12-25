@@ -196,6 +196,34 @@ export interface CloseReadiness {
 export const REOPEN_REASON_CODES = ['ERROR_CORRECTION', 'ESTIMATE_CHANGE', 'LATE_ARRIVING_TXN', 'RECLASSIFICATION', 'OTHER'] as const;
 export type ReopenReasonCode = (typeof REOPEN_REASON_CODES)[number];
 
+// ---- Reopen requests (mirror of services/api/src/periodLock/reopenRequests.ts; times are epoch ms) ----
+
+export type ReopenSeparation = 'SEPARATED' | 'SINGLE_MEMBER';
+export interface ReopenRequestDTO {
+  id: string;
+  periodId: string;
+  status: 'OPEN' | 'APPROVED' | 'WITHDRAWN' | 'DECLINED';
+  reasonCode: ReopenReasonCode;
+  restatementReason: string;
+  affectedAmountEstimate: string | null;
+  requestedBy: string;
+  requestedAt: number;
+  decidedBy: string | null;
+  decidedAt: number | null;
+  separation: ReopenSeparation | null;
+  /** null unless APPROVED. */
+  membersRemovedSinceLock: string[] | null;
+}
+/** What the server says about the signed-in member and the open request. null = may not approve. */
+export interface ReopenViewer {
+  isRequester: boolean;
+  approvalWouldBe: ReopenSeparation | null;
+}
+export interface ReopenRequestsResponse {
+  requests: ReopenRequestDTO[];
+  viewer: ReopenViewer;
+}
+
 // ---- Close Cockpit types ----
 
 // Wire/API LightStatus from the backend is 'green' | 'red' | 'stale' | 'mock'.

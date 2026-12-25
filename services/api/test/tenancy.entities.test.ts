@@ -156,6 +156,7 @@ describe('empty-company reads (C14)', () => {
     '/entities/:id/trial-balance': '?periodId=2026-Q2',
     '/entities/:id/roll-forward': '?periodId=2026-Q2',
     '/entities/:id/close-cockpit': '?periodId=2026-Q2',
+    '/entities/:id/period/reopen-requests': '?periodId=2026-Q2',
     '/entities/:id/triage/proposals': '',
     '/entities/:id/reconciliation': '?periodId=2026-Q2',
     '/entities/:id/anchors': '',

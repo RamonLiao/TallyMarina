@@ -1,5 +1,6 @@
 import type { Db } from './db.js';
 import { assertSnapshotTransition, type SnapshotStatus } from './stateMachine.js';
+import type { Separation } from '../periodLock/separation.js';
 
 export interface SnapshotRow {
   id: string; entityId: string; periodId: string;
@@ -9,6 +10,7 @@ export interface SnapshotRow {
   restatementReasonCode: string | null; restatementReason: string | null;
   affectedAmountEstimate: string | null;
   restatementRequestedBy: string | null; restatementApprovedBy: string | null;
+  restatementSeparation: Separation | null; restatementRequestId: string | null;
   /** The open anchor proposal (u64, decimal) while PENDING_REVIEW; kept once ANCHORED; null otherwise. */
   proposalId: string | null;
 }
@@ -25,6 +27,8 @@ function rowFrom(r: Record<string, unknown>): SnapshotRow {
     affectedAmountEstimate: (r.affected_amount_estimate as string | null) ?? null,
     restatementRequestedBy: (r.restatement_requested_by as string | null) ?? null,
     restatementApprovedBy: (r.restatement_approved_by as string | null) ?? null,
+    restatementSeparation: (r.restatement_separation as Separation | null) ?? null,
+    restatementRequestId: (r.restatement_request_id as string | null) ?? null,
     proposalId: (r.proposal_id as string | null) ?? null,
   };
 }
@@ -32,25 +36,29 @@ function rowFrom(r: Record<string, unknown>): SnapshotRow {
 export function insertSnapshot(
   db: Db,
   r: Omit<SnapshotRow, 'status' | 'restatementReasonCode' | 'restatementReason'
-    | 'affectedAmountEstimate' | 'restatementRequestedBy' | 'restatementApprovedBy' | 'proposalId'>
+    | 'affectedAmountEstimate' | 'restatementRequestedBy' | 'restatementApprovedBy' | 'proposalId'
+    | 'restatementSeparation' | 'restatementRequestId'>
     & {
       status?: SnapshotStatus;
       restatementReasonCode?: string | null; restatementReason?: string | null;
       affectedAmountEstimate?: string | null;
       restatementRequestedBy?: string | null; restatementApprovedBy?: string | null;
+      restatementSeparation?: Separation | null; restatementRequestId?: string | null;
     },
 ): void {
   db.prepare(
     `INSERT INTO snapshots
        (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count,
         supersedes_seq, status, seq, restatement_reason_code, restatement_reason,
-        affected_amount_estimate, restatement_requested_by, restatement_approved_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        affected_amount_estimate, restatement_requested_by, restatement_approved_by,
+        restatement_separation, restatement_request_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     r.id, r.entityId, r.periodId, r.manifestJson, r.manifestHash, r.merkleRoot, r.leafCount,
     r.supersedesSeq, r.status ?? 'FROZEN', r.seq,
     r.restatementReasonCode ?? null, r.restatementReason ?? null, r.affectedAmountEstimate ?? null,
     r.restatementRequestedBy ?? null, r.restatementApprovedBy ?? null,
+    r.restatementSeparation ?? null, r.restatementRequestId ?? null,
   );
 }
 

@@ -469,7 +469,17 @@ test('RWD: signers, proposals, anchoring, a locked period', async ({ page, brows
     await expect(page.getByRole('dialog', { name: 'Reopen period' })).toBeVisible();
     await check(page, 'close-reopen');
 
-    steps = await openClassify(page);
+    // An open request with the longest reason the form takes, in one unbreakable word. Withdrawn right after:
+    // the steps below need a locked period with nothing waiting.
+    await page.getByLabel('Restatement reason (required)').fill('x'.repeat(512));
+    await page.getByRole('button', { name: 'Request reopen' }).click();
+    await expect(page.locator('.reopen-reason')).toHaveText('x'.repeat(512));
+    await check(page, 'close-reopen-request');
+    await page.getByRole('button', { name: 'Withdraw request' }).click();
+    await confirm(page, 'Sign and withdraw');
+    await expect(page.locator('.reopen-block')).toHaveCount(0);
+
+    steps =await openClassify(page);
     await steps.getByRole('button', { name: /Go to review/ }).click();
     await steps.getByRole('button', { name: /Post the journal/ }).click();
     await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();
