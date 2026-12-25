@@ -166,7 +166,7 @@ async function openAnchorStep(page: Page): Promise<Locator> {
   await openWorkspace(page, 'Close');
   const steps = page.locator('details.close-steps-secondary');
   await steps.locator('summary').click();
-  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await steps.getByRole('button', { name: 'Go to classification →' }).click(); // a locked month takes no ingest
   await steps.getByRole('button', { name: /Go to review/ }).click();
   await steps.getByRole('button', { name: 'Go to journal →' }).click();
   await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();
@@ -238,7 +238,7 @@ async function expectAnchoredForBoth(a: Person, b: Person, id: string): Promise<
 async function openAnchorStepNoFreeze(page: Page): Promise<Locator> {
   const steps = page.locator('details.close-steps-secondary');
   await steps.locator('summary').click();
-  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await steps.getByRole('button', { name: 'Go to classification →' }).click(); // a locked month takes no ingest
   await steps.getByRole('button', { name: /Go to review/ }).click();
   await steps.getByRole('button', { name: 'Go to journal →' }).click();
   await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();

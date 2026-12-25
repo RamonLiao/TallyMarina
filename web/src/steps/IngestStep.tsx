@@ -1,17 +1,23 @@
 import { useEffect } from 'react';
-import { useEntities, useIngest } from '../api/hooks';
+import { useEntities, useEvents, useIngest } from '../api/hooks';
 import { useEntityCtx } from '../app/EntityContext';
 import { EmptyState } from '../components/chrome/EmptyState';
+import { Button } from '../components/ui/Button';
+import { lockedReason } from '../lib/periodLabel';
+
+const REASON_ID = 'ingest-reason';
 
 export function IngestStep() {
   const { data: entities, isLoading } = useEntities();
-  const { entity, setEntity, goNext } = useEntityCtx();
+  const { entity, setEntity, periodId, period, goNext } = useEntityCtx();
 
   useEffect(() => {
     if (!entity && entities && entities.length > 0) setEntity(entities[0] ?? null);
   }, [entity, entities, setEntity]);
 
   const ingest = useIngest(entity?.id ?? '');
+  const { data: events } = useEvents(entity?.id, periodId);
+  const reason = period?.status === 'LOCKED' ? lockedReason(periodId) : undefined;
 
   if (isLoading) return <p className="font-body">Loading entity…</p>;
   if (!entity) return <p className="font-body">No demo entity seeded.</p>;
@@ -24,11 +30,18 @@ export function IngestStep() {
         <div style={{ display: 'grid', gap: 'var(--s-3)', justifyItems: 'center' }}>
           <button
             className="btn-primary"
-            disabled={ingest.isPending}
+            disabled={ingest.isPending || !!reason}
+            title={reason}
+            aria-describedby={reason ? REASON_ID : undefined}
             onClick={() => ingest.mutate(undefined, { onSuccess: () => goNext() })}
           >
             {ingest.isPending ? 'Ingesting…' : 'Ingest fixture'}
           </button>
+          {reason && <p id={REASON_ID} className="month-reason">{reason}</p>}
+          {/* A month change starts the flow here, and the step rail only goes back: the way on must not be a write. */}
+          {(reason || (events ?? []).length > 0) && (
+            <Button variant="ghost" onClick={() => goNext()}>Go to classification →</Button>
+          )}
           {ingest.isSuccess && (
             <p className="mono" style={{ fontSize: 'var(--text-base)' }}>
               Ingested {ingest.data.ingested} events →

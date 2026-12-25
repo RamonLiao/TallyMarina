@@ -85,19 +85,35 @@ const monthsBefore = (month: string, n: number): string =>
 
 const flow = (page: Page) => page.locator('details.close-steps-secondary');
 
-/** Close -> the step flow -> Ingest: ends on the Classify step of the chosen month. */
-async function toClassify(page: Page): Promise<Locator> {
+/** Close -> the step flow, on its Ingest step for the chosen month. */
+async function toIngest(page: Page): Promise<Locator> {
   await openWorkspace(page, 'Close');
   const steps = flow(page);
   // Open already when the flow was used on this screen before.
   if ((await steps.getAttribute('open')) === null) await steps.locator('summary').click();
   // A step other than the first is left over only within one month: the rail goes back to Ingest.
-  const ingest = steps.getByRole('button', { name: 'Ingest fixture' });
   const rail = steps.getByRole('navigation', { name: 'Close-the-period progress' });
   await expect(rail).toBeVisible();
   const back = rail.getByRole('button', { name: /Ingest/ });
   if ((await back.count()) > 0) await back.click();
-  await ingest.click();
+  return steps;
+}
+
+/** Ingest -> the Classify step of a month that is not locked. */
+async function toClassify(page: Page): Promise<Locator> {
+  const steps = await toIngest(page);
+  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await expect(steps.getByRole('heading', { name: 'Classify' })).toBeVisible();
+  return steps;
+}
+
+/** A locked month takes no ingest, says why, and leads on without a write. */
+async function toClassifyLocked(page: Page, periodId: string): Promise<Locator> {
+  const steps = await toIngest(page);
+  const ingest = steps.getByRole('button', { name: 'Ingest fixture' });
+  await expect(ingest).toBeDisabled();
+  await expect(ingest).toHaveAccessibleDescription(`${periodId} is locked`);
+  await steps.getByRole('button', { name: 'Go to classification →' }).click();
   await expect(steps.getByRole('heading', { name: 'Classify' })).toBeVisible();
   return steps;
 }
@@ -232,7 +248,7 @@ test('the month switcher: every width, a long list, the keyboard', async ({ page
   await chooseMonth(page, oldest);
   await page.getByRole('button', { name: 'Lock the period' }).click();
   await expect(page.getByRole('button', { name: 'Period locked' })).toBeVisible();
-  const steps = await toClassify(page);
+  const steps = await toClassifyLocked(page, oldest);
   await expect(steps.getByText(`No transactions in ${oldest}.`)).toBeVisible();
   await expect(steps.getByRole('button', { name: /→/ })).toHaveCount(0);
 });
@@ -437,6 +453,9 @@ test('two months closed in order, and each keeps its own figures', async ({ page
   await page.reload();
   const trialBalance = cells(page);
   const seen: Record<string, Map<string, string[]>> = {};
+  // Looking at closed months, up to the anchor step, writes nothing through the Ingest step.
+  const ingests: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/ingest')) ingests.push(r.url()); });
   for (const [periodId, expected] of [
     [m2, { movement: '5.000000000', assets: ['110.50', '14.00', '8.82', '115.68'] }],
     [m1, { movement: '10.000000000', assets: ['100.00', '11.10', '0.60', '110.50'] }],
@@ -457,8 +476,9 @@ test('two months closed in order, and each keeps its own figures', async ({ page
     await expect(valued.locator('td.num')).toHaveText([prior, value, new RegExp(`^[-−]${loss.replace('.', '\\.')}$`)]);
     if (periodId === m1) await shoot(page, 'close-locked', page.getByRole('button', { name: 'Period locked' }));
 
-    // Journal, reached the way a person anchoring a locked month goes: through Review to the last step.
-    steps = await toReview(page);
+    // Journal, reached the way a person anchoring a locked month goes: through the flow to the last step, no write.
+    steps = await toClassifyLocked(page, periodId);
+    await steps.getByRole('button', { name: 'Go to review →' }).click();
     await expect(steps.getByText(`Nothing to review in ${periodId}.`)).toBeVisible();
     await steps.getByRole('button', { name: 'Go to journal →' }).click();
     const table = steps.getByRole('table');
@@ -499,6 +519,8 @@ test('two months closed in order, and each keeps its own figures', async ({ page
     expect([minor(shown![1]!.trim()), minor(shown![2]!.trim())]).toEqual([debits, debits]);
     if (periodId === m1) await shoot(page, 'export', summary);
   }
+
+  expect(ingests, 'no ingest on the way to either anchor step').toEqual([]);
 
   // ── The quarter is its two months (the third has nothing) ──
   await openWorkspace(page, 'Reports');

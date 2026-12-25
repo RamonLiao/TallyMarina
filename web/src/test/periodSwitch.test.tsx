@@ -539,10 +539,11 @@ describe('the active month', () => {
   it('with a journal and events left still offers posting, and the cockpit reads again afterwards', async () => {
     script();
     redJournalLight('2026-06');
-    await openShell();
-    await screen.findByRole('button', { name: /^Accounting month:/ });
+    // Before the app opens: the close flow's first step already reads the events.
     on('GET', q('/events', '2026-06'), json({ events: [event('2026-06', 'AUTO', 'a'), event('2026-06', 'APPROVED', 'b'), event('2026-06', 'POSTED', 'c')] }));
     on('GET', q('/exceptions', '2026-06'), json(exceptionsBody([])));
+    await openShell();
+    await screen.findByRole('button', { name: /^Accounting month:/ });
     on('POST', /\/run-rules$/, json({ posted: 1, skipped: 1, journal: [] }));
     await openJournal();
     const post = await screen.findByRole('button', { name: 'Run rules → post 2 more events' });
@@ -709,7 +710,7 @@ describe('after locking a month', () => {
   it('when the list cannot be read again, says so and retries', async () => {
     await lock(envelope(500, 'BOOM'));
     await screen.findByText('2026-06 is locked. The month list could not be refreshed.', {}, { timeout: 5000 });
-    expect(screen.queryByRole('button', { name: /^Go to/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Go to \d{4}-\d{2}/ })).toBeNull();
     // The list already known stays in the switcher.
     expect(switcher()).toBeInTheDocument();
     on('GET', /\/periods$/, json(lockedJune));

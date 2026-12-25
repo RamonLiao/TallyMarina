@@ -78,6 +78,8 @@ async function check(page: Page, screen: string, widths: ReadonlyArray<{ width: 
       // Entry animations and the confidence bars' width transition must be over; endless ones (spinners) never are.
       await Promise.all(document.getAnimations()
         .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        // Nor does one inside something not drawn (the folded step flow): its `finished` may never resolve.
+        .filter((a) => (a.effect as KeyframeEffect).target?.checkVisibility() !== false)
         .map((a) => a.finished.catch(() => undefined)));
     });
     if (SHOTS_DIR) await page.screenshot({ path: join(SHOTS_DIR, `${PHASE}-${screen}-${viewport.width}.png`), fullPage: true });
@@ -119,13 +121,13 @@ const receipt = (month: Month) => ({ eventId: 'evt-receipt', rawPayloadHash: 'h-
 const lastMonth = async (page: Page, id: string): Promise<Month> => (await openBooks(page, id, 1))[0]!;
 
 const flow = (page: Page) => page.locator('details.close-steps-secondary');
-/** Close -> the step flow -> Ingest: ends on the Classify step. */
-async function openClassify(page: Page): Promise<Locator> {
+/** Close -> the step flow -> Ingest: ends on the Classify step. A locked month takes no ingest: it has its own way on. */
+async function openClassify(page: Page, way: 'Ingest fixture' | 'Go to classification →' = 'Ingest fixture'): Promise<Locator> {
   await page.reload();
   await openWorkspace(page, 'Close');
   const steps = flow(page);
   await steps.locator('summary').click();
-  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await steps.getByRole('button', { name: way }).click();
   await expect(steps.getByRole('heading', { name: 'Classify' })).toBeVisible();
   await expect(steps.getByRole('button', { name: /Go to review/ })).toBeVisible();
   return steps;
@@ -492,7 +494,7 @@ test('RWD: signers, proposals, anchoring, a locked period', async ({ page, brows
     // Chosen by hand, so that the reloads below stay on the locked month and do not move to the active one.
     await chooseMonth(page, (await monthsOf(page, id)).activePeriodId);
     await chooseMonth(page, month.periodId);
-    steps = await openClassify(page);
+    steps = await openClassify(page, 'Go to classification →');
     await steps.getByRole('button', { name: /Go to review/ }).click();
     await steps.getByRole('button', { name: 'Go to journal →' }).click();
     await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();
