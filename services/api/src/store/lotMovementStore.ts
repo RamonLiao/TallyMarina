@@ -83,11 +83,12 @@ export function foldRemainingLots(db: Db, entityId: string, wallet: string, coin
 // per (wallet, coinType) by design; the revaluation run needs EVERY open position, so
 // enumerate the distinct pairs from lot_movement and fold each. Deterministic order
 // (wallet, coin_type ASC) so lotSetHash inputs are read-order independent regardless.
-export function foldAllRemainingLots(db: Db, entityId: string): PositionLot[] {
+// `through`: as in foldRemainingLots; a pair first seen in a later month folds to nothing.
+export function foldAllRemainingLots(db: Db, entityId: string, through?: string): PositionLot[] {
   const pairs = db.prepare(
     'SELECT DISTINCT wallet, coin_type AS coinType FROM lot_movement WHERE entity_id = ? ORDER BY wallet, coin_type',
   ).all(entityId) as Array<{ wallet: string; coinType: string }>;
-  return pairs.flatMap((p) => foldRemainingLots(db, entityId, p.wallet, p.coinType));
+  return pairs.flatMap((p) => foldRemainingLots(db, entityId, p.wallet, p.coinType, through));
 }
 
 export function acquireLotSeq(db: Db, entityId: string, lotId: string): string {

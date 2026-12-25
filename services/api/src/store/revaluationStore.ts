@@ -253,14 +253,14 @@ export function valuedLotIdsOfRun(db: Db, entityId: string, runId: string): stri
 // supersedeValuationsOfRun (the reversal is computed before supersede, but either order reads the
 // same rows).
 // Cost tracks: the delta is what is left of it after disposals released their share of this run — the units sold took
-// that part with them, so it is not theirs to reverse.
+// that part with them, so it is not theirs to reverse. Only what was released by the end of month `through` counts.
 export interface PeriodValuationRow { lotId: string; reason: string; deltaMinor: string; pricePointId: string | null }
-export function periodValuationRowsOfRun(db: Db, entityId: string, runId: string): PeriodValuationRow[] {
+export function periodValuationRowsOfRun(db: Db, entityId: string, runId: string, through: string): PeriodValuationRow[] {
   const released = new Map<string, bigint>();
   for (const r of db.prepare(
     `SELECT lot_id, delta_minor FROM lot_valuation
-     WHERE entity_id = ? AND run_id = ? AND reason = 'DISPOSAL_RELEASE' AND basis != 'GAAP_FV'`,
-  ).all(entityId, runId) as Array<{ lot_id: string; delta_minor: string }>) {
+     WHERE entity_id = ? AND run_id = ? AND reason = 'DISPOSAL_RELEASE' AND basis != 'GAAP_FV' AND period_id <= ?`,
+  ).all(entityId, runId, through) as Array<{ lot_id: string; delta_minor: string }>) {
     released.set(r.lot_id, (released.get(r.lot_id) ?? 0n) + BigInt(r.delta_minor));
   }
   return (db.prepare(
@@ -283,15 +283,17 @@ export function lotSetHash(lots: PositionLot[]): string {
 // become a ValuationState fed back into the rules-engine (Task 6). A dirty row — unknown
 // basis, unknown reason, negative qty, an orphan run_id, or impairment reversed past zero —
 // must never silently flow into a revaluation input; throw RevaluationDataError instead.
+// With `through`, the state at the end of that month, by the cut-off the lots have (foldRemainingLots): the rows written in
+// it or before. A release goes by the month of the disposal, not by that of the run it draws down.
 export function foldValuationStates(
-  db: Db, entityId: string, lotIds: string[], expectedBasis: ValuationBasis,
+  db: Db, entityId: string, lotIds: string[], expectedBasis: ValuationBasis, through?: string,
 ): Record<string, ValuationState> {
   if (lotIds.length === 0) return {};
   const placeholders = lotIds.map(() => '?').join(',');
   const rows = db.prepare(
     `${LOT_VALUATIONS} WHERE lv.entity_id = ? AND lv.lot_id IN (${placeholders}) AND lv.superseded_by IS NULL
-     ORDER BY lv.lot_id, ${OLDEST_FIRST}`,
-  ).all(entityId, ...lotIds) as Record<string, unknown>[];
+     ${through === undefined ? '' : 'AND lv.period_id <= ?'} ORDER BY lv.lot_id, ${OLDEST_FIRST}`,
+  ).all(entityId, ...lotIds, ...(through === undefined ? [] : [through])) as Record<string, unknown>[];
 
   const acc = new Map<string, { delta: bigint; impairment: bigint; latestQty: bigint; hasOpeningSeq0: boolean }>();
   const verifiedRunIds = new Set<string>(); // avoid an N+1 SELECT per valuation row

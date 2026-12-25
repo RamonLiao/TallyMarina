@@ -42,7 +42,7 @@ import {
   type RevaluationRunRow,
 } from '../store/revaluationStore.js';
 import type { JeLine } from '../deps/rulesEngine.js';
-import { getActivePolicy, type PolicyDoc } from '../store/policyStore.js';
+import { policyForPeriod, type PolicyDoc } from '../store/policyStore.js';
 import { foldAllRemainingLots } from '../store/lotMovementStore.js';
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
 import { getAssetDecimals } from '../assets/registry.js';
@@ -54,7 +54,7 @@ export interface RevaluationContext {
   entityId: string;
   periodId: string;
   asOf: string;
-  lots: PositionLot[];                        // all remaining lots, entity-wide
+  lots: PositionLot[];                        // lots remaining at the month's end, entity-wide
   prices: PricePointRow[];                    // exactly the rows this run consumes (held+priced coins)
   enginePrices: PricePoint[];                 // same rows, mapped to the engine's PricePoint shape
   decimalsByCoin: Record<string, number>;
@@ -91,10 +91,14 @@ function dispatchGroups(doc: PolicyDoc, lots: PositionLot[]): BasisGroup[] {
   return [...byBasis.entries()].map(([basis, groupLots]) => ({ basis, lots: groupLots }));
 }
 
+/**
+ * What a revaluation of the month is computed from, as it stood at the month's end: its lots, and the policy it was locked
+ * with. Nothing is posted after the active month, so for that one it is all there is.
+ */
 export function loadRevaluationContext(db: Db, entityId: string, periodId: string): RevaluationContext {
   const { endDate: asOf } = requirePeriod(db, entityId, periodId);
-  const { version: policyVersion, doc } = getActivePolicy(db, entityId);
-  const lots = foldAllRemainingLots(db, entityId);
+  const { version: policyVersion, doc } = policyForPeriod(db, entityId, periodId);
+  const lots = foldAllRemainingLots(db, entityId, periodId);
   const heldCoins = [...new Set(lots.map((l) => l.coinType))].sort();
 
   // Price rows persist the CANONICAL long-form coinType (the price route canonicalizes on
@@ -202,7 +206,7 @@ function reversalDrafts(
   // Aggregate the old run's PERIOD valuation rows over SURVIVING lots only, per coin, per pair.
   interface Agg { net: bigint; impair: bigint; reverse: bigint; priceRef: string | null }
   const byCoin = new Map<string, Agg>();
-  for (const row of periodValuationRowsOfRun(db, entityId, oldRun.id)) {
+  for (const row of periodValuationRowsOfRun(db, entityId, oldRun.id, oldRun.periodId)) {
     const coinType = survivingCoinByLot.get(row.lotId);
     if (coinType === undefined) continue; // lot did not survive into this run's fold → its share is not reversed
     const a = byCoin.get(coinType) ?? { net: 0n, impair: 0n, reverse: 0n, priceRef: null };
@@ -220,7 +224,7 @@ function reversalDrafts(
     const lines = reversalLinesForCoin(coinType, a.net, a.impair, a.reverse, a.priceRef);
     if (lines.length === 0) continue; // surviving lots' shares net to zero → nothing to reverse
     const old = oldJeByCoin.get(coinType);
-    if (!old && (a.priceRef === null || !bookedNothing(db, entityId, oldRun.id, coinType))) {
+    if (!old && (a.priceRef === null || !bookedNothing(db, entityId, oldRun, coinType))) {
       throw new Error(`reversalDrafts: no old reval JE for coin ${coinType} despite surviving valued lots`);
     }
     let dr = 0n; let cr = 0n;
@@ -237,10 +241,10 @@ function reversalDrafts(
 
 // Whether the run's valuations of a coin, over ALL its lots and not only those still held, cancel out, so that it booked no
 // entry. Only REVALUE rows are netted in an entry; a write-down and a write-back are booked side by side.
-function bookedNothing(db: Db, entityId: string, runId: string, coinType: string): boolean {
+function bookedNothing(db: Db, entityId: string, run: RevaluationRunRow, coinType: string): boolean {
   const lots = new Set((db.prepare('SELECT DISTINCT lot_id AS id FROM lot_movement WHERE entity_id = ? AND coin_type = ?')
     .all(entityId, coinType) as Array<{ id: string }>).map((l) => l.id));
-  const rows = periodValuationRowsOfRun(db, entityId, runId).filter((r) => lots.has(r.lotId));
+  const rows = periodValuationRowsOfRun(db, entityId, run.id, run.periodId).filter((r) => lots.has(r.lotId));
   return rows.every((r) => r.reason === 'REVALUE') && rows.reduce((s, r) => s + BigInt(r.deltaMinor), 0n) === 0n;
 }
 
@@ -278,14 +282,14 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
   // Contract #2: entity-level, not per-lot. seq-0 rows are permanent (never superseded), so
   // this read is stable across reruns and immune to the supersede above.
   const transitioned = db.prepare(
-    'SELECT 1 FROM lot_valuation WHERE entity_id = ? AND seq = 0 LIMIT 1',
-  ).get(ctx.entityId) !== undefined;
+    'SELECT 1 FROM lot_valuation WHERE entity_id = ? AND seq = 0 AND period_id <= ? LIMIT 1',
+  ).get(ctx.entityId, ctx.periodId) !== undefined;
 
   const keyBase = `${ctx.entityId}:${ctx.periodId}:${run.seq}`;
   const groups: GroupOutput[] = ctx.groups.map((g) => {
     // Fold AFTER supersede: the old run's rows (possibly a different basis after a policy
     // switch) are out of the unsuperseded set by now, so the mixed-basis guard holds.
-    const valuations = foldValuationStates(db, ctx.entityId, g.lots.map((l) => l.lotId), g.basis);
+    const valuations = foldValuationStates(db, ctx.entityId, g.lots.map((l) => l.lotId), g.basis, ctx.periodId);
     const out = revalueLots({
       basis: g.basis, entityId: ctx.entityId, periodId: ctx.periodId, keyBase,
       lots: g.lots, valuations, prices: ctx.enginePrices, decimalsByCoin: ctx.decimalsByCoin,
