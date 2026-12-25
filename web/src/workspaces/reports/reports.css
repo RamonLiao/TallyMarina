@@ -65,7 +65,10 @@
 }
 
 /* A coin type can wrap, so auto table layout would squeeze this column to one word per line; the table scrolls instead. */
-.reports-rollforward td:first-child > span { min-width: 220px; }
+.reports-rollforward td:first-child > span { min-width: 210px; }
+/* Eight columns: one padding step tighter at every width, so the closing balance is in view on a 1280 screen. */
+.reports-rollforward :is(th, td) { padding-left: var(--space-1); padding-right: var(--space-2); }
+.reports-rollforward :is(th, td):first-child { padding-left: var(--space-3); }
 
 .reports-rollforward ul {
   margin: var(--s-1) 0 0;
