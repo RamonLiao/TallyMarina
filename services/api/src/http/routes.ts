@@ -71,7 +71,7 @@ import { getProposal, listProposals, decideProposal, revertAcceptedToStale, mark
 import { makeTriageRunner, type TriageRunner } from '../triage/scheduler.js';
 import type { MemoryClient, MemoryRecord } from '../triage/memory/types.js';
 import { amountBand } from '../triage/memory/format.js';
-import { ingestEvent, openingLotNotInFirstPeriod, PeriodLockedError, AssetGateError } from './ingestEvent.js';
+import { ingestEvent, isMisplacedOpeningLot, openingLotNotInFirstPeriod, PeriodLockedError, AssetGateError } from './ingestEvent.js';
 import type { SuiGrpcClient } from '@mysten/sui/grpc';
 import { registerAsset, correctAsset, RegisterError, makeGrpcCoinInfoFetcher } from '../assets/register.js';
 import { listAssets } from '../assets/store.js';
@@ -968,25 +968,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       // a real JE (Dr ACQUISITION / Cr OPENING_EQUITY, Task 1+2); the JE-less branch now
       // applies only to zero-basis opening lots and same-wallet INTERNAL_TRANSFER legs.
       if (output.decision !== 'POSTABLE') { skipped++; continue; }
-      // Advance the accumulator with THIS event's own effect on the GasFeeExpense account
-      // (DEBIT recognizes fee expense; CREDIT is the §4.4.1 contra reducing it back) before
-      // moving to the next event — the "as-of, not-including" ordering the spec requires.
-      if (gasExpenseAcct) {
-        let delta = 0n;
-        for (const je of output.journalEntries) {
-          for (const line of je.lines) {
-            if (line.account !== gasExpenseAcct) continue;
-            delta += line.side === 'DEBIT' ? BigInt(line.amountMinor) : -BigInt(line.amountMinor);
-          }
-        }
-        if (delta !== 0n) gasExpenseToDateMinor = (BigInt(gasExpenseToDateMinor) + delta).toString();
-      }
       const acquireStamp = `${eventTimeOf(ev)}|${ev.id}`;
       // JE + movements are one atomic unit (spec §2): an injected movement failure must
       // roll the JE back too — no partial post. Counters mutate only after commit.
-      let postedHere = 0, skippedHere = 0;
+      let postedHere = 0, skippedHere = 0, refused = false;
       const persist = db.transaction(() => {
         postedHere = 0; skippedHere = 0;
+        // Skipped like any event that cannot post; the exception queue reports it as RULES_FAILED with the reason.
+        refused = isMisplacedOpeningLot(db, ev);
+        if (refused) return;
         let anchorJeId: string | null = null;
         for (const je of output.journalEntries) {
           const jeId = `je-${ev.id}-${je.idempotencyKey}`;
@@ -1083,6 +1073,20 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         markPosted(db, ev.id);
       });
       persist();
+      if (refused) { skipped++; continue; }
+      // Advance the accumulator with THIS event's own effect on the GasFeeExpense account
+      // (DEBIT recognizes fee expense; CREDIT is the §4.4.1 contra reducing it back) before
+      // moving to the next event — the "as-of, not-including" ordering the spec requires.
+      if (gasExpenseAcct) {
+        let delta = 0n;
+        for (const je of output.journalEntries) {
+          for (const line of je.lines) {
+            if (line.account !== gasExpenseAcct) continue;
+            delta += line.side === 'DEBIT' ? BigInt(line.amountMinor) : -BigInt(line.amountMinor);
+          }
+        }
+        if (delta !== 0n) gasExpenseToDateMinor = (BigInt(gasExpenseToDateMinor) + delta).toString();
+      }
       posted += postedHere; skipped += skippedHere;
     }
     return { posted, skipped, journal: journalDTO(db, req.params.id) };

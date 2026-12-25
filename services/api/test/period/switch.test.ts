@@ -168,6 +168,44 @@ describe('an opening lot belongs to the first month', () => {
     expect([r.statusCode, code(r)]).toEqual([status, errorCode]);
     expect(getEvent(app._db, eventId)!.status).toBe(eventStatus);
   });
+
+  // The first month can move while an approved lot waits to be posted. Posted then, it would sit in a later month's
+  // opening balance. Both ways an event becomes an opening lot are covered: it arrived as one, or a review made it one.
+  it.each([
+    ['arrived as one', (c: string) => openingLot(c, '2026-06-10T00:00:00Z')],
+    ['was made one by a review', (c: string) => event(c, '2026-06-10T00:00:00Z', { openingCostMinor: '500' })],
+  ])('is not posted once the first month has moved away from it: the event %s', async (_name, make) => {
+    app = await buildTestApp(false, needsReviewClient);
+    company('c');
+    await price('c', '2026-06-20', '1.00');
+    const { eventId: lot } = (await ingest('c', make('c'))).json() as { eventId: string };
+    const { eventId: receipt } = (await ingest('c', event('c', '2026-06-20T00:00:00Z'))).json() as { eventId: string };
+    await post('/entities/c/ingest', {});
+    if (getEvent(app._db, lot)!.status === 'NEEDS_REVIEW') {
+      await post(`/reviews/${lot}/decide`, { finalEventType: 'OPENING_LOT', finalPurpose: 'OPENING_BALANCE' });
+    }
+    await post(`/reviews/${receipt}/decide`, { finalEventType: 'DIGITAL_ASSET_RECEIPT', finalPurpose: 'RECEIVABLE_SETTLEMENT' });
+    expect([lot, receipt].map((id) => getEvent(app._db, id)!.status)).toEqual(['APPROVED', 'APPROVED']);
+    const moveFirstMonth = (to: string) => app._db.prepare("UPDATE entities SET first_period = ? WHERE id = 'c'").run(to);
+    const run = async () => (await post('/entities/c/run-rules', { periodId: '2026-06' })).json() as object;
+    const written = () => ['journal_entries', 'lot_movement'].map((t) =>
+      (app._db.prepare(`SELECT event_id AS id FROM ${t} WHERE entity_id = 'c' ORDER BY rowid`).all() as { id: string }[]).map((r) => r.id));
+
+    moveFirstMonth('2026-05');
+    expect(await run()).toMatchObject({ posted: 1, skipped: 1 }); // the receipt beside it still posts
+    expect(written()).toEqual([[receipt], [receipt]]);
+    expect(getEvent(app._db, lot)!.status).toBe('APPROVED');
+    const queue = (await app.inject({ method: 'GET', url: '/entities/c/exceptions?periodId=2026-06' })).json() as
+      { exceptions: { eventId: string; category: string; reason: string }[] };
+    expect(queue.exceptions).toEqual([
+      expect.objectContaining({ eventId: lot, category: 'RULES_FAILED', reason: 'OPENING_LOT_NOT_IN_FIRST_PERIOD' }),
+    ]);
+
+    // Nothing else was wrong with it: with the first month back, it posts.
+    moveFirstMonth('2026-06');
+    expect(await run()).toMatchObject({ posted: 1, skipped: 0 });
+    expect(written()).toEqual([[receipt, lot], [receipt, lot]]);
+  });
 });
 
 describe('the period list', () => {

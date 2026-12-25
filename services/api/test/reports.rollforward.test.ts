@@ -22,6 +22,7 @@ import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { buildRollForward } from '../src/reports/rollForward.js';
 import { withPeriods } from './helpers/periods.js';
+import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
@@ -97,7 +98,10 @@ async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }, entityI
   await postPriceAt(app, entityId, SUI, '2026-06-30', '16.00');   // rerun: R1 superseded, fresh R3 +30000
   await runReval(app, entityId, JUN);
 
-  seedAuto(app._db, entityId, 'open-sui-2', opening(entityId, { eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
+  // Bought, not an opening lot: those exist only in the first month. 30 x 10.00 = 30000. The price is stored under the
+  // event's own spelling of the coin, which is what posting matches.
+  insertPricePoint(app._db, { entityId: entityId, coinType: SUI, asOf: '2026-07-01', priceMinor: '1000', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2' });
+  seedAuto(app._db, entityId, 'buy-sui-2', opening(entityId, { eventId: 'buy-sui-2', eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'RECEIVABLE_SETTLEMENT', openingCostMinor: undefined, quantityMinor: '30', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
   await runRules(app, entityId, JUL);
   await postPriceAt(app, entityId, SUI, '2026-07-31', '20.00');   // cross-period reval: A +20000, B +30000
   await postPriceAt(app, entityId, USDC, '2026-07-31', '0.01');

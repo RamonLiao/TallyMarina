@@ -52,6 +52,7 @@ import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { withPeriods } from './helpers/periods.js';
+import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const E = 'e1';
 const SUI = '0x2::sui::SUI';
@@ -204,7 +205,10 @@ async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }): Promis
   await runReval(app, JUN);
 
   // ---- JUL: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
-  seedAuto(app._db, 'open-sui-2', opening({ eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
+  // Bought, not an opening lot: those exist only in the first month. 30 x 10.00 = 30000. The price is stored under the
+  // event's own spelling of the coin, which is what posting matches.
+  insertPricePoint(app._db, { entityId: E, coinType: SUI, asOf: '2026-07-01', priceMinor: '1000', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2' });
+  seedAuto(app._db, 'buy-sui-2', opening({ eventId: 'buy-sui-2', eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'RECEIVABLE_SETTLEMENT', openingCostMinor: undefined, quantityMinor: '30', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
   await runRules(app, JUL);
   await postPriceAt(app, SUI, '2026-07-31', '20.00');   // reval both lots @ JUL cutoff: A +20000, B +30000
   await postPriceAt(app, USDC, '2026-07-31', '0.01');

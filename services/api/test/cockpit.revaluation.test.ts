@@ -26,6 +26,7 @@ import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { buildCockpit, type Light } from '../src/periodLock/cockpit.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { withPeriods } from './helpers/periods.js';
+import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const E = 'e1';
 const P = '2026-06';
@@ -256,14 +257,16 @@ describe('cockpit revaluation light (Task 7)', () => {
     expect(before.real).toBe(true);
     expect(before.label).toBe('Revaluation');
 
-    // Seed a lot dated inside JUL (not June) so run-rules attributes it to periodId '2026-07' via
-    // deriveEventPeriod/periodOf — a pure calendar computation independent of the price-point
-    // cutoff table under test.
-    seedAuto(app._db, 'open-sui-q3', opening({
-      eventId: 'open-sui-q3', txDigest: 'DIGQ3', eventTime: '2026-07-01T00:00:00Z',
+    // Seed a lot dated inside JUL (not June) so run-rules attributes it to periodId '2026-07'. Bought, not an
+    // opening lot: those exist only in the first month. The price is stored under the event's own spelling of the coin,
+    // which is what posting matches.
+    insertPricePoint(app._db, { entityId: E, coinType: SUI, asOf: '2026-07-01', priceMinor: '500000', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2' });
+    seedAuto(app._db, 'buy-sui-q3', opening({
+      eventId: 'buy-sui-q3', eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'RECEIVABLE_SETTLEMENT', openingCostMinor: undefined, txDigest: 'DIGQ3', eventTime: '2026-07-01T00:00:00Z',
     }));
     const rulesR = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: JUL } });
     expect(rulesR.statusCode).toBe(200);
+    expect(rulesR.json()).toMatchObject({ posted: 1 }); // there is a holding to revalue
     await postPriceAt(app, SUI, '2026-07-31', '5000.00'); // JUL cut-off date
     const revalR = await app.inject({ method: 'POST', url: `/entities/${E}/revaluation/run`, payload: { periodId: JUL } });
     expect(revalR.statusCode).toBe(201);

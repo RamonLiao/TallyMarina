@@ -1,6 +1,6 @@
 import type { Db } from '../store/db.js';
 import { randomUUID } from 'node:crypto';
-import { insertEvent, localMonth, noPeriodForEvent, normalizeEventTime } from '../store/eventStore.js';
+import { insertEvent, localMonth, noPeriodForEvent, normalizeEventTime, type EventRow } from '../store/eventStore.js';
 import { appendRejectedEvent } from '../store/rejectedEventLog.js';
 import { getPeriodLock } from '../periodLock/store.js';
 import { getPeriodSettings, periodOfInstant } from '../period/store.js';
@@ -25,6 +25,12 @@ export class AssetGateError extends Error {
 export function openingLotNotInFirstPeriod(db: Db, entityId: string, periodId: string): ApiError {
   return new ApiError(409, 'OPENING_LOT_NOT_IN_FIRST_PERIOD',
     `an opening lot must be dated in the first month ${getPeriodSettings(db, entityId).firstPeriod}, not ${periodId}`);
+}
+
+/** A stored event that would post as an opening lot outside the first month: that month may have moved since it was approved. */
+export function isMisplacedOpeningLot(db: Db, ev: EventRow): boolean {
+  const type = ev.finalEventType ?? (JSON.parse(ev.rawJson) as { eventType?: unknown }).eventType;
+  return type === 'OPENING_LOT' && ev.periodId !== getPeriodSettings(db, ev.entityId).firstPeriod;
 }
 
 /**

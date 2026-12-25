@@ -55,6 +55,7 @@ import { buildTrialBalance } from '../src/reports/trialBalance.js';
 import { buildRollForward } from '../src/reports/rollForward.js';
 import { collectBreaks } from '../src/reconciliation/collect.js';
 import { withPeriods } from './helpers/periods.js';
+import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const E = 'e1';
 const SUI = '0x2::sui::SUI';
@@ -128,7 +129,10 @@ async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }): Promis
   await runReval(app, JUN);
 
   // ---- JUL: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
-  seedAuto(app._db, 'open-sui-2', opening({ eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
+  // Bought, not an opening lot: those exist only in the first month. 30 x 10.00 = 30000. The price is stored under the
+  // event's own spelling of the coin, which is what posting matches.
+  insertPricePoint(app._db, { entityId: E, coinType: SUI, asOf: '2026-07-01', priceMinor: '1000', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2' });
+  seedAuto(app._db, 'buy-sui-2', opening({ eventId: 'buy-sui-2', eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'RECEIVABLE_SETTLEMENT', openingCostMinor: undefined, quantityMinor: '30', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
   await runRules(app, JUL);
   await postPriceAt(app, SUI, '2026-07-31', '20.00');   // reval both lots @ JUL cutoff: A +20000, B +30000
   await postPriceAt(app, USDC, '2026-07-31', '0.01');
@@ -250,13 +254,13 @@ describe('three-view consistency (TB / roll-forward / recon), same seed as Task 
     const breaks = collectBreaks(app._db, E, JUL);
     const suiBreak = breaks.find((b) => b.wallet === '0xacme' && b.coinType === SUI)!;
     expect(suiBreak).toBeDefined();
-    // Fixed anchor: net 75 SUI disposed (50 + 25 across the two swaps), signed negative
+    // Fixed anchor: 30 SUI bought, 75 disposed (50 + 25 across the two swaps), signed negative
     // (net outflow from the wallet's held quantity).
-    expect(suiBreak.movementMinor).toBe('-75');
-    expect(suiBreak.computedMinor).toBe('-75'); // no recon fixture for 'e1' → opening defaults 0
+    expect(suiBreak.movementMinor).toBe('-45');
+    expect(suiBreak.computedMinor).toBe('-45'); // no recon fixture for 'e1' → opening defaults 0
 
-    const independentQtyFold = suiQtyMovementExOpening(app._db, E, ['open-sui', 'open-sui-2']);
-    expect(independentQtyFold).toBe(-75n);
+    const independentQtyFold = suiQtyMovementExOpening(app._db, E, ['open-sui']);
+    expect(independentQtyFold).toBe(-45n);
     expect(BigInt(suiBreak.movementMinor)).toBe(independentQtyFold);
   });
 });
