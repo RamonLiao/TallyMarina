@@ -5,10 +5,9 @@
 // - Basis dispatch is PER COIN (contract #1): IFRS → one IFRS_COST group; US_GAAP →
 //   asu202308Applies[coin]===true → GAAP_FV, else GAAP_COST. One revalueLots call per group,
 //   same keyBase.
-// - transitionMode (contract #2): true ONLY for the GAAP_FV group of an entity that has
-//   NEVER emitted any seq-0 lot_valuation row. An already-transitioned entity must never
-//   send true again — the engine's `reval-open:` key is constant per (entity, coin), so a
-//   second emission would be dedup-swallowed by the ledger (amount lost, no exception).
+// - transitionMode (contract #2): decided PER COIN by booksTransition — true in the coin's adoption
+//   month, until its transition is booked. Never true again after that: the engine's `reval-open:`
+//   key is constant per (entity, coin), so a second emission is refused by the ledger as corruption.
 // - Draft seq overwrite (contract #3): engine seq>=1 drafts are placeholders; persist them
 //   as THIS run's seq (per-lot seq monotonicity). seq-0 transition drafts keep 0.
 // - All-or-nothing (contract #4): any held coin without a cut-off price OR without registry
@@ -29,7 +28,7 @@
 //   (a NULL periodId JE never enters the period merkle).
 import type { Db } from '../store/db.js';
 import { ApiError } from '../http/errors.js';
-import { requirePeriod } from '../period/store.js';
+import { listPeriodRows, requirePeriod } from '../period/store.js';
 import { assertActivePeriod } from '../period/active.js';
 import {
   revalueLots, leafHash, lineageHash,
@@ -71,7 +70,7 @@ export interface RevaluationContext {
 // foldValuationStates fails loud on mixed-basis rows (CPA B2), and after a policy switch the
 // unsuperseded rows still carry the OLD basis until the rerun supersedes them — so the fold
 // can only run INSIDE the run transaction, after supersedeValuationsOfRun. transitionMode is
-// likewise decided in-transaction (it reads seq-0 existence, which supersede never changes).
+// likewise decided in-transaction (whether a transition is booked is read from seq-0 rows, which supersede never changes).
 
 // Exported for Task 10 (disposal release, spec §4.5): lotsForEvent needs the SAME per-coin
 // basis dispatch a revaluation run used, so foldValuationStates' expectedBasis guard (CPA B2)
@@ -248,6 +247,24 @@ function bookedNothing(db: Db, entityId: string, run: RevaluationRunRow, coinTyp
   return rows.every((r) => r.reason === 'REVALUE') && rows.reduce((s, r) => s + BigInt(r.deltaMinor), 0n) === 0n;
 }
 
+/**
+ * Whether the month is the one in which the company takes up fair value for the coin: its policy measures the coin at fair
+ * value and the month before it did not, or there is none (design 1c §8.2). What valuations exist has no say in it.
+ */
+function isAdoptionMonth(db: Db, entityId: string, periodId: string, coinType: string): boolean {
+  const atFairValue = (month: string): boolean => basisOf(policyForPeriod(db, entityId, month).doc, coinType) === 'GAAP_FV';
+  const before = listPeriodRows(db, entityId).filter((p) => p.periodId < periodId).at(-1);
+  return atFairValue(periodId) && (before === undefined || !atFairValue(before.periodId));
+}
+
+/** The coin's difference from cost is its transition, to be booked once; what a later run of the month adds is profit or loss. */
+function booksTransition(db: Db, entityId: string, periodId: string, coinType: string): boolean {
+  return isAdoptionMonth(db, entityId, periodId, coinType) && db.prepare(
+    `SELECT 1 FROM lot_valuation lv JOIN lot_movement lm ON lm.entity_id = lv.entity_id AND lm.lot_id = lv.lot_id
+     WHERE lv.entity_id = ? AND lv.period_id = ? AND lv.seq = 0 AND lm.coin_type = ? LIMIT 1`,
+  ).get(entityId, periodId, coinType) === undefined;
+}
+
 interface GroupOutput { basis: ValuationBasis; lots: PositionLot[]; out: RevalueOutput }
 interface ComputedRun { run: RevaluationRunRow; keyBase: string; reversalJes: JournalEntry[]; groups: GroupOutput[] }
 
@@ -279,14 +296,14 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
     : [];
   if (ctx.latest) supersedeValuationsOfRun(db, ctx.latest.id, run.id, soldOut);
 
-  // Contract #2: entity-level, not per-lot. seq-0 rows are permanent (never superseded), so
-  // this read is stable across reruns and immune to the supersede above.
-  const transitioned = db.prepare(
-    'SELECT 1 FROM lot_valuation WHERE entity_id = ? AND seq = 0 AND period_id <= ? LIMIT 1',
-  ).get(ctx.entityId, ctx.periodId) !== undefined;
-
   const keyBase = `${ctx.entityId}:${ctx.periodId}:${run.seq}`;
-  const groups: GroupOutput[] = ctx.groups.map((g) => {
+  // Contract #2: the engine takes one answer per call, so the coins that book their transition go in a call of their own.
+  const transitioning = new Set([...new Set(ctx.lots.map((l) => l.coinType))]
+    .filter((coin) => booksTransition(db, ctx.entityId, ctx.periodId, coin)));
+  const calls = ctx.groups.flatMap((g) => [true, false]
+    .map((transitionMode) => ({ basis: g.basis, transitionMode, lots: g.lots.filter((l) => transitioning.has(l.coinType) === transitionMode) }))
+    .filter((c) => c.lots.length > 0));
+  const groups: GroupOutput[] = calls.map((g) => {
     // Fold AFTER supersede: the old run's rows (possibly a different basis after a policy
     // switch) are out of the unsuperseded set by now, so the mixed-basis guard holds.
     const valuations = foldValuationStates(db, ctx.entityId, g.lots.map((l) => l.lotId), g.basis, ctx.periodId);
@@ -294,7 +311,7 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
       basis: g.basis, entityId: ctx.entityId, periodId: ctx.periodId, keyBase,
       lots: g.lots, valuations, prices: ctx.enginePrices, decimalsByCoin: ctx.decimalsByCoin,
       policySetVersion: ctx.doc.policySetVersion,
-      transitionMode: g.basis === 'GAAP_FV' && !transitioned,
+      transitionMode: g.transitionMode,
     });
     return { basis: g.basis, lots: g.lots, out };
   });

@@ -131,9 +131,9 @@ function gaapFvJe(input: RevalueInput, coinType: string, netDelta: bigint, price
 
 // ASU 2023-08 過渡：一次性 cumulative-effect JE，opening_fv 對 cost 的差額計入 RetainedEarnings（CPA S1）。
 // idempotencyKey 刻意不含 periodId/runSeq（與期末重估 JE 格式不同，spec 逐字）：過渡只發生一次，per entity+coin 恆定 key。
-// Caller contract（api 層必須保證）：transitionMode 只在該 entity 首次 GAAP_FV run 為 true。本模組的檢查是
-// per-lot（!hasOpeningSeq0）；若 api 在後續 run 對已過渡的 coin 再送 transitionMode=true 且出現新的無 seq-0 lot，
-// 第二張過渡 JE 會撞同一 key 被 ledger dedup 吞掉（金額不入帳且無 exception）——exactly-once 由 api 端把關。
+// Caller contract（api 層必須保證）：transitionMode 只在該 coin 的採用月、且過渡尚未入帳時為 true（適用於 input 的所有 coin）；
+// 引擎不自行推斷。本模組的檢查是 per-lot（!hasOpeningSeq0）；若 api 對已過渡的 coin 再送 transitionMode=true 且出現新的
+// 無 seq-0 lot，第二張過渡 JE 會撞同一 key 被 ledger 拒絕（整個 run 失敗）——exactly-once 由 api 端把關。
 function transitionJe(input: RevalueInput, coinType: string, netOpenDelta: bigint, pricePointId: string): JournalEntry {
   const amount = (netOpenDelta < 0n ? -netOpenDelta : netOpenDelta).toString();
   const lines: JeLine[] = netOpenDelta > 0n
