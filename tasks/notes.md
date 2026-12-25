@@ -211,3 +211,10 @@ spec v2 path 同上；待使用者 review 後進 writing-plans。
 - **核准、退回、撤回都先跳 `SignConfirm`**。Why：Google 登入憑證是靜默簽名，沒有這步，點一下就重開期間（畫面設計審核發現）。
 - **已知限制**：同一人兩個帳號分辨不出來；兩人公司的另一位失聯又是鏈上簽署人時，期間重開不了，要先把該人從鏈上名單移除或邀第三人。
 - **review 結果（2026-12-25，`c6ddaa4..a2ee690`）**：Ship with B-nits。內部（逐 task 審查）C0／必修 1（Task 4，已修並複審）；security-review 0；外部（獨立 opus，只給程式碼）C0/B1/A6；全量測試另抓到 1 條（新 GET 沒登記進空公司清單，已修並複審）；Round 2 專案規範 0。
+
+## 2026-12-25 — 地址與幣種縮寫（`feat/short-addresses`，使用者參考 SuiVision 提出）
+
+- 地址、物件 id 一律 `0x9a52…d74b` 加複製；幣種是代號加 `<縮寫 package>::<module>::<Type>`，泛型參數遞迴保留。Why：第一版規格省略了 module 與參數，同一 package 的兩種 LP 幣會顯示相同，可能把價格填到錯的資產（code review 抓到）。
+- 縮寫地址不可拿掉、只留代號。Why：同名的假代幣只能靠它分辨；頭尾 4 碼相同的刻意偽造仍分不出，要看浮出的完整值。
+- 簽名前核對的 manifest hash、匯出頁的 merkle root、所有輸入框維持完整。
+- review：`/code-review high` C3，全修；scoped re-review C0。
