@@ -218,3 +218,11 @@ spec v2 path 同上；待使用者 review 後進 writing-plans。
 - 縮寫地址不可拿掉、只留代號。Why：同名的假代幣只能靠它分辨；頭尾 4 碼相同的刻意偽造仍分不出，要看浮出的完整值。
 - 簽名前核對的 manifest hash、匯出頁的 merkle root、所有輸入框維持完整。
 - review：`/code-review high` C3，全修；scoped re-review C0。
+
+## 2026-12-25 — 標出鎖帳後才加入的申請人與核准人（`feat/joined-after-lock`）
+
+- 申請人和核准人都查，不只核准人。Why：用第二個 email 申請、本人核准，也會記成已分離。
+- 查 `membership_log`，不查 `membership`。Why：申請人在核准前離開就沒有成員資料列。
+- 只揭露，不擋核准。Why：剛到職的會計可能需要核准；兩人公司擋了會卡死。
+- 已知限制：鎖帳前就備好第二個帳號的人看不出來。
+- review（`1febe2c..7328afa`）：Ship with B-nits。逐 task 審查 C0；security-review 0；外部（獨立 opus，只給程式碼）C0/B1/A2；沒有 Move 改動，不需 Sui 合約審查。
