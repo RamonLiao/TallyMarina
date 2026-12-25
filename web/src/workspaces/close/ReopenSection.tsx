@@ -82,7 +82,7 @@ export function ReopenSection({ entityId, periodId, status, reopenCount, onChang
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // Requests first: between the two answers the screen then never claims an untracked earlier reopen.
-  // The cockpit drops its data on a failed read (unmounting this card), so it follows only a read that came through.
+  // The cockpit follows only a read that came through: offline, one error on this card is enough.
   const reread = useCallback(async () => {
     if (await refetch() && alive.current) await onChanged();
   }, [refetch, onChanged]);
