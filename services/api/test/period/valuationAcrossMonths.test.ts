@@ -21,6 +21,7 @@ import { openDb } from '../../src/store/db.js';
 
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
 const UNIT = 1_000_000_000n; // one SUI
+const WALLET_B = '0xw2';
 const MONTHS = ['2026-05', '2026-06', '2026-07'] as const;
 const LAST_DAY: Record<string, string> = { '2026-05': '2026-05-31', '2026-06': '2026-06-30', '2026-07': '2026-07-31' };
 
@@ -39,10 +40,19 @@ const ok = async (r: Promise<LightMyRequestResponse>, status = 200) => {
 };
 const cents = (n: number): string => `${Math.floor(n / 100)}.${String(n % 100).padStart(2, '0')}`;
 
+const sale = (units: number, wallet: string) => ({
+  eventType: 'SPOT_TRADE_SWAP', economicPurpose: 'SPOT_TRADE_SWAP', wallet, quantityMinor: String(BigInt(units) * UNIT),
+  considerationAsset: USDC, considerationQtyMinor: '5', considerationDecimals: 0,
+});
+const transfer = (units: number) => ({
+  eventType: 'INTERNAL_TRANSFER', economicPurpose: 'INTERNAL_TRANSFER', counterparty: WALLET_B, ownershipChange: false,
+  quantityMinor: String(BigInt(units) * UNIT),
+});
+
 /** One company over May, June and July 2026, worked on through its routes. */
 class Company {
   private second = 0;
-  private constructor(readonly app: TestApp, readonly db: Db, readonly c: Months, readonly basis: Basis) {}
+  private constructor(readonly app: TestApp, readonly db: Db, readonly c: Months, public basis: Basis) {}
 
   static async open(basis: Basis = 'IFRS_COST'): Promise<Company> {
     const app = await buildTestApp(false);
@@ -58,12 +68,21 @@ class Company {
   private at(month: string): string {
     return new Date(Date.parse(`${month}-10T00:00:00Z`) + 1000 * this.second++).toISOString();
   }
-  private async post(month: string, eventTime: string, over: Record<string, unknown>): Promise<void> {
+  /** An event waiting to be posted. */
+  private async queue(eventTime: string, over: Record<string, unknown>): Promise<string> {
     const id = await this.c.arrive(eventTime, over);
     setAiSuggestion(this.db, id, {
       aiEventType: 'seed', aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
     });
-    expect((await ok(this.c.runRules(month))).json()).toMatchObject({ posted: 1, skipped: 0 });
+    return id;
+  }
+  private async post(month: string, eventTime: string, over: Record<string, unknown>): Promise<void> {
+    const id = await this.queue(eventTime, over);
+    expect((await ok(this.c.runRules(month))).json()).toMatchObject({ skipped: 0 });
+    expect(this.status(id)).toBe('POSTED');
+  }
+  status(id: string): string {
+    return (this.db.prepare('SELECT status FROM events WHERE id = ?').get(id) as { status: string }).status;
   }
   opening(units: number, cost: number): Promise<void> {
     return this.post('2026-05', '2026-05-01T00:00:00Z', {
@@ -74,13 +93,21 @@ class Company {
     await this.c.price(`${month}-10`, cents(price));
     await this.post(month, this.at(month), { quantityMinor: String(BigInt(units) * UNIT) });
   }
-  async sell(month: string, units: number): Promise<void> {
+  async queueSale(month: string, units: number, wallet = '0xw'): Promise<string> {
     await ok(this.c.post('prices', { coinType: USDC, asOf: `${month}-10`, price: '1.00' }), 201);
-    await this.post(month, this.at(month), {
-      eventType: 'SPOT_TRADE_SWAP', economicPurpose: 'SPOT_TRADE_SWAP', quantityMinor: String(BigInt(units) * UNIT),
-      considerationAsset: USDC, considerationQtyMinor: '5', considerationDecimals: 0,
-    });
+    return this.queue(this.at(month), sale(units, wallet));
   }
+  async sell(month: string, units: number, wallet = '0xw'): Promise<void> {
+    await ok(this.c.post('prices', { coinType: USDC, asOf: `${month}-10`, price: '1.00' }), 201);
+    await this.post(month, this.at(month), sale(units, wallet));
+  }
+  async queueReceipt(month: string, units: number, price: number, wallet: string): Promise<string> {
+    await this.c.price(`${month}-10`, cents(price));
+    return this.queue(this.at(month), { quantityMinor: String(BigInt(units) * UNIT), wallet });
+  }
+  /** From the first wallet to the company's second one. */
+  move(month: string, units: number): Promise<void> { return this.post(month, this.at(month), transfer(units)); }
+  queueMove(month: string, units: number): Promise<string> { return this.queue(this.at(month), transfer(units)); }
   async priceMonthEnd(month: string, price: number): Promise<void> {
     await this.c.price(LAST_DAY[month]!, cents(price));
     await ok(this.c.post('prices', { coinType: USDC, asOf: LAST_DAY[month]!, price: '1.00' }), 201);
@@ -116,7 +143,7 @@ class Company {
     }));
   }
   books() {
-    return ['policy_sets', 'change_log', 'action_signature', 'lot_valuation', 'journal_entries']
+    return ['policy_sets', 'change_log', 'action_signature', 'lot_valuation', 'journal_entries', 'lot_movement', 'events']
       .map((t) => this.db.prepare(`SELECT * FROM ${t} WHERE entity_id = ? ORDER BY rowid`).all(C));
   }
 }
@@ -124,23 +151,38 @@ class Company {
 /** The expected books: what is held, what it cost, and what it is carried at. */
 class Model {
   /** `before` is what the lot is carried at without this month's revaluation, which a second one replaces. */
-  lots: Array<{ units: number; cost: number; carrying: number; before: number }> = [];
+  lots: Array<{ units: number; cost: number; carrying: number; before: number; second?: boolean }> = [];
   constructor(private readonly basis: Basis) {}
 
-  buy(units: number, cost: number): void { this.lots.push({ units, cost, carrying: cost, before: cost }); }
-  sell(units: number): void {
+  buy(units: number, cost: number): void { this.hold({ units, cost, carrying: cost, before: cost }); }
+  sell(units: number): void { this.take(units); }
+  /** To the second wallet. The units stay the company's, at the same cost. */
+  move(units: number): void { for (const part of this.take(units)) this.hold({ ...part, second: true }); }
+  /** The first wallet's lots come before the second's, each in the order they arrived. */
+  private hold(lot: Model['lots'][number]): void {
+    this.lots.push(lot);
+    this.lots.sort((a, b) => Number(a.second ?? false) - Number(b.second ?? false));
+  }
+  /** Units out of the first wallet, first in first out. */
+  private take(units: number): Model['lots'] {
+    const out: Model['lots'] = [];
     for (let left = units; left > 0;) {
       const lot = this.lots[0]!;
       const n = Math.min(left, lot.units);
-      const kept = (x: number) => {
-        const y = (x * (lot.units - n)) / lot.units;
-        if (!Number.isInteger(y)) throw new Error(`pick amounts that divide: ${x} * ${lot.units - n} / ${lot.units}`);
+      const part = (x: number) => {
+        const y = (x * n) / lot.units;
+        if (!Number.isInteger(y)) throw new Error(`pick amounts that divide: ${x} * ${n} / ${lot.units}`);
         return y;
       };
-      Object.assign(lot, { cost: kept(lot.cost), carrying: kept(lot.carrying), before: kept(lot.before), units: lot.units - n });
+      const gone = { units: n, cost: part(lot.cost), carrying: part(lot.carrying), before: part(lot.before) };
+      out.push(gone);
+      Object.assign(lot, {
+        units: lot.units - n, cost: lot.cost - gone.cost, carrying: lot.carrying - gone.carrying, before: lot.before - gone.before,
+      });
       left -= n;
       if (lot.units === 0) this.lots.shift();
     }
+    return out;
   }
   revalue(price: number): void {
     for (const lot of this.lots) {
@@ -154,7 +196,7 @@ class Model {
   carrying(): number { return this.lots.reduce((s, l) => s + l.carrying, 0); }
 }
 
-type Step = ['buy', number, number] | ['sell', number] | ['revalue', number];
+type Step = ['buy', number, number] | ['sell', number] | ['move', number] | ['revalue', number];
 /** 100 units costing 1000 are on hand when May starts. Prices are cents a unit. */
 const SEQUENCES: Record<string, [Step[], Step[], Step[]]> = {
   'impair, sell part and impair again, then the price stands still': [[['revalue', 8]], [['sell', 50], ['revalue', 7]], [['revalue', 7]]],
@@ -166,6 +208,8 @@ const SEQUENCES: Record<string, [Step[], Step[], Step[]]> = {
     [['revalue', 4]], [['sell', 50], ['revalue', 6]], [['sell', 10], ['revalue', 3], ['sell', 40]]],
   'sell after the month was revalued, then revalue it again at a better price': [
     [['revalue', 8]], [['revalue', 6], ['sell', 50], ['revalue', 9]], [['sell', 25], ['revalue', 9]]],
+  'move units that were never valued to the other wallet': [
+    [['move', 40], ['revalue', 8]], [['sell', 60], ['buy', 20, 9], ['move', 10], ['revalue', 7]], [['sell', 5], ['revalue', 12]]],
 };
 
 describe('C5c: impairment leaves with the units sold', () => {
@@ -199,6 +243,7 @@ describe('over three months the ledger and the lots carry what the units are wor
       for (const step of SEQUENCES[name]![i]!) {
         if (step[0] === 'buy') { await co.buy(month, step[1], step[2]); model.buy(step[1], step[1] * step[2]); }
         if (step[0] === 'sell') { await co.sell(month, step[1]); model.sell(step[1]); }
+        if (step[0] === 'move') { await co.move(month, step[1]); model.move(step[1]); }
         if (step[0] === 'revalue') { await co.revalue(month, step[1]); model.revalue(step[1]); }
         const where = `${month}, after ${step.join(' ')}`;
         expect(co.ledger('DigitalAssets', SUI), where).toBe(BigInt(model.carrying()));
@@ -306,6 +351,76 @@ describe('nothing is lost or created by rounding', () => {
   }
 });
 
+describe('a revalued lot stays in its wallet until its valuation can move with it', () => {
+  const REASON = 'REVALUED_LOT_NON_SWAP_DISPOSAL';
+  const agree = (co: Company, amount: bigint) => {
+    expect(co.ledger('DigitalAssets', SUI)).toBe(amount);
+    expect(co.lots().reduce((s, l) => s + l.carrying, 0n)).toBe(amount);
+  };
+
+  it.each(BASES)('%s: the move is refused, blocks the close and changes nothing; the loss is booked once', async (basis) => {
+    const co = await Company.open(basis);
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    co.lock('2026-05');
+    const id = await co.queueMove('2026-06', 100);
+    const before = co.books();
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 1 });
+    expect(co.books()).toEqual(before);
+    const { exceptions } = (await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/exceptions?periodId=2026-06` }))).json() as { exceptions: Array<Record<string, unknown>> };
+    expect(exceptions).toEqual([expect.objectContaining({ category: 'RULES_FAILED', eventId: id, reason: REASON })]);
+    await co.priceMonthEnd('2026-06', 8);
+    await ok(co.c.revalue('2026-06'), 201);
+    agree(co, 800n);
+    expect(answer(await co.c.lock('2026-06'))).toEqual([409, 'LIGHTS_NOT_GREEN']);
+  });
+
+  // Written down in May and back up in June: the two add up to nothing, and running June again would bring May's back.
+  it('is refused as well when its valuations cancel out', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    co.lock('2026-05');
+    await co.revalue('2026-06', 10);
+    const id = await co.queueMove('2026-06', 50);
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ skipped: 1 });
+    expect(co.status(id)).toBe('AUTO');
+    await co.revalue('2026-06', 9);
+    agree(co, 900n);
+  });
+
+  it('a second move into a lot valued in May is refused in June, and June can still be revalued', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.move('2026-05', 40);
+    await co.revalue('2026-05', 8);
+    co.lock('2026-05');
+    const move = await co.queueMove('2026-06', 20);
+    const sale = await co.queueSale('2026-06', 50, WALLET_B); // the other wallet has only its 40
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 2 });
+    const reasons = (await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/exceptions?periodId=2026-06` }))).json() as { exceptions: Array<{ eventId: string; reason: string }> };
+    expect(new Map(reasons.exceptions.map((e) => [e.eventId, e.reason]))).toEqual(new Map([[move, REASON], [sale, 'INSUFFICIENT_LOT']]));
+    await co.priceMonthEnd('2026-06', 8);
+    await ok(co.c.revalue('2026-06'), 201);
+    agree(co, 800n);
+  });
+
+  it('what the second wallet does hold can be sold, and June revalued', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.move('2026-05', 40);
+    await co.revalue('2026-05', 8);
+    co.lock('2026-05');
+    await co.queueMove('2026-06', 20);
+    const sale = await co.queueSale('2026-06', 30, WALLET_B);
+    await ok(co.c.runRules('2026-06'));
+    expect(co.status(sale)).toBe('POSTED');
+    agree(co, 560n);
+    await co.revalue('2026-06', 7);
+    agree(co, 490n);
+  });
+});
+
 describe('§8.1: the accounting standard waits while earlier months hold valuations on another basis', () => {
   const LOCKED = [409, 'POLICY_BASIS_LOCKED'];
   /** May holds 100 units at `price` against a cost of 10 each, and is locked. */
@@ -360,6 +475,28 @@ describe('§8.1: the accounting standard waits while earlier months hold valuati
     await ok(co.policy(POLICY.GAAP_FV!));
     await co.revalue('2026-05', 11);
     expect(co.ledger('DigitalAssets', SUI)).toBe(550n);
+  });
+
+  it('after a change within the month, posting from units it valued waits for the revaluation to be run again', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    await ok(co.policy(POLICY.GAAP_FV!));
+    co.basis = 'GAAP_FV';
+    // Sorts first and draws on nothing valued: posting it before the refusal would leave the batch half done.
+    const other = await co.queueReceipt('2026-05', 1, 10, WALLET_B);
+    const id = await co.queueSale('2026-05', 50);
+    const before = co.books();
+    const r = await co.c.runRules('2026-05');
+    expect(answer(r)).toEqual([409, 'REVAL_STALE']);
+    expect((r.json() as { error: { message: string } }).error.message).toContain('run the revaluation of 2026-05 again');
+    expect(co.books()).toEqual(before);
+
+    await co.revalue('2026-05', 8);
+    await ok(co.c.runRules('2026-05'));
+    expect([co.status(id), co.status(other)]).toEqual(['POSTED', 'POSTED']);
+    expect(co.lots().map((l) => l.carrying)).toEqual([400n, 10n]); // the fifty left, and the one received
+    expect(co.ledger('DigitalAssets', SUI)).toBe(410n);
   });
 
   // Another writer may land before any of the request's transactions; a rule read before the last of them would miss it.

@@ -25,7 +25,7 @@ import {
   listEvents, getEvent, listByStatus, setAiSuggestion, setDecision, markPosted, type EventRow,
 } from '../store/eventStore.js';
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
-import { insertLotMovement, acquireLotSeq, foldAllRemainingLots } from '../store/lotMovementStore.js';
+import { insertLotMovement, acquireLotSeq, foldAllRemainingLots, foldRemainingLots } from '../store/lotMovementStore.js';
 import { listPeriods } from '../store/periodQuery.js';
 import { assertActivePeriod, assertDecidable, assertNotReadOnly } from '../period/active.js';
 import { fiscalYearOf } from '../period/calendar.js';
@@ -82,7 +82,7 @@ import { canonicalCoinType, CoinTypeError } from '../assets/normalize.js';
 import { insertPricePoint, latestPricesAt, listPriceHistory } from '../store/pricePointStore.js';
 import { previewRun, executeRun, basisOf } from '../revaluation/orchestrate.js';
 import {
-  RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis, carriedCoinBasis, latestRun, releaseImpairment,
+  RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis, carriedCoinBasis, latestRun, releaseImpairment, awaitsRerun,
 } from '../store/revaluationStore.js';
 
 const COIN_INFO_TIMEOUT_MS = 5000;
@@ -150,6 +150,16 @@ function eventTimeOf(ev: EventRow): string {
 function rawEventTypeOf(rawJson: string): string | null {
   const t = (JSON.parse(rawJson) as { eventType?: unknown }).eventType;
   return typeof t === 'string' ? t : null;
+}
+
+/** Posting reads the valuations of the lots it draws on; after a change of standard they must be booked again first. */
+function assertValuationsCurrent(db: Db, ev: EventRow, periodId: string): void {
+  const { wallet, coinType } = JSON.parse(ev.rawJson) as { wallet: string; coinType: string };
+  const basis = basisOf(getActivePolicy(db, ev.entityId).doc, coinType);
+  if (awaitsRerun(db, ev.entityId, periodId, foldRemainingLots(db, ev.entityId, wallet, coinType).map((l) => l.lotId), basis)) {
+    throw new ApiError(409, 'REVAL_STALE',
+      `the accounting standard changed after ${periodId} was revalued: run the revaluation of ${periodId} again, then post`);
+  }
 }
 
 function exceptionDTO(db: Db, entityId: string, periodId: string, lowConf: number) {
@@ -914,6 +924,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     ]
       .filter((ev) => ev.periodId === periodId)
       .sort((a, b) => eventTimeOf(a).localeCompare(eventTimeOf(b)) || a.id.localeCompare(b.id));
+    // Asked for the whole batch first, so that a refusal leaves nothing posted; repeated in each event's transaction.
+    for (const ev of candidates) assertValuationsCurrent(db, ev, periodId);
     // Load the active policy/CoA ONCE per request (Task 3 read-path switchover) — never
     // per-event, and never from the legacy demo policy constants.
     const activePolicy = getActivePolicy(db, req.params.id);
@@ -1009,6 +1021,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         postedHere = 0; skippedHere = 0;
         // A lock that lands between two events stops the rest: the request ends with the refusal, the earlier events stay posted.
         assertActivePeriod(db, req.params.id, periodId, deps.auth.now());
+        assertValuationsCurrent(db, ev, periodId);
         // Skipped like any event that cannot post; the exception queue reports it as RULES_FAILED with the reason.
         refused = isMisplacedOpeningLot(db, ev);
         if (refused) return;
@@ -1055,7 +1068,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         // with the lot's already-shrunk remaining cost (lot_movement is unchanged, D3). Skipped
         // for lots with no valuationDeltaMinor (never revalued). The cost tracks release the
         // write-down instead (design 1c §8.1).
-        for (const m of output.lotMovements) {
+        const moved = (ev.finalEventType ?? rawEventTypeOf(ev.rawJson)) === 'INTERNAL_TRANSFER';
+        for (const m of moved ? [] : output.lotMovements) { // a move between own wallets disposes of nothing
           if (!m.deltaQtyMinor.startsWith('-')) continue; // acquisition leg, not a disposal
           const preLot = preLots.find((l) => l.lotId === m.lotId);
           if (!preLot) continue;

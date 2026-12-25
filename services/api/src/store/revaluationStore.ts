@@ -118,6 +118,7 @@ function liveValuationsOfLot(db: Db, entityId: string, lotId: string): LotValuat
 /**
  * Cost tracks (design 1c §8.1): units leaving a lot take their share of its write-down, and of the quantity it was
  * measured on, with them. The share is the engine's (`takenShare`), so it equals what the disposal's entry derecognized.
+ * For disposals only: a move between own wallets derecognizes nothing, and the engine refuses it for a valued lot.
  *
  * It is recorded apart for the month's own latest run and for everything before it. Running the month again replaces
  * that run: its write-down and the part of it released here go together, and what earlier months wrote down stays. The
@@ -196,6 +197,19 @@ export function carriedCoinBasis(
   return rows.flatMap(({ lotId, basis }) => {
     const coinType = coinOf.get(lotId);
     return coinType === undefined ? [] : [{ coinType, basis }];
+  });
+}
+
+/**
+ * After a change of standard, the active month's latest run is still on the old basis until it is run again: a lot it
+ * valued cannot be read before that. Rows of any other run are not replaced by running again, so they are left to
+ * foldValuationStates, which reports them as corrupt.
+ */
+export function awaitsRerun(db: Db, entityId: string, periodId: string, lotIds: string[], basis: ValuationBasis): boolean {
+  const current = latestRun(db, entityId, periodId)?.id;
+  return lotIds.some((lotId) => {
+    const other = liveValuationsOfLot(db, entityId, lotId).filter((v) => v.basis !== basis);
+    return other.length > 0 && other.every((v) => v.runId === current && v.seq > 0);
   });
 }
 

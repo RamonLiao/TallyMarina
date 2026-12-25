@@ -15,7 +15,8 @@ import { basisOf } from '../revaluation/orchestrate.js';
 // derecognize the REVALUED carrying, not raw FIFO cost. Same per-coin basis dispatch a
 // revaluation run used (basisOf), so foldValuationStates' mixed-basis guard (CPA B2) reads
 // consistently with what a run wrote. Lots with no lot_valuation rows (never revalued) are
-// returned untouched — byte-identical to pre-Task-10 behavior (regression lock).
+// returned untouched — byte-identical to pre-Task-10 behavior (regression lock). The others say so
+// (`valued`), also when their valuations add up to zero.
 //
 // `doc` (I2 final-review): the two hot callers — run-rules' posting loop and collectExceptions —
 // iterate many events while the entity's active policy is FIXED for the whole pass, so they load
@@ -45,9 +46,9 @@ export function lotsForEvent(db: Db, event: EventRow, doc?: PolicyDoc): Position
       const pnlRemaining = buckets[l.lotId] ?? '0';
       // Untouched-lot fast path needs BOTH buckets empty: a lot whose opening and P&L deltas
       // offset to a zero cumulative delta still carries a reclassifiable P&L share.
-      if (v.cumulativeDeltaMinor === '0' && pnlRemaining === '0') return l;
-      return { ...l, valuationDeltaMinor: v.cumulativeDeltaMinor, valuationPnlDeltaMinor: pnlRemaining };
+      if (v.cumulativeDeltaMinor === '0' && pnlRemaining === '0') return { ...l, valued: true };
+      return { ...l, valued: true, valuationDeltaMinor: v.cumulativeDeltaMinor, valuationPnlDeltaMinor: pnlRemaining };
     }
-    return v.cumulativeImpairmentMinor === '0' ? l : { ...l, valuationImpairMinor: v.cumulativeImpairmentMinor };
+    return v.cumulativeImpairmentMinor === '0' ? { ...l, valued: true } : { ...l, valued: true, valuationImpairMinor: v.cumulativeImpairmentMinor };
   });
 }
