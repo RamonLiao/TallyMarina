@@ -27,6 +27,14 @@ export interface CockpitView {
 interface JeLine { account: string; side: 'DEBIT' | 'CREDIT'; amountMinor: string }
 interface Je { lines: JeLine[] }
 
+/**
+ * Whether a NEEDS_REVIEW event still waits for its review. A dismissed CLASSIFY_REVIEW exception settles it (a dismissed
+ * duplicate stays NEEDS_REVIEW forever); nothing else does.
+ */
+export function stillNeedsReview(db: Db, eventId: string): boolean {
+  return getDisposition(db, 'CLASSIFY_REVIEW', eventId)?.state !== 'dismissed';
+}
+
 // Whether an event that is not in the journal still stands in the way of closing its month. Both lights below ask this,
 // and whatever it lets through the snapshot gate lets through too, so a month that may lock may also freeze.
 //   - not classified: always. There is nothing to decide on yet, and after the lock nothing could classify or post it.
@@ -39,7 +47,7 @@ interface Je { lines: JeLine[] }
 function holdsClose(db: Db, e: EventRow): boolean {
   switch (e.status) {
     case 'INGESTED': return true;
-    case 'NEEDS_REVIEW': return getDisposition(db, 'CLASSIFY_REVIEW', e.id)?.state !== 'dismissed';
+    case 'NEEDS_REVIEW': return stillNeedsReview(db, e.id);
     case 'AUTO': case 'APPROVED': return blocksClose(getDisposition(db, 'RULES_FAILED', e.id));
     default: return false; // POSTED, and the SYSTEM rows a revaluation run leaves
   }

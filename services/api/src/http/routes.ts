@@ -42,7 +42,7 @@ import { getReconDisposition } from '../store/reconBreakStore.js';
 import { RECON_REASON_CODES, type ReconReasonCode } from '../reconciliation/types.js';
 import { encodeReconBreakId, decodeReconBreakId, ReconBreakIdError } from '../reconciliation/breakId.js';
 import { getPeriodLock, lockPeriod } from '../periodLock/store.js';
-import { buildCockpit } from '../periodLock/cockpit.js';
+import { buildCockpit, stillNeedsReview } from '../periodLock/cockpit.js';
 import { buildTrialBalance } from '../reports/trialBalance.js';
 import { buildRollForward } from '../reports/rollForward.js';
 import { buildReportMeta, rangeDrift } from '../reports/meta.js';
@@ -842,7 +842,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/review-queue', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
     const periodId = optionalPeriod(req.params.id, req.query.periodId);
-    const waiting = listByStatus(db, req.params.id, 'NEEDS_REVIEW').filter((ev) => periodId === undefined || ev.periodId === periodId);
+    const waiting = listByStatus(db, req.params.id, 'NEEDS_REVIEW')
+      .filter((ev) => (periodId === undefined || ev.periodId === periodId) && stillNeedsReview(db, ev.id));
     return { events: waiting.map(eventDTO) };
   });
 
