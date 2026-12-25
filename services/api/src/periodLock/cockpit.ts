@@ -28,17 +28,18 @@ interface JeLine { account: string; side: 'DEBIT' | 'CREDIT'; amountMinor: strin
 interface Je { lines: JeLine[] }
 
 // Whether an event that is not in the journal still stands in the way of closing its month. Both lights below ask this,
-// and a person's decision counts by the same rule as at the snapshot gate (blocksClose), so "may lock" stays equal to
-// "may freeze after locking".
+// and whatever it lets through the snapshot gate lets through too, so a month that may lock may also freeze.
 //   - not classified: always. There is nothing to decide on yet, and after the lock nothing could classify or post it.
-//   - waiting for review: until its CLASSIFY_REVIEW exception is decided. A dismissed duplicate stays NEEDS_REVIEW forever.
+//   - waiting for review: until it is reviewed, or its CLASSIFY_REVIEW exception is dismissed (a dismissed duplicate stays
+//     NEEDS_REVIEW forever). Nothing else will do, 'resolved' included: the event is neither classified nor booked, and
+//     after the lock it could be neither.
 //   - classified but not posted: until its RULES_FAILED exception is decided. While the period is open such an event still
 //     evaluates as postable, so it is no exception yet; once the period locks it can never post (PERIOD_CLOSED) and
 //     becomes a RULES_FAILED that blocks the snapshot.
 function holdsClose(db: Db, e: EventRow): boolean {
   switch (e.status) {
     case 'INGESTED': return true;
-    case 'NEEDS_REVIEW': return blocksClose(getDisposition(db, 'CLASSIFY_REVIEW', e.id));
+    case 'NEEDS_REVIEW': return getDisposition(db, 'CLASSIFY_REVIEW', e.id)?.state !== 'dismissed';
     case 'AUTO': case 'APPROVED': return blocksClose(getDisposition(db, 'RULES_FAILED', e.id));
     default: return false; // POSTED, and the SYSTEM rows a revaluation run leaves
   }

@@ -33,7 +33,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'OTHER', reasonNote: bigNote, periodId: '2026-06' },
+      payload: { state: 'dismissed', reasonCode: 'OTHER', reasonNote: bigNote, periodId: '2026-06' },
     });
     // The audit log must capture the full auditor note — truncating it would corrupt the audit trail.
     expect(r.statusCode).toBe(200);
@@ -57,7 +57,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r2 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
+      payload: { state: 'deferred', reasonCode: 'PENDING_DOC', periodId: '2026-06' },
     });
     expect(r2.statusCode).toBe(409);
     expect((r2.json() as { error: { code: string } }).error.code).toBe('ILLEGAL_TRANSITION');
@@ -192,7 +192,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', decidedBy: 'evil-actor', periodId: '2026-06' },
+      payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', decidedBy: 'evil-actor', periodId: '2026-06' },
     });
     // Even if a client sends decidedBy, the audit log must record the server-assigned actor.
     // This prevents actor impersonation in the append-only audit trail.

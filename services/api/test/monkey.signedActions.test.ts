@@ -137,7 +137,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
     seedReviewEvent(db, 'ev-d1');
     return {
       action: 'exception.dispose', target: 'exception:CLASSIFY_REVIEW:ev-d1',
-      req: { method: 'POST', url: `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-d1')}/disposition`, payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', reasonNote: 'n', periodId: P } },
+      req: { method: 'POST', url: `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-d1')}/disposition`, payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', reasonNote: 'n', periodId: P } },
       applied: (d) => n(d, "SELECT COUNT(*) AS n FROM exception_disposition WHERE event_id = 'ev-d1'") === 1,
     };
   }],
@@ -413,26 +413,26 @@ describe('monkey: the body that was signed is the body that runs', () => {
   beforeEach(async () => { app = await mkApp(); seedReviewEvent(app._db, 'ev-d1'); });
   const applied = () => n(app._db, "SELECT COUNT(*) AS n FROM exception_disposition WHERE event_id = 'ev-d1'") === 1;
   const note = () => (app._db.prepare("SELECT reason_note AS n FROM exception_disposition WHERE event_id = 'ev-d1'").get() as { n: unknown } | undefined)?.n;
-  const base = '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":NOTE}';
+  const base = '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":NOTE}';
 
   it('key order, whitespace and a trailing newline do not change the meaning: accepted, applied once, with the signed values', async () => {
     const p = await prepare(raw(disposeUrl(), base.replace('NOTE', '"n"')));
-    const sent = raw(disposeUrl(), '\n {  "reasonNote" : "n",\t"periodId":"2026-06","reasonCode":"RECLASSIFIED" , "state":"resolved"}\n\n');
+    const sent = raw(disposeUrl(), '\n {  "reasonNote" : "n",\t"periodId":"2026-06","reasonCode":"RECLASSIFIED" , "state":"dismissed"}\n\n');
     const r = await submit(sent, { nonce: p.nonce, signature: await app.session.signer.sign(p.statement), address: app.session.signer.address });
     expect(r.statusCode, r.body).toBeLessThan(300);
     expect(note()).toBe('n');
     expect(sigRows(app._db)).toBe(1);
   });
 
-  const N = '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}';
+  const N = '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}';
   it.each([
-    ['an extra ignored field', N, '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n","zz":1}'],
+    ['an extra ignored field', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n","zz":1}'],
     ['the digits as a string where a number was signed', base.replace('NOTE', '7'), base.replace('NOTE', '"7"')],
     ['a number where the same digits as a string were signed', base.replace('NOTE', '"7"'), base.replace('NOTE', '7')],
-    ['a different note', N, '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"m"}'],
-    ['the note removed', N, '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED"}'],
-    ['a different state', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}'],
-    ['a zero-width character appended to the note', N, '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n\u200b"}'],
+    ['a different note', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"m"}'],
+    ['the note removed', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED"}'],
+    ['a different state', N, '{"state":"deferred","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}'],
+    ['a zero-width character appended to the note', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n\u200b"}'],
   ])('prepared for one body, submitted with %s: refused 400 ACTION_CHALLENGE_MISMATCH, nothing applied', async (_name, prepared, submitted) => {
     const p = await prepare(raw(disposeUrl(), prepared));
     const w = world(app._db);
@@ -445,10 +445,10 @@ describe('monkey: the body that was signed is the body that runs', () => {
 
   it('a duplicated JSON key is the same body to the parser (last value wins): what runs is the value that was signed', async () => {
     const p = await prepare(raw(disposeUrl(), N));
-    const r = await submit(raw(disposeUrl(), '{"state":"dismissed","state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}'),
+    const r = await submit(raw(disposeUrl(), '{"state":"deferred","state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}'),
       { nonce: p.nonce, signature: await app.session.signer.sign(p.statement), address: app.session.signer.address });
     expect(r.statusCode, r.body).toBeLessThan(500);
-    if (r.statusCode < 300) expect((app._db.prepare("SELECT state FROM exception_disposition WHERE event_id = 'ev-d1'").get() as { state: string }).state).toBe('resolved');
+    if (r.statusCode < 300) expect((app._db.prepare("SELECT state FROM exception_disposition WHERE event_id = 'ev-d1'").get() as { state: string }).state).toBe('dismissed');
     else expect(applied()).toBe(false);
   });
 
@@ -486,8 +486,8 @@ describe('monkey: the body that was signed is the body that runs', () => {
 
   it.each([
     ['text/plain string', 'text/plain', 'hello'],
-    ['text/plain that looks like JSON', 'text/plain', '{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED"}'],
-    ['JSON array', 'application/json', '[{"state":"resolved","periodId":"2026-06","reasonCode":"RECLASSIFIED"}]'],
+    ['text/plain that looks like JSON', 'text/plain', '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED"}'],
+    ['JSON array', 'application/json', '[{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED"}]'],
     ['JSON bare string', 'application/json', '"resolved"'],
     ['JSON bare number', 'application/json', '5'],
     ['JSON null', 'application/json', 'null'],

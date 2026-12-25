@@ -147,7 +147,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
   }],
   ['exception.dispose', (db) => {
     seedReviewEvent(db, 'ev-d1'); seedReviewEvent(db, 'ev-d2');
-    const payload = { periodId: P, state: 'resolved', reasonCode: 'RECLASSIFIED' };
+    const payload = { periodId: P, state: 'dismissed', reasonCode: 'RECLASSIFIED' };
     const url = (id: string) => `/exceptions/${encodeURIComponent(`CLASSIFY_REVIEW:${id}`)}/disposition`;
     return {
       action: 'exception.dispose', target: 'exception:CLASSIFY_REVIEW:ev-d1',
@@ -371,8 +371,8 @@ describe('signed actions, cross-cutting', () => {
   it('same body with different key order and a unicode note still matches', async () => {
     seedReviewEvent(app._db, 'ev-u');
     const url = `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-u')}/disposition`;
-    const prepared: InjectOptions = { method: 'POST', url, payload: '{"periodId":"2026-06","reasonCode":"OTHER","state":"resolved","reasonNote":"對帳 🧾"}', headers: { 'content-type': 'application/json' } };
-    const sent: InjectOptions = { method: 'POST', url, payload: '{"reasonNote":"對帳 🧾","state":"resolved","reasonCode":"OTHER","periodId":"2026-06"}', headers: { 'content-type': 'application/json' } };
+    const prepared: InjectOptions = { method: 'POST', url, payload: '{"periodId":"2026-06","reasonCode":"OTHER","state":"dismissed","reasonNote":"對帳 🧾"}', headers: { 'content-type': 'application/json' } };
+    const sent: InjectOptions = { method: 'POST', url, payload: '{"reasonNote":"對帳 🧾","state":"dismissed","reasonCode":"OTHER","periodId":"2026-06"}', headers: { 'content-type': 'application/json' } };
     const p = await prepare(app, prepared);
     const r = await submit(app, sent, p.nonce, await app.session.signer.sign(p.statement), app.session.signer.address);
     expect(r.statusCode, r.body).toBe(200);

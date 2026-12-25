@@ -138,7 +138,7 @@ describe('monkey: triage', () => {
   // under a lock — a NEEDS_REVIEW event's CLASSIFY_REVIEW exception is unaffected by lock state).
   // Accepting that proposal after a store-level-only lock 200s. That state is unreachable through the
   // real API though: classificationLight (src/periodLock/cockpit.ts) stays red until every NEEDS_REVIEW
-  // event's CLASSIFY_REVIEW exception is resolved or dismissed, so /period/lock cannot succeed while one is
+  // event is reviewed or its CLASSIFY_REVIEW exception dismissed, so /period/lock cannot succeed while one is
   // undecided, and the route always runs markEntityProposalsStale after lockPeriod (src/http/routes.ts) — so
   // any period actually reachable via the lock route
   // has already swept every open proposal stale by the time it's LOCKED. Per the plan's own guidance,

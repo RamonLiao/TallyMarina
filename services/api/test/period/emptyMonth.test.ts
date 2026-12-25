@@ -5,6 +5,9 @@
 import { it, expect, beforeEach } from 'vitest';
 import { buildTestApp, needsReviewClient, type TestApp } from '../helpers/app.js';
 import { answer, C, monthsOf, type Months } from '../helpers/month.js';
+import { applyDisposition } from '../../src/exceptions/disposition.js';
+import { getDisposition } from '../../src/store/dispositionStore.js';
+import { getProposal, insertProposal } from '../../src/store/proposalStore.js';
 
 let app: TestApp;
 let c: Months;
@@ -73,6 +76,45 @@ it.each(['no decision', 'deferred'])('an event in review with %s still holds its
   if (decision === 'deferred') expect(answer(await decide(`CLASSIFY_REVIEW:${id}`, 'deferred', 'PENDING_DOC'))).toEqual(OK);
   expect(await redLights('2026-06')).toEqual([['classification', 'red'], ['je', 'red']]);
   expect(answer(await c.lock('2026-06'))).toEqual([409, 'LIGHTS_NOT_GREEN']);
+});
+
+/** June is still open and says why; the event waits for its review as before. */
+async function stillHolds(id: string): Promise<void> {
+  expect(await redLights('2026-06')).toEqual([['classification', 'red'], ['je', 'red']]);
+  expect(answer(await c.lock('2026-06'))).toEqual([409, 'LIGHTS_NOT_GREEN']);
+  expect(app._db.prepare('SELECT status FROM events WHERE id = ?').get(id)).toEqual({ status: 'NEEDS_REVIEW' });
+}
+
+// WHY: "resolved" says the transaction was dealt with, but nobody classified it and nothing was booked. After the lock it
+// could be neither. The review itself is what settles it, and "resolved" is final, so it is refused rather than ignored.
+it('an event in review cannot be marked resolved by hand', async () => {
+  const id = await receiptInReview();
+  expect(answer(await decide(`CLASSIFY_REVIEW:${id}`, 'resolved', 'RECLASSIFIED'))).toEqual([409, 'STILL_IN_REVIEW']);
+  expect(getDisposition(app._db, 'CLASSIFY_REVIEW', id)).toBeNull();
+  await stillHolds(id);
+  expect(answer(await decide(`CLASSIFY_REVIEW:${id}`, 'dismissed', 'DUPLICATE_CONFIRMED'))).toEqual(OK); // the other exit stays open
+});
+
+it('an event in review cannot be marked resolved by accepting a proposal', async () => {
+  const id = await receiptInReview();
+  const { id: proposal } = insertProposal(app._db, {
+    exceptionId: `CLASSIFY_REVIEW:${id}`, eventId: id, entityId: C, periodId: '2026-06', action: 'resolved', reasonCode: 'RECLASSIFIED',
+    reasonNote: null, rationale: 'looks settled', confidence: 0.9, model: 'm', createdAt: 1,
+  });
+  const accepted = await app.inject({ method: 'POST', url: `/triage/proposals/${proposal}/accept` });
+  expect(answer(accepted)).toEqual([409, 'STILL_IN_REVIEW']);
+  expect(getDisposition(app._db, 'CLASSIFY_REVIEW', id)).toBeNull();
+  expect(getProposal(app._db, proposal)!.status).toBe('proposed');
+  await stillHolds(id);
+});
+
+// Written straight into the store, as a row from before the refusal above would be.
+it('an event in review that is already marked resolved still holds its month', async () => {
+  const id = await receiptInReview();
+  applyDisposition(app._db, {
+    entityId: C, category: 'CLASSIFY_REVIEW', eventId: id, to: 'resolved', reasonCode: 'RECLASSIFIED', decidedBy: 'x', now: 1,
+  });
+  await stillHolds(id);
 });
 
 it('a month with only a zero-cost opening lot (IFRS) locks after its revaluation, and so does the next', async () => {

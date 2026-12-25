@@ -258,6 +258,17 @@ function reconDTO(db: Db, entityId: string, periodId: string, liveWallet: string
   return { rows, realWallet: liveWallet ?? null, summary: { material, blockingMaterial, balanced, unregistered } };
 }
 
+/**
+ * A live CLASSIFY_REVIEW means nobody has classified the event yet. 'resolved' is final but settles nothing: the event
+ * would still hold its month (holdsClose), and could no longer be dismissed either.
+ */
+function refuseResolvedInReview(category: string, to: string): void {
+  if (to === 'resolved' && category === 'CLASSIFY_REVIEW') {
+    throw new ApiError(409, 'STILL_IN_REVIEW',
+      'this event still waits for review — decide its classification and the exception will clear itself, or dismiss it if it is not a real transaction');
+  }
+}
+
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // Routes are only safe behind the access guard; a bare Fastify instance must fail loudly, not serve openly.
   if (!app.hasRequestDecorator('auth')) {
@@ -1217,6 +1228,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (hasAnchoredSnapshot(db, ev.entityId)) {
       throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, exceptions are informational');
     }
+    refuseResolvedInReview(category, b.state);
 
     try {
       const row = db.transaction(() => {
@@ -1310,6 +1322,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (p.action === 'resolved' && live.category === 'RULES_FAILED') {
       throw new ApiError(409, 'STILL_FAILING', 'rule still fails for this event — fix the mapping, the exception will clear itself');
     }
+    refuseResolvedInReview(live.category, p.action);
     // One transaction: accept CAS + disposition + signature evidence. If the disposition is refused, the
     // proposal is marked stale (and no signature is recorded); if the evidence cannot be recorded
     // (nonce consumed concurrently) everything rolls back.

@@ -63,15 +63,15 @@ describe('exceptions routes + close gate', () => {
 
     const exId = encodeURIComponent('CLASSIFY_REVIEW:ev-t1');
 
-    // First disposition: open → resolved (legal)
+    // First disposition: open → dismissed (legal)
     const r1 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
+      payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
     });
     expect(r1.statusCode).toBe(200);
 
-    // Second disposition: resolved → deferred (illegal — resolved is terminal)
+    // Second disposition: dismissed → deferred (illegal — dismissed is terminal)
     const r2 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
