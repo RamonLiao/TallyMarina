@@ -170,6 +170,7 @@ export function useDisposition(entityId: string | undefined) {
       // A manual disposition can outrun a still-`proposed` agent proposal on the same
       // exception; without this the list/detail keep showing the stale agent badge.
       qc.invalidateQueries({ queryKey: ['triage-proposals', entityId ?? ''] });
+      qc.invalidateQueries({ queryKey: qk.reviewQueue(entityId ?? '') }); // a dismissed event is not reviewed any more
     },
     onError: (e) => refreshOnMonthRefusal(e, entityId ?? ''),
   });
@@ -188,6 +189,7 @@ export function useTriageProposals(entityId: string | undefined) {
 function invalidateTriage(qc: ReturnType<typeof useQueryClient>, entityId: string | undefined) {
   qc.invalidateQueries({ queryKey: ['triage-proposals', entityId ?? ''] });
   qc.invalidateQueries({ queryKey: ['exceptions', entityId ?? ''] });
+  qc.invalidateQueries({ queryKey: qk.reviewQueue(entityId ?? '') }); // accepting a proposal can dismiss a review item
 }
 
 export function useAcceptProposal(entityId: string | undefined) {
