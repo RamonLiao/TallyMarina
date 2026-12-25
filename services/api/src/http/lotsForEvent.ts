@@ -25,7 +25,8 @@ import { basisOf } from '../revaluation/orchestrate.js';
 // omitted, the same active policy is loaded — behavior is identical either way.
 export function lotsForEvent(db: Db, event: EventRow, doc?: PolicyDoc): PositionLot[] {
   const raw = JSON.parse(event.rawJson) as NormalizedEvent;
-  const lots = foldRemainingLots(db, event.entityId, raw.wallet, raw.coinType);
+  // Ingest takes events without a coin (the engine's type does not say so). They have no lots.
+  const lots = foldRemainingLots(db, event.entityId, raw.wallet, raw.coinType ?? null);
   if (lots.length === 0) return lots;
   const policyDoc = doc ?? getActivePolicy(db, event.entityId).doc;
   const basis = basisOf(policyDoc, raw.coinType);

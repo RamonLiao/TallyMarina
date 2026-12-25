@@ -155,7 +155,8 @@ function rawEventTypeOf(rawJson: string): string | null {
 
 /** Posting reads the valuations of the lots it draws on; after a change of standard they must be booked again first. */
 function assertValuationsCurrent(db: Db, ev: EventRow, periodId: string): void {
-  const { wallet, coinType } = JSON.parse(ev.rawJson) as { wallet: string; coinType: string };
+  const { wallet, coinType } = JSON.parse(ev.rawJson) as { wallet: string; coinType?: string | null };
+  if (!coinType) return; // draws on no lots, and the rules refuse it (SCHEMA_INVALID): no reason to hold up the others
   const basis = basisOf(getActivePolicy(db, ev.entityId).doc, coinType);
   if (awaitsRerun(db, ev.entityId, periodId, foldRemainingLots(db, ev.entityId, wallet, coinType).map((l) => l.lotId), basis)) {
     throw new ApiError(409, 'REVAL_STALE',

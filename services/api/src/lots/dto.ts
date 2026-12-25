@@ -1,7 +1,7 @@
 // GUARDRAIL: read-only. Builds the GET /entities/:id/lots DTO from the persisted lot
 // ledger + a recompute-on-read simulation. No writes.
 import type { Db } from '../store/db.js';
-import { listLotMovements, foldRemainingLots, acquireLotSeq, type LotMovementRow } from '../store/lotMovementStore.js';
+import { listLotMovements, listPoolMovements, foldRemainingLots, acquireLotSeq, type LotMovementRow } from '../store/lotMovementStore.js';
 import { getAssetDecimals } from '../assets/registry.js';
 import { simulateLots } from './simulate.js';
 
@@ -54,7 +54,7 @@ export function buildLotsDTO(db: Db, entityId: string, through: string): LotsDTO
     const wallet = key.slice(0, sep);
     const coinType = key.slice(sep + 1);
     const folded = foldRemainingLots(db, entityId, wallet, coinType, through);
-    const groupMoves = listLotMovements(db, entityId, { wallet, coinType, through });
+    const groupMoves = listPoolMovements(db, entityId, wallet, coinType, through);
     const foldedIds = new Set(folded.map((l) => l.lotId));
 
     const lots: LotEntry[] = folded.map((lot) => {
