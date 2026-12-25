@@ -35,6 +35,11 @@ export function isTimeZone(v: unknown): v is string {
   try { formatter(v); return true; } catch { return false; }
 }
 
+/** The one spelling the runtime gives a timezone it knows: 'asia/taipei' is Asia/Taipei. */
+export function canonicalTimeZone(timezone: string): string {
+  return formatter(timezone).resolvedOptions().timeZone;
+}
+
 export function isMonthId(v: unknown): v is string {
   return typeof v === 'string' && MONTH_ID.test(v);
 }

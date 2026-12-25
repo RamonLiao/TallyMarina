@@ -6,7 +6,7 @@ import { setEntityPeriodSettings } from '../store/entityStore.js';
 import { listEvents } from '../store/eventStore.js';
 import { undecideReconDispositions } from '../store/reconBreakStore.js';
 import { hasPostings } from './active.js';
-import { isMonthId, isTimeZone, localDate } from './calendar.js';
+import { canonicalTimeZone, isMonthId, isTimeZone, localDate } from './calendar.js';
 import { ensurePeriods, getPeriodSettings, listPeriodRows, type PeriodSettings } from './store.js';
 
 export const DEFAULT_SETTINGS = { timezone: 'Asia/Taipei', fiscalYearStartMonth: 1 };
@@ -24,8 +24,9 @@ const refuse = (field: keyof PeriodSettings, message: string): ApiError => new A
 export function parsePeriodSettings(
   given: GivenSettings, base: Omit<PeriodSettings, 'firstPeriod'> & { firstPeriod?: string }, now: number,
 ): PeriodSettings {
-  const { timezone = base.timezone, fiscalYearStartMonth = base.fiscalYearStartMonth } = given;
-  if (!isTimeZone(timezone)) throw refuse('timezone', 'timezone must be an IANA name such as Asia/Taipei');
+  const { timezone: named = base.timezone, fiscalYearStartMonth = base.fiscalYearStartMonth } = given;
+  if (!isTimeZone(named)) throw refuse('timezone', 'timezone must be an IANA name such as Asia/Taipei');
+  const timezone = canonicalTimeZone(named);
   const current = localDate(now, timezone).slice(0, 7);
   const { firstPeriod = base.firstPeriod ?? current } = given;
   if (!isMonthId(firstPeriod)) throw refuse('firstPeriod', 'the first month must be written YYYY-MM');

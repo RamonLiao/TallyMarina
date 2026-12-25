@@ -112,6 +112,28 @@ describe('while nothing is posted', () => {
   });
 });
 
+// The runtime takes a name in any letter case; a select on a screen matches only the one spelling.
+describe('a timezone has one spelling', () => {
+  it('asia/taipei is stored and returned as Asia/Taipei, on a change and on creation', async () => {
+    await company({ first: '2026-06' });
+    const stored = (id: string) => (db.prepare('SELECT timezone FROM entities WHERE id = ?').get(id) as { timezone: string }).timezone;
+    expect(((await ok(patch({ timezone: 'asia/taipei' }))).json() as Record<string, any>).settings.timezone).toBe('Asia/Taipei');
+    expect(stored(C)).toBe('Asia/Taipei');
+    expect(settingsLog().map((l) => [l.before.timezone, l.after.timezone])).toEqual([['UTC', 'Asia/Taipei']]);
+    const { entity } = (await ok(app.inject({ method: 'POST', url: '/entities', payload: { displayName: 'X', timezone: 'asia/taipei' } }), 201)).json() as { entity: { id: string } };
+    expect(stored(entity.id)).toBe('Asia/Taipei');
+  });
+
+  it('another spelling of the timezone already set is no change', async () => {
+    await company({ first: '2026-06', timezone: 'Asia/Taipei' });
+    const body = await list();
+    const before = everything();
+    expect((await ok(patch({ timezone: 'ASIA/TAIPEI' }))).json()).toEqual(body);
+    expect(everything()).toEqual(before);
+    expect(settingsLog()).toEqual([]);
+  });
+});
+
 describe('what else names a month', () => {
   it('a triage proposal goes to the month of the event it is about, and can still be accepted there', async () => {
     await company({ first: '2026-06', timezone: 'Asia/Taipei' }, needsReviewClient);
