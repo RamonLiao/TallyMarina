@@ -50,6 +50,7 @@ import { classifyEvent } from '../ai/classify.js';
 import { reviewCopilot } from '../ai/copilot.js';
 import { buildRuleInput } from './buildRuleInput.js';
 import { lotsForEvent } from './lotsForEvent.js';
+import { valuedLotRefusal } from './valuedLots.js';
 import { eventDateOf, pricesForEvent } from './pricesForEvent.js';
 import type { PricePoint } from '../deps/rulesEngine.js';
 import { buildLotsDTO } from '../lots/dto.js';
@@ -1023,7 +1024,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         assertActivePeriod(db, req.params.id, periodId, deps.auth.now());
         assertValuationsCurrent(db, ev, periodId);
         // Skipped like any event that cannot post; the exception queue reports it as RULES_FAILED with the reason.
-        refused = isMisplacedOpeningLot(db, ev);
+        refused = isMisplacedOpeningLot(db, ev) || valuedLotRefusal(db, ev, output.lotMovements) !== null;
         if (refused) return;
         let anchorJeId: string | null = null;
         for (const je of output.journalEntries) {

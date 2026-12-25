@@ -14,7 +14,10 @@ import { lockThrough } from '../helpers/periods.js';
 import { registerTestAsset } from '../helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../../src/assets/normalize.js';
 import { insertEntity } from '../../src/store/entityStore.js';
-import { setAiSuggestion } from '../../src/store/eventStore.js';
+import { getEvent, setAiSuggestion } from '../../src/store/eventStore.js';
+import { lotsForEvent } from '../../src/http/lotsForEvent.js';
+import { executeRun } from '../../src/revaluation/orchestrate.js';
+import { getActivePolicy, insertPolicyVersion } from '../../src/store/policyStore.js';
 import { foldAllRemainingLots } from '../../src/store/lotMovementStore.js';
 import { foldValuationStates, insertRun, insertValuation, supersedeValuationsOfRun } from '../../src/store/revaluationStore.js';
 import { openDb } from '../../src/store/db.js';
@@ -65,11 +68,11 @@ class Company {
     return this.app.inject({ method: 'PATCH', url: '/policy/policy-set', payload: { entity: C, reason: 'r', changes } });
   }
   /** Each event comes a second after the one before. */
-  private at(month: string): string {
+  at(month: string): string {
     return new Date(Date.parse(`${month}-10T00:00:00Z`) + 1000 * this.second++).toISOString();
   }
   /** An event waiting to be posted. */
-  private async queue(eventTime: string, over: Record<string, unknown>): Promise<string> {
+  async queue(eventTime: string, over: Record<string, unknown>): Promise<string> {
     const id = await this.c.arrive(eventTime, over);
     setAiSuggestion(this.db, id, {
       aiEventType: 'seed', aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -80,6 +83,24 @@ class Company {
     const id = await this.queue(eventTime, over);
     expect((await ok(this.c.runRules(month))).json()).toMatchObject({ skipped: 0 });
     expect(this.status(id)).toBe('POSTED');
+  }
+  async reasons(month: string): Promise<Array<[string, string]>> {
+    const { exceptions } = (await ok(this.app.inject({ method: 'GET', url: `/entities/${C}/exceptions?periodId=${month}` }))).json() as { exceptions: Array<{ eventId: string; reason: string }> };
+    return exceptions.map((e) => [e.eventId, e.reason]);
+  }
+  /** Lets another writer in just before the first transaction for which `when` holds, counting them from 1. */
+  letIn(when: (nth: number) => boolean, write: () => void): { landed: boolean } {
+    const real = this.db.transaction.bind(this.db);
+    const state = { landed: false };
+    let started = 0;
+    vi.spyOn(this.db, 'transaction').mockImplementation(((fn: (...a: unknown[]) => unknown) => {
+      const t = real(fn);
+      return (...args: unknown[]) => {
+        if (!state.landed && !this.db.inTransaction && when(++started)) { state.landed = true; write(); }
+        return t(...args);
+      };
+    }) as never);
+    return state;
   }
   status(id: string): string {
     return (this.db.prepare('SELECT status FROM events WHERE id = ?').get(id) as { status: string }).status;
@@ -389,6 +410,24 @@ describe('a revalued lot stays in its wallet until its valuation can move with i
     agree(co, 900n);
   });
 
+  it('fair value: is refused as well when its valuations cancel out', async () => {
+    const co = await Company.open('GAAP_FV');
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 9); // the one-time opening adjustment falls on this lot
+    await co.sell('2026-05', 100);
+    await co.buy('2026-05', 100, 10);
+    await co.revalue('2026-05', 8);
+    co.lock('2026-05');
+    await co.revalue('2026-06', 10); // -200 in May, +200 in June
+    const id = await co.queueMove('2026-06', 100);
+    const [lot] = lotsForEvent(co.db, getEvent(co.db, id)!);
+    expect(lot).toMatchObject({ valued: true });
+    expect(lot).not.toHaveProperty('valuationDeltaMinor'); // nothing else on the lot says so
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 1 });
+    expect(await co.reasons('2026-06')).toEqual([[id, REASON]]);
+    agree(co, 1000n);
+  });
+
   it('a second move into a lot valued in May is refused in June, and June can still be revalued', async () => {
     const co = await Company.open();
     await co.opening(100, 1000);
@@ -418,6 +457,120 @@ describe('a revalued lot stays in its wallet until its valuation can move with i
     agree(co, 560n);
     await co.revalue('2026-06', 7);
     agree(co, 490n);
+  });
+});
+
+describe('the write asks again whether a lot was revalued', () => {
+  // The engine's refusal is decided on lots read before the transaction; the last landing below is after that.
+  it.each(BASES)('%s: a revaluation that lands before any of the transactions of a run still stops the move', async (basis) => {
+    let landings = 0;
+    for (let nth = 1; ; nth++) {
+      const co = await Company.open(basis);
+      await co.opening(100, 1000);
+      await co.priceMonthEnd('2026-05', 8);
+      const id = await co.queueMove('2026-05', 100);
+      const race = co.letIn((n) => n === nth, () => { executeRun(co.db, C, '2026-05', co.app._auth.now()); });
+      const r = await ok(co.c.runRules('2026-05'));
+      vi.restoreAllMocks();
+      if (!race.landed) { expect(co.status(id)).toBe('POSTED'); break; } // past the last one: nothing was in the way
+      landings += 1;
+      expect(r.json(), `before transaction ${nth}`).toMatchObject({ posted: 0, skipped: 1 });
+      expect(co.status(id)).toBe('AUTO');
+      expect(await co.reasons('2026-05')).toEqual([[id, 'REVALUED_LOT_NON_SWAP_DISPOSAL']]);
+      expect(co.lots()).toHaveLength(1);
+      await co.revalue('2026-05', 7);
+      expect(co.ledger('DigitalAssets', SUI)).toBe(700n);
+      expect(co.lots()[0]!.carrying).toBe(700n);
+    }
+    expect(landings).toBeGreaterThan(0);
+  });
+});
+
+describe('a revalued lot takes no new units', () => {
+  const REASON = 'ARRIVAL_INTO_REVALUED_LOT';
+  const agree = (co: Company) => expect(co.lots().reduce((s, l) => s + l.carrying, 0n)).toBe(co.ledger('DigitalAssets', SUI));
+  const TEN = String(10n * UNIT);
+  const SAME = { txDigest: 'SAME', eventIndex: 0 };
+  const receipt = { ...SAME, quantityMinor: TEN };
+  const swapIn = {
+    ...SAME, eventType: 'SPOT_TRADE_SWAP', economicPurpose: 'SPOT_TRADE_SWAP', coinType: USDC, assetDecimals: 0, quantityMinor: '5',
+    considerationAsset: SUI, considerationQtyMinor: TEN, considerationDecimals: 9,
+  };
+  const rebate = { ...SAME, eventType: 'GAS_FEE', economicPurpose: 'NETWORK_FEE_REBATE', quantityMinor: TEN };
+  const opening = { eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', eventId: 'mine', quantityMinor: TEN, openingCostMinor: '100' };
+
+  // Ways for units to arrive in a lot whose id another event already made. Opening lots exist in the first month only.
+  const PATHS: Record<string, { first: Record<string, unknown>; then: Record<string, unknown>; month: '2026-05' | '2026-06' }> = {
+    'a second receipt of the same transaction': { first: receipt, then: receipt, month: '2026-06' },
+    'a swap that acquires, after a receipt': { first: receipt, then: swapIn, month: '2026-06' },
+    'a receipt, after a swap that acquired': { first: swapIn, then: receipt, month: '2026-06' },
+    'a second gas rebate': { first: rebate, then: rebate, month: '2026-06' },
+    'a second opening lot with the same payload id': { first: opening, then: opening, month: '2026-05' },
+  };
+  it.each(Object.keys(PATHS))('%s is refused, and the month goes on', async (name) => {
+    const { first, then, month } = PATHS[name]!;
+    const co = await Company.open();
+    for (const m of ['2026-05', '2026-06']) {
+      await co.c.price(`${m}-10`, '0.10');
+      await ok(co.c.post('prices', { coinType: USDC, asOf: `${m}-10`, price: '1.00' }), 201);
+    }
+    await co.queue(co.at('2026-05'), { coinType: USDC, assetDecimals: 0, quantityMinor: '20' });
+    await co.queue(co.at('2026-05'), first);
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
+    await co.revalue('2026-05', 8);
+    expect(co.lots().map((l) => [l.units, l.carrying])).toEqual([[10n * UNIT, 80n]]);
+    if (month === '2026-06') co.lock('2026-05');
+
+    const id = await co.queue(co.at(month), then);
+    const before = co.books();
+    expect((await ok(co.c.runRules(month))).json()).toMatchObject({ posted: 0, skipped: 1 });
+    expect(co.books()).toEqual(before);
+    expect(await co.reasons(month)).toEqual([[id, REASON]]);
+
+    const sold = await co.queueSale(month, 5); // from the units it was valued on
+    await ok(co.c.runRules(month));
+    expect(co.status(sold)).toBe('POSTED');
+    agree(co);
+    await co.revalue(month, 7);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(35n);
+    agree(co);
+    expect((await co.c.light(month, 'classification')).status).toBe('red'); // the refused event blocks the close
+  });
+
+  it('a move from a lot that was never written down into one that was', async () => {
+    const co = await Company.open();
+    for (const m of ['2026-05', '2026-06']) await ok(co.c.post('prices', { coinType: USDC, asOf: `${m}-10`, price: '1.00' }), 201);
+    const move = (q: string) => ({ ...transfer(1), quantityMinor: q });
+    const sell = (q: string) => ({ ...sale(1, WALLET_B), quantityMinor: q });
+    await co.queue('2026-05-01T00:00:00Z', { ...opening, quantityMinor: '600000000', openingCostMinor: '200' });
+    await co.queue(co.at('2026-05'), move('300000000'));
+    await co.queue(co.at('2026-05'), sell('100000000'));
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
+    await co.revalue('2026-05', 334); // rounding leaves only the second wallet's lot above its value, by one
+    expect(co.lots().map((l) => l.cost - l.carrying)).toEqual([0n, 1n]);
+    co.lock('2026-05');
+
+    const id = await co.queue(co.at('2026-06'), move('100000000'));
+    const before = co.books();
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 1 });
+    expect(co.books()).toEqual(before);
+    expect(await co.reasons('2026-06')).toEqual([[id, REASON]]);
+    const sold = await co.queue(co.at('2026-06'), sell('150000000'));
+    await ok(co.c.runRules('2026-06'));
+    expect(co.status(sold)).toBe('POSTED');
+    agree(co);
+    await co.revalue('2026-06', 300);
+    agree(co);
+  });
+
+  it('units still arrive in a lot that exists and was never revalued', async () => {
+    const co = await Company.open();
+    await co.c.price('2026-05-10', '0.10');
+    for (let i = 0; i < 2; i++) await co.queue(co.at('2026-05'), receipt);
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ posted: 2, skipped: 0 });
+    expect(co.lots().map((l) => l.units)).toEqual([20n * UNIT]);
+    await co.revalue('2026-05', 8);
+    agree(co);
   });
 });
 
@@ -497,6 +650,24 @@ describe('§8.1: the accounting standard waits while earlier months hold valuati
     expect([co.status(id), co.status(other)]).toEqual(['POSTED', 'POSTED']);
     expect(co.lots().map((l) => l.carrying)).toEqual([400n, 10n]); // the fifty left, and the one received
     expect(co.ledger('DigitalAssets', SUI)).toBe(410n);
+  });
+
+  it('a change that lands between two postings of one run stops the second', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    const one = await co.queueSale('2026-05', 20);
+    const two = await co.queueSale('2026-05', 30);
+    const race = co.letIn(() => co.status(one) === 'POSTED', () => {
+      const { doc } = getActivePolicy(co.db, C);
+      insertPolicyVersion(co.db, C, { ...doc, ...POLICY.GAAP_FV, policySetVersion: '2' }, 'x');
+    });
+    const r = await co.c.runRules('2026-05');
+    vi.restoreAllMocks();
+    expect(race.landed).toBe(true);
+    expect(answer(r)).toEqual([409, 'REVAL_STALE']);
+    expect([co.status(one), co.status(two)]).toEqual(['POSTED', 'AUTO']);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(640n);
   });
 
   // Another writer may land before any of the request's transactions; a rule read before the last of them would miss it.

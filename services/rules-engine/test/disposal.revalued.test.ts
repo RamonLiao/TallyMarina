@@ -247,6 +247,21 @@ describe('fail-closed: non-swap disposal of a valued lot (REVALUED_LOT_NON_SWAP_
     expect(out.exceptions.some((e) => e.code === 'REVALUED_LOT_NON_SWAP_DISPOSAL')).toBe(true);
   });
 
+  it.each([[true, false], [undefined, true]])('a move between own wallets out of a lot with valued=%s posts: %s', (valued, posts) => {
+    const lot: PositionLot = {
+      lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA', remainingQtyMinor: '100', costMinor: '100000', valued,
+    };
+    const input = paymentInput(lot);
+    const out = evaluate({
+      ...input,
+      event: { ...input.event, eventType: 'INTERNAL_TRANSFER', economicPurpose: 'INTERNAL_TRANSFER', counterparty: '0xB' },
+      coaMapping: { resolve: () => 'ASSET-SUI' },
+    });
+    expect(out.decision === 'POSTABLE').toBe(posts);
+    expect(out.lotMovements).toHaveLength(posts ? 2 : 0);
+    expect(out.exceptions.map((e) => e.code)).toEqual(posts ? [] : ['REVALUED_LOT_NON_SWAP_DISPOSAL']);
+  });
+
   it('payment consuming a never-valued lot still posts (regression lock: guard is presence-scoped)', () => {
     const lot: PositionLot = {
       lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA',
