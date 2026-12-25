@@ -25,21 +25,22 @@ import {
   GOOGLE_ADDRESS, OTHER_ADDRESS, OTHER_ACCOUNT, OTHER_EMAIL, ME_ACCOUNT, ME_EMAIL, THIRD_ADDRESS, chainView, meSigner, notEnabledView, otherSigner,
   proposal, signer, twoSignerView, type Fn, type Spy,
 } from '../test/chainFixtures';
+import { periodsBody } from '../test/periodFixtures';
 
 const LABEL = GOOGLE_CRED.label;
 const ENTITY = { id: 'e1', displayName: 'Acme', chainObjectId: '0xchain', originalPackageId: '0x3' };
-const FROZEN: SnapshotDTO = { id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' };
+const FROZEN: SnapshotDTO = { id: 's1', periodId: '2026-06', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 3, supersedesSeq: null, status: 'FROZEN' };
 const NEWER: SnapshotDTO = { ...FROZEN, id: 's2', manifestHash: '0xMH2', merkleRoot: '0xMR2' };
 
 const anchorAction = (snapshotId: string | null = 's1', manifestHash = '0xMH') =>
-  ({ kind: 'anchor' as const, manifestHash, merkleRoot: '0xMR', periodId: '2026-Q2', baseSeq: 0, supersedesSeq: 0, snapshotId });
+  ({ kind: 'anchor' as const, manifestHash, merkleRoot: '0xMR', periodId: '2026-06', baseSeq: 0, supersedesSeq: 0, snapshotId });
 const anchorProposal = (over: Partial<Parameters<typeof proposal>[0]> = {}) => proposal({ id: '7', action: anchorAction(), ...over });
 const byMe = { address: GOOGLE_ADDRESS, memberAccountId: ME_ACCOUNT, memberEmail: ME_EMAIL };
 const anchorResult = (over: Partial<ChainAnchorResultDTO> = {}): ChainAnchorResultDTO => ({
   id: 'a1', snapshotId: 's1', seq: 1, link: '0xLINK', digest: '0xDIGEST', explorerUrl: 'https://suiscan.xyz/testnet/tx/0xDIGEST',
   anchoredAt: '2026-06-22T00:00:00Z', proposalId: '7', preparer: GOOGLE_ADDRESS, approvers: [GOOGLE_ADDRESS], legacy: false, ...over,
 });
-const listed = (a: ChainAnchorResultDTO): AnchorDTO => ({ ...a, merkleRoot: '0xMR', periodId: '2026-Q2', leafCount: 3 });
+const listed = (a: ChainAnchorResultDTO): AnchorDTO => ({ ...a, merkleRoot: '0xMR', periodId: '2026-06', leafCount: 3 });
 
 let view: ChainViewDTO;
 let anchors: AnchorDTO[];
@@ -97,6 +98,7 @@ async function confirmWith(trigger: RegExp | string, confirm: string) {
 }
 
 beforeEach(() => {
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   view = chainView();
   anchors = [];
   snapshotResult = FROZEN;
@@ -111,6 +113,14 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('before anything is frozen', () => {
+  it('a month with no entries says there is nothing to anchor', async () => {
+    vi.spyOn(endpoints, 'snapshot').mockRejectedValue(new ApiClientError('EMPTY_SNAPSHOT', 'no POSTABLE journal entries to snapshot', 409));
+    renderStep();
+    await loaded();
+    await userEvent.click(await freezeButton());
+    expect(await screen.findByRole('alert')).toHaveTextContent('2026-06 has no entries, so there is nothing to anchor. This does not hold up the next month.');
+  });
+
   it('says it is checking the signer list while the chain view loads, and Freeze is already there', async () => {
     getView.mockImplementation(() => new Promise(() => {}));
     renderStep();
@@ -205,7 +215,7 @@ describe('one step vs submit for review is predicted from anchorVotesNeeded', ()
     await freezeNow();
     await userEvent.click(screen.getByRole('button', { name: 'Anchor on-chain' }));
     const box = screen.getByRole('group', { name: `Sign with ${LABEL}?` });
-    expect(within(box).getByText('Anchoring 2026-Q2. This records the snapshot on the Sui network and cannot be undone.')).toBeInTheDocument();
+    expect(within(box).getByText('Anchoring 2026-06. This records the snapshot on the Sui network and cannot be undone.')).toBeInTheDocument();
     expect(within(box).getByRole('button', { name: 'Cancel' })).toHaveFocus();
     expect(prepare).not.toHaveBeenCalled();
   });
@@ -293,7 +303,7 @@ describe('awaiting review (the preparer)', () => {
     renderStep();
     await freezeNow();
     await userEvent.click(screen.getByRole('button', { name: 'Submit for review' }));
-    expect(screen.getByText('Submitting 2026-Q2 for review. It is anchored once 1 more signer approves.')).toBeInTheDocument();
+    expect(screen.getByText('Submitting 2026-06 for review. It is anchored once 1 more signer approves.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Sign and submit' }));
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'proposeAnchor', snapshotId: 's1' } }));
     expect(await screen.findByText('Awaiting review')).toBeInTheDocument();
@@ -310,7 +320,7 @@ describe('awaiting review (the preparer)', () => {
     renderStep();
     await screen.findByText('Awaiting review');
     const dl = reviewList();
-    expect(within(dl).getByText('2026-Q2')).toBeInTheDocument();
+    expect(within(dl).getByText('2026-06')).toBeInTheDocument();
     expect(within(dl).getByText('0xMH')).toBeInTheDocument();
     expect(within(dl).getByText(ME_EMAIL)).toBeInTheDocument();
     expect(within(dl).getByText(new RegExp(`1 of 2.*Approved by ${ME_EMAIL}`))).toBeInTheDocument();
@@ -357,7 +367,7 @@ describe('reviewing (another signer)', () => {
     renderStep();
     expect(await screen.findByText('Awaiting your review')).toBeInTheDocument();
     const dl = reviewList();
-    expect(within(dl).getByText('2026-Q2')).toBeInTheDocument();
+    expect(within(dl).getByText('2026-06')).toBeInTheDocument();
     expect(within(dl).getByText('0xMH')).toBeInTheDocument();
     expect(within(dl).getByText(OTHER_EMAIL)).toBeInTheDocument();
     expect(screen.getByText('The journal shows the books as they are now. The manifest hash above is what will be anchored.')).toBeInTheDocument();
@@ -374,7 +384,7 @@ describe('reviewing (another signer)', () => {
     });
     renderStep();
     await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    expect(screen.getByText(`Approving the anchor of 2026-Q2, prepared by ${OTHER_EMAIL}. If yours is the last approval needed, this records it on the Sui network and cannot be undone.`)).toBeInTheDocument();
+    expect(screen.getByText(`Approving the anchor of 2026-06, prepared by ${OTHER_EMAIL}. If yours is the last approval needed, this records it on the Sui network and cannot be undone.`)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Sign and approve' }));
     await waitFor(() => expect(prepare).toHaveBeenCalledWith('e1', { sender: GOOGLE_CRED.address, intent: { kind: 'approve', proposalId: '7' } }));
     expect(await screen.findByRole('heading', { name: /anchored on-chain/i })).toBeInTheDocument();
@@ -453,7 +463,7 @@ describe('reviewing (another signer)', () => {
   });
 
   it('a proposal for another period is not this step\'s business', async () => {
-    view = twoSignerView({ proposals: [anchorProposal({ iCanApprove: true, action: { ...anchorAction(), periodId: '2026-Q1' } })] });
+    view = twoSignerView({ proposals: [anchorProposal({ iCanApprove: true, action: { ...anchorAction(), periodId: '2026-05' } })] });
     renderStep();
     await loaded();
     expect(await freezeButton()).toBeInTheDocument();
@@ -879,7 +889,7 @@ describe('what stays as it was', () => {
     await screen.findByText(/Inclusion proof/i);
     expect(screen.getByText(/leaf #2/i)).toBeTruthy();
     await waitFor(() => expect(getAnchors).toHaveBeenCalledWith('e1', 'ikey-abc'));
-    expect(journalSpy).toHaveBeenCalledWith('e1');
+    expect(journalSpy).toHaveBeenCalledWith('e1', '2026-06');
   });
 
   it('useAnchors called with undefined key (no crash) when the journal is empty (C2 guard)', async () => {

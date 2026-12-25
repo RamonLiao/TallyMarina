@@ -1,15 +1,16 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { StepRail } from './StepRail';
 import { EntityProvider, useEntityCtx } from '../../app/EntityContext';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // ── StepRail: active-step marking + sailing otter + back-navigation ────────
 // StepRail reads setStep from EntityContext, so every render must be wrapped.
 
 function renderRail(current: Parameters<typeof StepRail>[0]['current']) {
   return render(
-    <EntityProvider>
+    <QueryClientProvider client={new QueryClient()}><EntityProvider>
       <StepRail current={current} />
-    </EntityProvider>,
+    </EntityProvider></QueryClientProvider>,
   );
 }
 
@@ -61,10 +62,10 @@ function navProbe(current: Parameters<typeof StepRail>[0]['current']) {
     return null;
   }
   render(
-    <EntityProvider>
+    <QueryClientProvider client={new QueryClient()}><EntityProvider>
       <StepRail current={current} />
       <Probe />
-    </EntityProvider>,
+    </EntityProvider></QueryClientProvider>,
   );
   return ref;
 }

@@ -10,22 +10,23 @@ interface PolicyValue {
 
 interface FetchedState {
   entityId: string;
+  periodId: string;
   value?: PolicyValue;
   error?: string;
 }
 
-export function usePolicyData(entityId: string) {
+export function usePolicyData(entityId: string, periodId: string) {
   // Store fetched payload paired with the entityId it was fetched FOR.
   // Render-time gate (state.entityId === entityId) ensures the exposed data
   // always belongs to the current entity, even if a prior-entity in-flight fetch
   // resolves late. No post-commit effect can close this race; only a same-render
   // check can.
-  const [state, setState] = useState<FetchedState>(() => ({ entityId }));
+  const [state, setState] = useState<FetchedState>(() => ({ entityId, periodId }));
   const [loading, setLoading] = useState(false);
   const genRef = useRef(0);
 
   const refetch = useCallback(async () => {
-    if (!entityId) return;
+    if (!entityId || !periodId) return;
     const capturedEntityId = entityId;
     const gen = ++genRef.current;
     setLoading(true);
@@ -33,20 +34,20 @@ export function usePolicyData(entityId: string) {
     try {
       const [policy, journal, events] = await Promise.all([
         getPolicyActive(capturedEntityId),
-        getJournal(capturedEntityId),
-        listEvents(capturedEntityId),
+        getJournal(capturedEntityId, periodId),
+        listEvents(capturedEntityId, periodId),
       ]);
       if (gen === genRef.current) {
-        setState({ entityId: capturedEntityId, value: { policy, journal, events } });
+        setState({ entityId: capturedEntityId, periodId, value: { policy, journal, events } });
       }
     } catch (e) {
       if (gen === genRef.current) {
-        setState({ entityId: capturedEntityId, error: (e as Error).message });
+        setState({ entityId: capturedEntityId, periodId, error: (e as Error).message });
       }
     } finally {
       if (gen === genRef.current) setLoading(false);
     }
-  }, [entityId]);
+  }, [entityId, periodId]);
 
   useEffect(() => {
     void refetch();
@@ -55,8 +56,9 @@ export function usePolicyData(entityId: string) {
   // Render-time gate: expose data/error only when the stored entityId matches
   // the current entityId. This fires on every render so the moment entityId
   // changes the consumer sees undefined data — no stale frame, no effect delay.
-  const data = state.entityId === entityId ? state.value : undefined;
-  const error = state.entityId === entityId ? state.error : undefined;
+  const fresh = state.entityId === entityId && state.periodId === periodId;
+  const data = fresh ? state.value : undefined;
+  const error = fresh ? state.error : undefined;
 
   // Mutations: throw on API error (caller renders the message — never swallow),
   // and on success await refetch() before resolving so consumers see fresh data.

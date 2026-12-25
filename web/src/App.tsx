@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEntities } from './api/hooks';
 import { CreateCompany } from './app/CreateCompany';
@@ -8,7 +8,7 @@ import { WORKSPACES } from './app/workspaces';
 import { useCloseCockpit } from './data/useCloseCockpit';
 import { AppBackground } from './components/chrome/AppBackground';
 import { TopBar } from './components/chrome/TopBar';
-import { WorkspaceHeader } from './components/chrome/WorkspaceHeader';
+import { WorkspaceHeader, focusTitle } from './components/chrome/WorkspaceHeader';
 import { SideNav } from './components/chrome/SideNav';
 import { StepRail } from './components/chrome/StepRail';
 import { EmptyState } from './components/chrome/EmptyState';
@@ -62,24 +62,57 @@ function CloseWorkspace() {
   );
 }
 
-function WorkspaceContent() {
+function Workspace() {
   const { activeWorkspace } = useWorkspace();
-  const { entity, periodId } = useEntityCtx();
+  const { entity, periodId, period, activePeriodId } = useEntityCtx();
   if (activeWorkspace === 'close') return <CloseWorkspace />;
   if (activeWorkspace === 'exceptions') return <ExceptionsWorkspace />;
   if (activeWorkspace === 'audit') return <AuditWorkspace />;
-  if (activeWorkspace === 'reconciliation') return <ReconciliationWorkspace entityId={entity?.id ?? ''} />;
+  if (activeWorkspace === 'reconciliation') return <ReconciliationWorkspace entityId={entity?.id ?? ''} periodId={periodId} period={period} activePeriodId={activePeriodId} />;
   if (activeWorkspace === 'export') return <ExportWorkspace entityId={entity?.id ?? ''} />;
   if (activeWorkspace === 'policy') return <PolicyWorkspace />;
   if (activeWorkspace === 'onboarding') return <OnboardingWorkspace />;
   if (activeWorkspace === 'settings') return <SettingsWorkspace />;
-  if (activeWorkspace === 'reports') return <ReportsWorkspace entityId={entity?.id ?? ''} periodId={periodId} />;
+  if (activeWorkspace === 'reports') return <ReportsWorkspace entityId={entity?.id ?? ''} periodId={periodId} period={period} />;
   const meta = WORKSPACES.find((w) => w.id === activeWorkspace);
   return (
     <EmptyState
       title={`${meta?.label ?? 'Workspace'} — coming soon`}
       body="此工作面尚未啟用。目前 demo 的可操作流程在 Close workspace。"
     />
+  );
+}
+
+/**
+ * A workspace is remounted when the company or the month changes, so nothing half-filled, selected or loaded carries
+ * over. Settings holds nothing that belongs to a month, and a remount would wipe its saved message.
+ */
+function WorkspaceContent() {
+  const { activeWorkspace } = useWorkspace();
+  const { entity, periodId } = useEntityCtx();
+  const key = activeWorkspace === 'settings' ? entity!.id : `${entity!.id}|${periodId}`;
+  return <Fragment key={key}><Workspace /></Fragment>;
+}
+
+/** No workspace, Settings included, and no request naming a month, until the company's month list is known. */
+function PeriodGate({ children }: { children: ReactNode }) {
+  const { periodId, periodsFailed, periodsFetching, refetchPeriods } = useEntityCtx();
+  const retried = useRef(false);
+  useEffect(() => {
+    if (!periodId || !retried.current) return;
+    retried.current = false;
+    focusTitle(); // the button that was pressed is gone
+  }, [periodId]);
+
+  if (periodId) return <>{children}</>;
+  if (!periodsFailed) return <p className="font-body" role="status">Loading accounting months…</p>;
+  return (
+    <div role="alert" className="font-body">
+      <p>Could not load the accounting months.</p>
+      <button type="button" className="btn-primary" disabled={periodsFetching} onClick={() => { retried.current = true; void refetchPeriods(); }}>
+        {periodsFetching ? 'Trying again…' : 'Try again'}
+      </button>
+    </div>
   );
 }
 
@@ -117,7 +150,7 @@ function CompanyGate({ children }: { children: ReactNode }) {
       </>
     );
   }
-  if (entity) return <><WorkspaceHeader />{children}</>;
+  if (entity) return <><WorkspaceHeader /><PeriodGate key={entity.id}>{children}</PeriodGate></>;
   if (entities.length === 0) return <CreateCompany />;
   if (entities.length > 1) return <EmptyState title="Select a company" body="Choose a company from the switcher above." headingLevel={1} />;
   return null; // exactly one company: the effect above is selecting it

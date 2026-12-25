@@ -7,7 +7,7 @@ import { stubSignedServer, cleanupSignedServer } from '../../test/signedFetchHar
 import { setActionSigner } from '../../api/client';
 
 const proposal: ProposalDTO = {
-  id: 7, exceptionId: 'CLASSIFY_REVIEW:ev-1', eventId: 'ev-1', entityId: 'e1', periodId: '2026-Q2',
+  id: 7, exceptionId: 'CLASSIFY_REVIEW:ev-1', eventId: 'ev-1', entityId: 'e1', periodId: '2026-06',
   action: 'deferred', reasonCode: 'PENDING_DOC', reasonNote: null,
   rationale: 'Missing the counterparty invoice; park it pending documentation.',
   confidence: 0.82, status: 'proposed', model: 'm2', createdAt: 1,

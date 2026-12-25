@@ -26,14 +26,17 @@ vi.mock('../../api/hooks', () => ({
 vi.mock('./PendingApprovals', () => ({ PendingApprovals: () => <div data-testid="approvals" /> }));
 
 import { TopBar } from './TopBar';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 function renderTopBar() {
   return render(
-    <MemoryRouter>
-      <EntityProvider>
-        <WorkspaceProvider><TopBar /></WorkspaceProvider>
-      </EntityProvider>
-    </MemoryRouter>,
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <EntityProvider>
+          <WorkspaceProvider><TopBar /></WorkspaceProvider>
+        </EntityProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
   );
 }
 
@@ -50,11 +53,6 @@ it('renders an entity selector populated from useEntities', () => {
   const select = screen.getByLabelText('Company') as HTMLSelectElement;
   expect(select).toBeInTheDocument();
   expect(screen.getByRole('option', { name: 'Acme Pilot' })).toBeInTheDocument();
-});
-
-it('shows the read-only period pill', () => {
-  renderTopBar();
-  expect(screen.getByText('2026-Q2')).toBeInTheDocument();
 });
 
 it('keeps the wallet inside a .wallet-slot stacking context', () => {

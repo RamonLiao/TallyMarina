@@ -88,7 +88,7 @@ export function ReconTable({
           const descId = `brkprof-${key}`;
           // Unregistered assets carry the same red left rail as material breaks: an unknown scale
           // blocks close (backend unregisteredAssetBlockers), so the row must read as actionable.
-          const cls = (b.material || r.unregisteredAsset) ? 'recon-row recon-row--material' : 'recon-row';
+          const cls = (r.material || r.unregisteredAsset) ? 'recon-row recon-row--material' : 'recon-row';
           return (
             <tr key={key} className={`${cls}${selectedKey === key ? ' is-selected' : ''}`} onClick={() => onSelect(key)}>
               <td data-label="Wallet · Asset">
@@ -107,9 +107,11 @@ export function ReconTable({
                 )}
               </td>
               <td data-label="= Computed" className="td--mono"><Amount minor={clientComputed.toString()} decimals={r.decimals} sup="B" /></td>
-              <td data-label="Statement" className="td--mono"><Amount minor={r.statementMinor} decimals={r.decimals} sup="M" /></td>
+              <td data-label="Statement" className="td--mono">{r.statement === 'NONE' ? 'No statement' : <Amount minor={r.statementMinor} decimals={r.decimals} sup="M" />}</td>
               <td data-label="Break" className="td--mono">
-                {r.decimals === null
+                {r.statement === 'NONE'
+                  ? '—'
+                  : r.decimals === null
                   ? <Amount minor={clientBreak} decimals={null} />
                   : b.direction === 'balanced'
                   ? <span className="brk brk--ok" aria-label="balanced" aria-describedby={descId}>
@@ -123,10 +125,10 @@ export function ReconTable({
                       <BreakProfileNumber text={fmtBreak(clientBreak, r.decimals)} precision={hasDrift ? null : r.precision} />{' '}<span aria-hidden="true">✓</span>
                       <span id={descId} className="recon-sr-only">{!hasDrift && r.precision ? profileLabel(r.precision) : ''}</span>
                     </span>
-                  : <><span className="brk brk--verdict" aria-label={b.material ? 'material break' : 'immaterial break'} aria-describedby={descId}>
+                  : <><span className="brk brk--verdict" aria-label={r.material ? 'material break' : 'immaterial break'} aria-describedby={descId}>
                       {/* Same drift guard as the balanced branch above — see comment there. */}
                       <BreakProfileNumber text={fmtBreak(clientBreak, r.decimals)} precision={hasDrift ? null : r.precision} />{' '}
-                      <span className={b.material ? 'brk--material' : 'brk--immaterial'} aria-hidden="true">{b.material ? '⛔' : '⚠'}</span>
+                      <span className={r.material ? 'brk--material' : 'brk--immaterial'} aria-hidden="true">{r.material ? '⛔' : '⚠'}</span>
                       {/* KNOWN GAP (Task 12): this span sits inside a wrapper with its own aria-label.
                           Some screen readers may re-announce this text on top of the wrapper label —
                           unverified without a real SR (VoiceOver/NVDA) walkthrough in a real browser. */}
@@ -140,7 +142,7 @@ export function ReconTable({
                   ? <span className="prov--na">—</span>
                   : <span className="prov--unavailable">↻ unavailable</span>}
               </td>
-              <td data-label="Status">{r.disposition ? r.disposition.state : (b.material ? 'open' : '—')}</td>
+              <td data-label="Status">{r.disposition ? r.disposition.state : (r.material ? 'open' : '—')}</td>
             </tr>
           );
         })}

@@ -4,23 +4,27 @@
 import { useTrialBalance, useRollForward } from '../../api/hooks';
 import { TrialBalanceTable, TieOutBanner } from './TrialBalanceTable';
 import { RollForwardTable } from './RollForwardTable';
+import { LoadFailed } from '../../components/chrome/LoadFailed';
+import { monthLabel } from '../../lib/periodLabel';
+import type { PeriodDTO } from '../../api/types';
 import './reports.css';
 
-export function ReportsWorkspace({ entityId, periodId }: { entityId: string; periodId: string }) {
-  const { data: tb, isLoading: tbLoading } = useTrialBalance(entityId, periodId);
-  const { data: rf, isLoading: rfLoading } = useRollForward(entityId, periodId);
+export function ReportsWorkspace({ entityId, periodId, period }: { entityId: string; periodId: string; period?: PeriodDTO | null }) {
+  // One month: the range starts and ends with it.
+  const { data: tb, isLoading: tbLoading, refetch: refetchTb } = useTrialBalance(entityId, periodId, periodId);
+  const { data: rf, isLoading: rfLoading, refetch: refetchRf } = useRollForward(entityId, periodId, periodId);
 
   if (tbLoading || rfLoading) return <p>Loading reports…</p>;
-  if (!tb || !rf) return <p>No report data.</p>;
+  if (!tb || !rf) return <LoadFailed what="the reports" onRetry={() => { void refetchTb(); void refetchRf(); }} />;
 
   const empty = tb.rows.length === 0;
 
   return (
     <div className="reports-workspace">
+      {period && <p className="month-reason">{monthLabel(period)}</p>}
       <div className="reports-meta" role="note">
         <span>Standard: <strong>{tb.meta.accountingStandard}</strong></span>
         <span>Policy set: <strong>{tb.meta.policySetVersion}</strong></span>
-        <span>Period status: <strong>{tb.meta.periodStatus}</strong></span>
       </div>
 
       {tb.drift && (

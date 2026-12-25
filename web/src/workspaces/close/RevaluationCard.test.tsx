@@ -5,6 +5,7 @@ import { RevaluationCard } from './RevaluationCard';
 import { ApiClientError } from '../../api/client';
 import * as endpoints from '../../api/endpoints';
 import type { RevaluationPreviewDTO, PricePointDTO, EntityAssetDTO } from '../../api/types';
+import { periodsBody } from '../../test/periodFixtures';
 
 vi.mock('../../api/endpoints', () => ({
   getRevaluationPreview: vi.fn(),
@@ -60,7 +61,7 @@ beforeEach(() => {
 
 function mount() {
   return render(
-    <RevaluationCard entityId="acme:pilot-001" periodId="2026-Q2" periodStatus="OPEN" onCockpitRefetch={onCockpitRefetch} />,
+    <RevaluationCard entityId="acme:pilot-001" periodId="2026-06" period={periodsBody().periods[2]} periodStatus="OPEN" onCockpitRefetch={onCockpitRefetch} />,
   );
 }
 
@@ -163,7 +164,7 @@ describe('RevaluationCard', () => {
 
   it('LOCKED period disables Run with the reason in title', async () => {
     render(
-      <RevaluationCard entityId="acme:pilot-001" periodId="2026-Q2" periodStatus="LOCKED" onCockpitRefetch={onCockpitRefetch} />,
+      <RevaluationCard entityId="acme:pilot-001" periodId="2026-06" period={periodsBody().periods[2]} periodStatus="LOCKED" onCockpitRefetch={onCockpitRefetch} />,
     );
     const run = await screen.findByRole('button', { name: /run revaluation/i });
     expect(run).toBeDisabled();

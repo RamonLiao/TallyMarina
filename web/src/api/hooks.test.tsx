@@ -45,7 +45,7 @@ it('useEntities loads entities via the endpoint fn', async () => {
 
 it('useEvents is disabled when entityId is undefined', () => {
   const { wrapper } = makeWrapper();
-  const { result } = renderHook(() => useEvents(undefined), { wrapper });
+  const { result } = renderHook(() => useEvents(undefined, '2026-06'), { wrapper });
   expect(result.current.fetchStatus).toBe('idle');
 });
 
@@ -54,7 +54,7 @@ it('useEvents fetches when entityId is set', async () => {
     { id: 'evt-1', entityId: ENTITY_ID, status: 'INGESTED', normalized: {}, ai: null, final: null, routing: null },
   ]);
   const { wrapper } = makeWrapper();
-  const { result } = renderHook(() => useEvents(ENTITY_ID), { wrapper });
+  const { result } = renderHook(() => useEvents(ENTITY_ID, '2026-06'), { wrapper });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(result.current.data?.at(0)?.id).toBe('evt-1');
 });
@@ -64,7 +64,7 @@ it('useReviewQueue fetches events pending review', async () => {
     { id: 'evt-2', entityId: ENTITY_ID, status: 'NEEDS_REVIEW', normalized: {}, ai: null, final: null, routing: 'NEEDS_REVIEW' },
   ]);
   const { wrapper } = makeWrapper();
-  const { result } = renderHook(() => useReviewQueue(ENTITY_ID), { wrapper });
+  const { result } = renderHook(() => useReviewQueue(ENTITY_ID, '2026-06'), { wrapper });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(result.current.data?.at(0)?.status).toBe('NEEDS_REVIEW');
 });
@@ -72,7 +72,7 @@ it('useReviewQueue fetches events pending review', async () => {
 it('useJournal fetches journal entries', async () => {
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
   const { wrapper } = makeWrapper();
-  const { result } = renderHook(() => useJournal(ENTITY_ID), { wrapper });
+  const { result } = renderHook(() => useJournal(ENTITY_ID, '2026-06'), { wrapper });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(Array.isArray(result.current.data)).toBe(true);
 });
@@ -162,7 +162,7 @@ it('useRunRules invalidates journal AND events — new JEs must appear immediate
   const spy = vi.spyOn(qc, 'invalidateQueries');
 
   const { result } = renderHook(() => useRunRules(ENTITY_ID), { wrapper });
-  await act(async () => { result.current.mutate('2024-Q1'); });
+  await act(async () => { result.current.mutate('2024-03'); });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
   const keys = spy.mock.calls.map((c) => (c[0] as { queryKey: readonly unknown[] }).queryKey);
@@ -177,7 +177,7 @@ it('useDisposition invalidates exceptions AND triage-proposals — a manual disp
 
   const { result } = renderHook(() => useDisposition(ENTITY_ID), { wrapper });
   await act(async () => {
-    result.current.mutate({ exceptionId: 'RULES_FAILED:2', state: 'resolved', reasonCode: 'RECLASSIFIED' });
+    result.current.mutate({ exceptionId: 'RULES_FAILED:2', state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' });
   });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
 

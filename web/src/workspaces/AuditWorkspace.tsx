@@ -4,15 +4,18 @@ import { useEntityCtx } from '../app/EntityContext';
 import { useEvents, useJournal } from '../api/hooks';
 import { EventList } from '../components/data/EventList';
 import { EmptyState } from '../components/chrome/EmptyState';
+import { LoadFailed } from '../components/chrome/LoadFailed';
 import { EventLineage } from '../components/data/EventLineage';
 import { EventCompare } from '../components/data/EventCompare';
 import { deriveMode, lineageTarget } from '../lib/auditSelection';
 import type { EventStatus } from '../api/types';
 
 export function AuditWorkspace() {
-  const { entity } = useEntityCtx();
-  const { data: events } = useEvents(entity?.id);
-  const { data: journal } = useJournal(entity?.id);
+  const { entity, periodId, period } = useEntityCtx();
+  const eventsRead = useEvents(entity?.id, periodId);
+  const journalRead = useJournal(entity?.id, periodId);
+  const { data: events } = eventsRead;
+  const { data: journal } = journalRead;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<EventStatus | 'ALL'>('ALL');
@@ -22,8 +25,19 @@ export function AuditWorkspace() {
     setCompareIds([]);
   }, [entity?.id]);
 
+  if (eventsRead.isError && !events) return <LoadFailed what="events" onRetry={() => void eventsRead.refetch()} />;
+  if (journalRead.isError && !journal) return <LoadFailed what="the journal" onRetry={() => void journalRead.refetch()} />;
+  if (eventsRead.isPending || journalRead.isPending) return <p className="font-body" role="status">Loading events…</p>;
+
   const list = events ?? [];
-  if (list.length === 0) return <EmptyState variant="clear-seas" />;
+  if (list.length === 0) {
+    return (
+      <EmptyState
+        title={`No transactions in ${periodId}`}
+        body={period?.status === 'LOCKED' ? 'The month was locked without any.' : 'They appear here once they are ingested.'}
+      />
+    );
+  }
 
   const mode = deriveMode({ selectedId, compareIds });
   const toggleCompare = (id: string) =>

@@ -4,21 +4,41 @@ import { useExceptions, useTriageProposals } from '../api/hooks';
 import { ExceptionList } from '../components/data/ExceptionList';
 import { ExceptionDetail } from '../components/data/ExceptionDetail';
 import { EmptyState } from '../components/chrome/EmptyState';
+import { LoadFailed } from '../components/chrome/LoadFailed';
+import { PeriodNotice } from '../components/chrome/PeriodNotice';
+import { closeFirstReason, lockedReason, readOnlyForDecisions } from '../lib/periodLabel';
 
 export function ExceptionsWorkspace() {
-  const { entity } = useEntityCtx();
-  const { data } = useExceptions(entity?.id);
+  const { entity, periodId, period, activePeriodId } = useEntityCtx();
+  const { data, isPending, isError, refetch } = useExceptions(entity?.id, periodId);
   const { data: triage } = useTriageProposals(entity?.id);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const exceptions = data?.exceptions ?? [];
+  const anchored = readOnlyForDecisions(period);
+  const exceptions = (data?.exceptions ?? []).map((e) => (anchored ? { ...e, anchoredReadOnly: true } : e));
   const selected = exceptions.find((e) => e.exceptionId === selectedId) ?? null;
-  const proposals = (triage?.proposals ?? []).filter((p) => p.status === 'proposed');
+  // The list of proposals is the company's; this screen is one month's.
+  const proposals = (triage?.proposals ?? []).filter((p) => p.status === 'proposed' && p.periodId === periodId);
   const proposalIds = new Set(proposals.map((p) => p.exceptionId));
   const selectedProposal = selected ? proposals.find((p) => p.exceptionId === selected.exceptionId) ?? null : null;
 
-  if (exceptions.length === 0) return <EmptyState variant="clear-seas" />;
+  if (isError && !data) return <LoadFailed what="exceptions" onRetry={() => void refetch()} />;
+  if (isPending) return <p className="font-body" role="status">Loading exceptions…</p>;
+
+  const future = period?.status === 'FUTURE';
+  const notice = future ? <PeriodNotice /> : null;
+  if (exceptions.length === 0) {
+    if (future) {
+      return <>{notice}<EmptyState title={`No exceptions in ${periodId} so far`} body={`They can be decided once ${periodId} is the active month.`} /></>;
+    }
+    if (period?.status === 'LOCKED') {
+      return <EmptyState title={`No exceptions in ${periodId}`} body="The month is locked and nothing in it needs a decision." />;
+    }
+    return <EmptyState variant="clear-seas" />;
+  }
 
   return (
+    <>
+    {notice}
     <div
       className={`exceptions-layout${selectedId ? ' has-selection' : ''}`}
       style={{ display: 'flex', gap: 'var(--s-6)', alignItems: 'flex-start' }}
@@ -67,11 +87,19 @@ export function ExceptionsWorkspace() {
           </button>
         )}
         {selected ? (
-          <ExceptionDetail exception={selected} entityId={entity!.id} proposal={selectedProposal} />
+          <ExceptionDetail
+            exception={selected}
+            entityId={entity!.id}
+            periodId={periodId}
+            closedReason={future ? closeFirstReason(activePeriodId) : undefined}
+            approveReason={period?.status === 'LOCKED' ? lockedReason(periodId) : undefined}
+            proposal={selectedProposal}
+          />
         ) : (
           <EmptyState variant="pick-one" />
         )}
       </div>
     </div>
+    </>
   );
 }

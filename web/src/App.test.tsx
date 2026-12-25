@@ -7,6 +7,7 @@ import App from './App';
 import * as endpoints from './api/endpoints';
 import { appQueryClient } from './api/queryClient';
 import { WORKSPACES } from './app/workspaces';
+import { periodsBody } from './test/periodFixtures';
 
 // Mock ConnectButton — needs DAppKitProvider context; prevents unhandled rejection
 vi.mock('@mysten/dapp-kit-react/ui', () => ({
@@ -16,6 +17,7 @@ vi.mock('@mysten/dapp-kit-react/ui', () => ({
 // The company gate hides every workspace until the account has a selected company, so the shell needs one.
 async function renderApp() {
   appQueryClient.clear();
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
     { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null },
   ]);

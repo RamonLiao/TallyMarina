@@ -17,6 +17,7 @@ import { setActionSigner, setUnauthenticatedHandler } from '../api/client';
 export { wallet, kit, login } from './identityMocks';
 import { wallet, kit, login } from './identityMocks';
 import { notEnabledView } from './chainFixtures';
+import { periodsBody } from './periodFixtures';
 
 // ---- scripted API ----
 export type Reply = () => Response | Promise<Response>;
@@ -52,6 +53,7 @@ export function resetApi(): void {
   routes = []; sent = [];
   on('GET', /^\/auth\/me$/, json(ME));
   on('GET', /^\/entities$/, json({ entities: [COMPANY] }));
+  on('GET', /^\/entities\/[^/]+\/periods$/, json(periodsBody()));
   on('GET', /^\/entities\/[^/]+\/members$/, json(MEMBERS));
   on('GET', /^\/entities\/[^/]+\/addresses$/, json(ADDRESSES));
   on('GET', /^\/entities\/[^/]+\/chain$/, json(notEnabledView())); // the Settings page shows the On-chain signers panel

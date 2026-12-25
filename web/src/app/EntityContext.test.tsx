@@ -1,5 +1,6 @@
 import { render, act, screen } from '@testing-library/react';
 import { EntityProvider, useEntityCtx } from './EntityContext';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Helper component to expose context values via DOM for assertions
 function Inspector({ onValue }: { onValue: (ctx: ReturnType<typeof useEntityCtx>) => void }) {
@@ -11,9 +12,11 @@ function Inspector({ onValue }: { onValue: (ctx: ReturnType<typeof useEntityCtx>
 function setup() {
   let ctx!: ReturnType<typeof useEntityCtx>;
   render(
-    <EntityProvider>
-      <Inspector onValue={(c) => { ctx = c; }} />
-    </EntityProvider>
+    <QueryClientProvider client={new QueryClient()}>
+      <EntityProvider>
+        <Inspector onValue={(c) => { ctx = c; }} />
+      </EntityProvider>
+    </QueryClientProvider>
   );
   return () => ctx;
 }
@@ -23,7 +26,8 @@ function setup() {
 it('starts at ingest', () => {
   const get = setup();
   expect(get().step).toBe('ingest');
-  expect(get().periodId).toBe('2026-Q2');
+  // No company, so no month list, so no month: nothing is substituted.
+  expect(get().periodId).toBe('');
 });
 
 // ── goNext advances through all steps ────────────────────────────────────

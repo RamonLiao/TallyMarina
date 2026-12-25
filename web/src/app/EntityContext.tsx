@@ -1,5 +1,6 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
-import type { EntityDTO } from '../api/types';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { EntityDTO, PeriodDTO } from '../api/types';
+import { usePeriods } from '../data/usePeriods';
 import { STEPS, type StepId } from './steps';
 
 interface EntityCtx {
@@ -8,15 +9,65 @@ interface EntityCtx {
   step: StepId;
   setStep(s: StepId): void;
   goNext(): void;
+  /** The month the switcher shows. Empty while the company's month list is not known: nothing is substituted. */
   periodId: string;
+  period: PeriodDTO | null;
+  periods: PeriodDTO[];
+  activePeriodId: string;
+  /** Also resets the close flow to its first step. */
+  setPeriodId(id: string): void;
+  /** True when the list was read successfully. */
+  refetchPeriods(): Promise<boolean>;
+  /** The list could not be read and nothing is known. */
+  periodsFailed: boolean;
+  periodsFetching: boolean;
 }
 
 const Ctx = createContext<EntityCtx | null>(null);
+const NO_PERIODS: PeriodDTO[] = [];
+
+const storageKey = (entityId: string) => `tally.period.${entityId}`;
+// Storage may be unavailable (private mode): the choice then lasts as long as the page.
+function readStored(entityId: string): string | null {
+  try { return sessionStorage.getItem(storageKey(entityId)); } catch { return null; }
+}
+function writeStored(entityId: string, periodId: string | null): void {
+  try {
+    if (periodId === null) sessionStorage.removeItem(storageKey(entityId));
+    else sessionStorage.setItem(storageKey(entityId), periodId);
+  } catch { /* see readStored */ }
+}
 
 export function EntityProvider({ children }: { children: ReactNode }) {
   const [entity, setEntity] = useState<EntityDTO | null>(null);
   const [step, setStep] = useState<StepId>('ingest');
-  const periodId = '2026-Q2';
+  // Per company: the month on screen. Held so that a later list (after a lock) does not move it under the reader.
+  const [shown, setShown] = useState<Record<string, string>>({});
+  const { data: list, errorUpdateCount, isFetching, refetch } = usePeriods(entity?.id);
+
+  const periods = list?.periods ?? NO_PERIODS;
+  const wanted = entity ? (shown[entity.id] ?? readStored(entity.id)) : null;
+  const has = (id: string | null | undefined) => periods.find((p) => p.periodId === id);
+  const period = has(wanted) ?? has(list?.activePeriodId) ?? null;
+  const periodId = period?.periodId ?? '';
+  if (entity && periodId && shown[entity.id] !== periodId) setShown({ ...shown, [entity.id]: periodId });
+
+  // A stored month the company does not have is dropped.
+  useEffect(() => {
+    if (!entity || !list) return;
+    const stored = readStored(entity.id);
+    if (stored !== null && !list.periods.some((p) => p.periodId === stored)) writeStored(entity.id, null);
+  }, [entity, list]);
+
+  const setPeriodId = useCallback((id: string) => {
+    if (!entity || id === periodId) return;
+    writeStored(entity.id, id);
+    setShown((prev) => ({ ...prev, [entity.id]: id }));
+    // Here and not in an effect: a caller that sets a step right after (the pending anchor) must come last.
+    setStep('ingest');
+  }, [entity, periodId]);
+
+  const refetchPeriods = useCallback(async () => !(await refetch()).isError, [refetch]);
 
   const value = useMemo<EntityCtx>(() => ({
     entity,
@@ -24,6 +75,13 @@ export function EntityProvider({ children }: { children: ReactNode }) {
     step,
     setStep,
     periodId,
+    period,
+    periods,
+    activePeriodId: list?.activePeriodId ?? '',
+    setPeriodId,
+    refetchPeriods,
+    periodsFailed: !list && errorUpdateCount > 0,
+    periodsFetching: isFetching,
     goNext: () => {
       setStep((prev) => {
         const idx = STEPS.findIndex((s) => s.id === prev);
@@ -32,7 +90,7 @@ export function EntityProvider({ children }: { children: ReactNode }) {
         return STEPS[clampedIdx]!.id;
       });
     },
-  }), [entity, step]);
+  }), [entity, step, periodId, period, periods, list, setPeriodId, refetchPeriods, errorUpdateCount, isFetching]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

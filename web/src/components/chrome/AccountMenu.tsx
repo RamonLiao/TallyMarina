@@ -8,7 +8,8 @@ export function AccountMenu() {
   return (
     <div className="account-menu">
       <span className="account-menu-email" title={account.email}>{account.email}</span>
-      <Button variant="ghost" size="sm" onClick={() => { void logout(); }}>Sign out</Button>
+      {/* The email is hidden at some widths (base.css): the button still says whose session it ends. */}
+      <Button variant="ghost" size="sm" title={account.email} onClick={() => { void logout(); }}>Sign out</Button>
     </div>
   );
 }

@@ -23,8 +23,7 @@ const DEMO_FUNCTIONAL_CURRENCY = 'USD';
 const DEMO_SCALE = 2;
 
 // ── Period selector ───────────────────────────────────────────────────────
-// The app currently hard-codes a single period ('2026-Q2' from EntityContext).
-// A real multi-period selector can replace this control when the context supports it.
+// Shows the month the top bar chose.
 function PeriodDisplay({ periodId }: { periodId: string }) {
   return (
     <div className="export-period-display">
@@ -268,7 +267,7 @@ function FilenamePreview({ filename }: { filename: string }) {
 // ── Main workspace ────────────────────────────────────────────────────────
 export function ExportWorkspace({ entityId }: { entityId: string }) {
   const { entity, periodId } = useEntityCtx();
-  const { data, loading, error } = useExportData(entityId);
+  const { data, loading, error } = useExportData(entityId, periodId);
   const { data: cockpitData } = useCloseCockpit(entityId, periodId);
   const [outcome, setOutcome] = useState<ExportOutcome | null>(null);
   const [assembling, setAssembling] = useState(false);
@@ -332,7 +331,7 @@ export function ExportWorkspace({ entityId }: { entityId: string }) {
         </header>
         <EmptyState
           title="Nothing to export"
-          body="No journal entries found for this period. Ingest and journal events first."
+          body={`${periodId} has no journal entries.`}
         />
       </div>
     );
@@ -384,7 +383,7 @@ export function ExportWorkspace({ entityId }: { entityId: string }) {
             <div data-testid="empty-export-state">
               <EmptyState
                 title="Nothing to export"
-                body="No journal entries found for this period."
+                body={`${periodId} has no journal entries.`}
               />
             </div>
           )}

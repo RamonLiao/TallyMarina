@@ -3,8 +3,10 @@ import type { ProposalDTO, ExceptionDTO } from '../../api/types';
 import { describeApprovalError } from '../../api/client';
 import { useAcceptProposal, useRejectProposal } from '../../api/hooks';
 
-export function AgentProposalCard({ proposal, exception, entityId }: {
+export function AgentProposalCard({ proposal, exception, entityId, closedReason }: {
   proposal: ProposalDTO; exception: ExceptionDTO; entityId: string;
+  /** Why the proposal cannot be decided yet (a month after the active one). */
+  closedReason?: string;
 }) {
   const accept = useAcceptProposal(entityId);
   const reject = useRejectProposal(entityId);
@@ -15,6 +17,8 @@ export function AgentProposalCard({ proposal, exception, entityId }: {
   if (exception.anchoredReadOnly || terminal || proposal.status !== 'proposed') return null;
 
   const pending = accept.isPending || reject.isPending;
+  const off = pending || !!closedReason;
+  const reasonProps = closedReason ? { title: closedReason, 'aria-describedby': 'proposal-reason' } : {};
   const err = accept.error ?? reject.error;
 
   return (
@@ -42,17 +46,18 @@ export function AgentProposalCard({ proposal, exception, entityId }: {
         </p>
       )}
       <div style={{ display: 'flex', gap: 'var(--s-2)', flexWrap: 'wrap' }}>
-        <button className="btn-primary" style={{ whiteSpace: 'normal' }} disabled={pending} onClick={() => accept.mutate(proposal.id)}>
+        <button className="btn-primary" style={{ whiteSpace: 'normal' }} disabled={off} {...reasonProps} onClick={() => accept.mutate(proposal.id)}>
           Accept — {proposal.action} as {proposal.reasonCode}
         </button>
-        <button disabled={pending} onClick={() => setRejecting((v) => !v)} style={{
+        <button disabled={off} {...reasonProps} onClick={() => setRejecting((v) => !v)} style={{
           background: 'none', border: '1px solid var(--paper-line)', borderRadius: 'var(--radius-pill)',
           padding: 'var(--s-2) var(--s-4)', cursor: 'pointer', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)',
         }}>
           Reject…
         </button>
       </div>
-      {rejecting && (
+      {closedReason && <p id="proposal-reason" className="month-reason">{closedReason}</p>}
+      {rejecting && !closedReason && (
         <div style={{ display: 'grid', gap: 'var(--s-2)' }}>
           <input className="mono" placeholder="Why? (optional — trains the agent)" value={note}
             onChange={(e) => setNote(e.target.value)}

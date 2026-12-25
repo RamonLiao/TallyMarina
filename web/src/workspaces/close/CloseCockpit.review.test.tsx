@@ -15,7 +15,7 @@ vi.mock('../../data/useCloseCockpit', () => ({
   }),
 }));
 vi.mock('../../app/WorkspaceContext', () => ({ useWorkspace: () => ({ setWorkspace: vi.fn() }) }));
-vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-Q2' }) }));
+vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-06' }) }));
 
 describe('awaiting review chip', () => {
   it('shows "Awaiting review" in the period ribbon, after the status chip, when a snapshot of the period is pending review', () => {
@@ -25,7 +25,7 @@ describe('awaiting review chip', () => {
     expect(chip).toHaveClass('review-chip');
     const ribbon = container.querySelector('.period-ribbon')!;
     expect(ribbon).toContainElement(chip);
-    expect(Array.from(ribbon.children).indexOf(chip)).toBeGreaterThan(Array.from(ribbon.children).indexOf(screen.getByText('OPEN')));
+    expect(Array.from(ribbon.children).indexOf(chip)).toBeGreaterThan(Array.from(ribbon.children).indexOf(screen.getByText('Active')));
   });
 
   it('shows nothing when no snapshot waits (false), and tolerates an older server that does not send the field', () => {

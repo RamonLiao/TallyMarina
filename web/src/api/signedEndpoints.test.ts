@@ -9,12 +9,12 @@ afterEach(() => { cleanupSignedServer(); });
 // final request with the same method/path/body and the signature headers.
 const cases: Array<[string, string, string, () => Promise<unknown>, unknown]> = [
   ['decide', 'POST', '/reviews/ev%201/decide', () => ep.decide('ev 1', { finalEventType: 'T', finalPurpose: 'P' }), { event: {} }],
-  ['lockPeriod', 'POST', '/entities/e1/period/lock', () => ep.lockPeriod('e1', '2026-Q2'), {}],
-  ['requestReopen', 'POST', '/entities/e1/period/reopen-requests', () => ep.requestReopen('e1', { periodId: '2026-Q2', restatementReason: 'r', reasonCode: 'ERROR_CORRECTION' }), {}],
+  ['lockPeriod', 'POST', '/entities/e1/period/lock', () => ep.lockPeriod('e1', '2026-06'), {}],
+  ['requestReopen', 'POST', '/entities/e1/period/reopen-requests', () => ep.requestReopen('e1', { periodId: '2026-06', restatementReason: 'r', reasonCode: 'ERROR_CORRECTION' }), {}],
   ['approveReopen', 'POST', '/entities/e1/period/reopen-requests/ror%201/approve', () => ep.approveReopen('e1', 'ror 1'), {}],
   ['closeReopen', 'POST', '/entities/e1/period/reopen-requests/ror%201/close', () => ep.closeReopen('e1', 'ror 1'), {}],
-  ['disposeException', 'POST', '/exceptions/x%3A1/disposition', () => ep.disposeException('x:1', { state: 'resolved', reasonCode: 'RECLASSIFIED' }), {}],
-  ['disposeReconBreak', 'POST', '/entities/e1/recon-breaks/w%7Cc/disposition', () => ep.disposeReconBreak('e1', 'w|c', { state: 'deferred', reasonCode: 'error', reasonNote: null }), {}],
+  ['disposeException', 'POST', '/exceptions/x%3A1/disposition', () => ep.disposeException('x:1', { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' }), {}],
+  ['disposeReconBreak', 'POST', '/entities/e1/recon-breaks/w%7Cc/disposition', () => ep.disposeReconBreak('e1', 'w|c', { state: 'deferred', reasonCode: 'error', reasonNote: null, periodId: '2026-06' }), {}],
   ['acceptProposal', 'POST', '/triage/proposals/7/accept', () => ep.acceptProposal(7), {}],
   ['rejectProposal', 'POST', '/triage/proposals/7/reject', () => ep.rejectProposal(7, 'no'), {}],
   ['patchPolicySet', 'PATCH', '/policy/policy-set', () => ep.patchPolicySet({ entity: 'e1', reason: 'r', changes: {} }), {}],

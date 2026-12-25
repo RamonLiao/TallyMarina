@@ -82,7 +82,7 @@ it('window focus refetches the company list and nothing else', async () => {
   const client = createAppQueryClient({ retry: false, staleTime: 0 });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   const a = renderHook(() => useEntities(), { wrapper });
-  const b = renderHook(() => useEvents('e1'), { wrapper });
+  const b = renderHook(() => useEvents('e1', '2026-06'), { wrapper });
   await waitFor(() => expect(a.result.current.isSuccess && b.result.current.isSuccess).toBe(true));
   focusManager.setFocused(false);
   focusManager.setFocused(true);

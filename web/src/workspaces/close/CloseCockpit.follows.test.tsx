@@ -7,7 +7,7 @@ import { notifyChainActionDone } from '../../data/cockpitSignal';
 import * as endpoints from '../../api/endpoints';
 
 vi.mock('../../app/WorkspaceContext', () => ({ useWorkspace: () => ({ setWorkspace: vi.fn() }) }));
-vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-Q2' }) }));
+vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-06' }) }));
 afterEach(() => { vi.restoreAllMocks(); });
 
 const cockpit = (pendingReview: boolean) => ({
@@ -18,7 +18,7 @@ const cockpit = (pendingReview: boolean) => ({
 it('the chip follows chain actions: appears after submit, disappears after the anchoring approval and after a withdraw', async () => {
   const read = vi.spyOn(endpoints, 'getCloseCockpit').mockResolvedValue(cockpit(false));
   render(<CloseCockpit entityId="e1" />);
-  await screen.findByText('OPEN');
+  await screen.findByText('Active');
   expect(screen.queryByText('Awaiting review')).toBeNull();
   for (const [pending, label] of [[true, 'submit'], [false, 'approval that anchors'], [true, 'submit again'], [false, 'withdraw']] as const) {
     read.mockResolvedValue(cockpit(pending));

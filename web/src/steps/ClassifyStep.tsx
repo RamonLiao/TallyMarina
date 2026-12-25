@@ -1,12 +1,13 @@
 import { useEntityCtx } from '../app/EntityContext';
 import { useEvents, useClassify } from '../api/hooks';
+import { LoadFailed } from '../components/chrome/LoadFailed';
 import { CoinText } from '../components/ui/CoinText';
 import { ConfidenceBar } from '../components/data/ConfidenceBar';
 import { CLASSIFY_THRESHOLD } from '../lib/constants';
 
 export function ClassifyStep() {
-  const { entity, goNext } = useEntityCtx();
-  const { data: events } = useEvents(entity?.id);
+  const { entity, periodId, goNext } = useEntityCtx();
+  const { data: events, isPending, isError, refetch } = useEvents(entity?.id, periodId);
   const classify = useClassify(entity?.id ?? '');
 
   const unclassified = (events ?? []).filter((e) => e.status === 'INGESTED');
@@ -16,6 +17,17 @@ export function ClassifyStep() {
     for (const e of unclassified) {
       await classify.mutateAsync(e.id); // never errors (endpoint 4 degrades)
     }
+  }
+
+  if (isError && !events) return <LoadFailed what="events" onRetry={() => void refetch()} />;
+  if (isPending) return <p className="font-body" role="status">Loading events…</p>;
+  if (events.length === 0) {
+    return (
+      <div className="card" style={{ padding: 'var(--s-6)' }}>
+        <h2 style={{ marginTop: 0 }}>Classify</h2>
+        <p className="font-body">No transactions in {periodId}.</p>
+      </div>
+    );
   }
 
   return (

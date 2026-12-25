@@ -6,6 +6,9 @@ import { ReviewStep } from './ReviewStep';
 import * as endpoints from '../api/endpoints';
 import { ApiClientError } from '../api/client';
 import { StubSigningCredentialProvider, type StubSigningProps } from '../signing/testUtils';
+import { periodsBody } from '../test/periodFixtures';
+
+beforeEach(() => { vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody()); });
 
 function wrap(ui: React.ReactNode, signing: Partial<StubSigningProps> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

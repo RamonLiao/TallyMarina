@@ -236,7 +236,7 @@ describe('proposals', () => {
       proposal({ id: '2', action: { kind: 'removeSigner', address: OTHER_ADDRESS } }),
       proposal({ id: '3', action: { kind: 'setThresholds', admin: 3, anchor: 1 } }),
       proposal({ id: '4', action: { kind: 'addSigner', address: THIRD_ADDRESS, memberAccountId: null, memberEmail: null } }),
-      proposal({ id: '5', action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-Q2', baseSeq: 1, supersedesSeq: 0, snapshotId: 's1' } }),
+      proposal({ id: '5', action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-06', baseSeq: 1, supersedesSeq: 0, snapshotId: 's1' } }),
     ] });
     renderPanel();
     await screen.findByRole('list', { name: 'Open proposals' });
@@ -245,7 +245,7 @@ describe('proposals', () => {
     expect(text('2')).toContain(`Remove 0x2222…2222 (${OTHER_EMAIL})`);
     expect(text('3')).toContain('Change approvals needed: list changes 2 → 3, anchoring 2 → 1');
     expect(text('4')).toContain('Add unknown member · 0x3333…3333');
-    expect(text('5')).toContain('Anchor 2026-Q2');
+    expect(text('5')).toContain('Anchor 2026-06');
     expect(text('5')).toContain('ab'.repeat(32));
     expect(text('5')).toContain(`Prepared by${OTHER_EMAIL}`);
   });
@@ -351,7 +351,7 @@ describe('proposals', () => {
     view = twoSignerView({ proposals: [proposal({
       id: '3', staleReason: 'superseded', iCanWithdraw: true,
       proposer: { address: GOOGLE_ADDRESS, memberAccountId: 'a-me', memberEmail: ME_EMAIL },
-      action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-Q2', baseSeq: 1, supersedesSeq: 0, snapshotId: null },
+      action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-06', baseSeq: 1, supersedesSeq: 0, snapshotId: null },
     })] });
     renderPanel();
     const row = await screen.findByRole('listitem');
@@ -362,10 +362,10 @@ describe('proposals', () => {
   it('a superseded anchor proposal: Approve is shown to another signer, disabled, and described by the reason', async () => {
     view = twoSignerView({ proposals: [proposal({
       id: '3', staleReason: 'superseded', iCanApprove: false,
-      action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-Q2', baseSeq: 1, supersedesSeq: 0, snapshotId: null },
+      action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-06', baseSeq: 1, supersedesSeq: 0, snapshotId: null },
     })] });
     renderPanel();
-    const approve = await screen.findByRole('button', { name: /^Approve proposal: Anchor 2026-Q2/ });
+    const approve = await screen.findByRole('button', { name: /^Approve proposal: Anchor 2026-06/ });
     expect(approve).toHaveAttribute('aria-disabled', 'true');
     const described = document.getElementById(approve.getAttribute('aria-describedby')!)!;
     expect(described.textContent).toContain('A newer snapshot of this period was frozen');
@@ -560,10 +560,10 @@ describe('outcomes', () => {
 
   it('the same holds for an anchor proposal approved from here', async () => {
     const anchorP = proposal({ id: '3', iCanApprove: true,
-      action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-Q2', baseSeq: 1, supersedesSeq: 0, snapshotId: 's1' } });
+      action: { kind: 'anchor', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), periodId: '2026-06', baseSeq: 1, supersedesSeq: 0, snapshotId: 's1' } });
     view = twoSignerView({ proposals: [anchorP] });
     renderPanel();
-    await userEvent.click(await screen.findByRole('button', { name: /^Approve proposal: Anchor 2026-Q2/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /^Approve proposal: Anchor 2026-06/ }));
     execute.mockImplementationOnce(async () => { view = twoSignerView(); throw new ApiClientError('CHAIN_TX_ABORTED', 'the transaction was aborted on chain: EProposalNotFound', 409); });
     await userEvent.click(screen.getByRole('button', { name: 'Sign and approve' }));
     expect(await screen.findByText('Already approved by someone else.')).toBeInTheDocument();

@@ -10,7 +10,7 @@ const unregistered: ReconRowDTO = {
   assetSource: null, unregisteredAsset: true, precision: null,
   openingMinor: '5000000000', movementMinor: '0', computedMinor: '5000000000',
   statementMinor: '5000500000', breakMinor: '-500000', thresholdMinor: '1000000',
-  material: true, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
+  statement: 'MOCK', material: true, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
   provenance: { computed: 'book', statement: 'mock', chain: 'n/a' },
   disposition: null,
 };

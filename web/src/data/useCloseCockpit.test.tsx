@@ -31,11 +31,11 @@ it('sends periodId as a query param', async () => {
   // PERIOD_ID_REQUIRED (routes.ts PERIOD_ID_REQUIRED guard). A cockpit fetch that
   // omits it silently degrades the whole Close workspace to "No cockpit data.",
   // which hides the Lock panel and makes every later Freeze fail PERIOD_NOT_LOCKED.
-  const { result } = renderHook(() => useCloseCockpit('acme:pilot-001', '2026-Q2'));
+  const { result } = renderHook(() => useCloseCockpit('acme:pilot-001', '2026-06'));
   await waitFor(() => expect(result.current.data?.status).toBe('OPEN'));
   const url = vi.mocked(fetch).mock.calls[0]![0] as string;
   expect(url).toContain('/entities/acme%3Apilot-001/close-cockpit');
-  expect(url).toContain('periodId=2026-Q2');
+  expect(url).toContain('periodId=2026-06');
 });
 
 it('does not fetch when entityId is null', () => {
@@ -50,13 +50,13 @@ it('does not fetch when periodId is empty', () => {
 });
 
 it('exposes undefined data immediately when periodId changes (render-gate guarantee)', async () => {
-  // WHY: lock/anchor status is period-scoped. Showing 2026-Q1's LOCKED ribbon while
-  // 2026-Q2 is still loading would tell the operator the period is closed when it isn't.
-  let periodId = '2026-Q1';
+  // WHY: lock/anchor status is period-scoped. Showing 2026-05's LOCKED ribbon while
+  // 2026-06 is still loading would tell the operator the period is closed when it isn't.
+  let periodId = '2026-05';
   const { result, rerender } = renderHook(() => useCloseCockpit('e1', periodId));
   await waitFor(() => expect(result.current.data?.status).toBe('OPEN'));
 
-  periodId = '2026-Q2';
+  periodId = '2026-06';
   rerender();
   expect(result.current.data).toBeUndefined();
 });

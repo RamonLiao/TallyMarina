@@ -1,13 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as api from './endpoints';
 import { fetchJson } from './client';
+import { notifyChainActionDone, refreshOnMonthRefusal } from '../data/cockpitSignal';
 import type { DispositionState, EntityDTO, ExceptionsResponse, ProposalsResponse, ReasonCode } from './types';
 
 export const qk = {
   entities: () => ['entities'] as const,
-  events: (entityId: string) => ['events', entityId] as const,
-  reviewQueue: (entityId: string) => ['review-queue', entityId] as const,
-  journal: (entityId: string) => ['journal', entityId] as const,
+  // Without a month these are the prefix of every month's key, which is what an invalidation wants.
+  events: (entityId: string, periodId?: string) => (periodId === undefined ? ['events', entityId] as const : ['events', entityId, periodId] as const),
+  reviewQueue: (entityId: string, periodId?: string) => (periodId === undefined ? ['review-queue', entityId] as const : ['review-queue', entityId, periodId] as const),
+  journal: (entityId: string, periodId?: string) => (periodId === undefined ? ['journal', entityId] as const : ['journal', entityId, periodId] as const),
   anchors: (entityId: string, key?: string) => ['anchors', entityId, key ?? null] as const,
   members: (entityId: string) => ['members', entityId] as const,
   addresses: (entityId: string) => ['addresses', entityId] as const,
@@ -23,27 +25,27 @@ export function useEntities() {
   return useQuery({ queryKey: qk.entities(), queryFn: api.listEntities, refetchOnWindowFocus: true });
 }
 
-export function useEvents(entityId: string | undefined) {
+export function useEvents(entityId: string | undefined, periodId: string) {
   return useQuery({
-    queryKey: qk.events(entityId ?? ''),
-    queryFn: () => api.listEvents(entityId!),
-    enabled: !!entityId,
+    queryKey: qk.events(entityId ?? '', periodId),
+    queryFn: () => api.listEvents(entityId!, periodId),
+    enabled: !!entityId && !!periodId,
   });
 }
 
-export function useReviewQueue(entityId: string | undefined) {
+export function useReviewQueue(entityId: string | undefined, periodId: string) {
   return useQuery({
-    queryKey: qk.reviewQueue(entityId ?? ''),
-    queryFn: () => api.reviewQueue(entityId!),
-    enabled: !!entityId,
+    queryKey: qk.reviewQueue(entityId ?? '', periodId),
+    queryFn: () => api.reviewQueue(entityId!, periodId),
+    enabled: !!entityId && !!periodId,
   });
 }
 
-export function useJournal(entityId: string | undefined) {
+export function useJournal(entityId: string | undefined, periodId: string) {
   return useQuery({
-    queryKey: qk.journal(entityId ?? ''),
-    queryFn: () => api.getJournal(entityId!),
-    enabled: !!entityId,
+    queryKey: qk.journal(entityId ?? '', periodId),
+    queryFn: () => api.getJournal(entityId!, periodId),
+    enabled: !!entityId && !!periodId,
   });
 }
 
@@ -57,19 +59,19 @@ export function useAnchors(entityId: string | undefined, idempotencyKey?: string
 
 // ---- Reports: trial balance / roll-forward (Task 6/8) ----
 
-export function useTrialBalance(entityId: string | undefined, periodId: string | undefined) {
+export function useTrialBalance(entityId: string | undefined, from: string, to: string) {
   return useQuery({
-    queryKey: ['trial-balance', entityId ?? '', periodId ?? ''],
-    queryFn: () => api.getTrialBalance(entityId!, periodId!),
-    enabled: !!entityId && !!periodId,
+    queryKey: ['trial-balance', entityId ?? '', from, to],
+    queryFn: () => api.getTrialBalance(entityId!, from, to),
+    enabled: !!entityId && !!from && !!to,
   });
 }
 
-export function useRollForward(entityId: string | undefined, periodId: string | undefined) {
+export function useRollForward(entityId: string | undefined, from: string, to: string) {
   return useQuery({
-    queryKey: ['roll-forward', entityId ?? '', periodId ?? ''],
-    queryFn: () => api.getRollForward(entityId!, periodId!),
-    enabled: !!entityId && !!periodId,
+    queryKey: ['roll-forward', entityId ?? '', from, to],
+    queryFn: () => api.getRollForward(entityId!, from, to),
+    enabled: !!entityId && !!from && !!to,
   });
 }
 
@@ -118,6 +120,7 @@ export function useDecide(entityId: string) {
       qc.invalidateQueries({ queryKey: ['exceptions', entityId] });
       qc.invalidateQueries({ queryKey: ['triage-proposals', entityId] });
     },
+    onError: (e) => refreshOnMonthRefusal(e, entityId),
   });
 }
 
@@ -128,36 +131,39 @@ export function useRunRules(entityId: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: qk.journal(entityId) });
       qc.invalidateQueries({ queryKey: qk.events(entityId) });
+      qc.invalidateQueries({ queryKey: ['exceptions', entityId] }); // a skipped event is listed there
+      notifyChainActionDone(entityId); // the cockpit's lights are about what was just posted
     },
+    onError: (e) => refreshOnMonthRefusal(e, entityId),
   });
 }
 
 export function useSnapshot(entityId: string) {
   return useMutation({
     mutationFn: (periodId: string) => api.snapshot(entityId, periodId),
+    onError: (e) => refreshOnMonthRefusal(e, entityId),
   });
 }
 
 // ---- Exception Queue hooks ----
 
-export function useExceptions(entityId: string | undefined, periodId = '2026-Q2') {
+export function useExceptions(entityId: string | undefined, periodId: string) {
   return useQuery({
     queryKey: ['exceptions', entityId ?? '', periodId],
     queryFn: () =>
       fetchJson<ExceptionsResponse>(
         `/entities/${encodeURIComponent(entityId!)}/exceptions?periodId=${encodeURIComponent(periodId)}`,
       ),
-    enabled: !!entityId,
+    enabled: !!entityId && !!periodId,
   });
 }
 
 export function useDisposition(entityId: string | undefined) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (v: { exceptionId: string; state: DispositionState; reasonCode: ReasonCode; reasonNote?: string; periodId?: string }) =>
+    mutationFn: (v: { exceptionId: string; state: DispositionState; reasonCode: ReasonCode; reasonNote?: string; periodId: string }) =>
       api.disposeException(v.exceptionId, {
-        state: v.state, reasonCode: v.reasonCode, reasonNote: v.reasonNote,
-        ...(v.periodId !== undefined ? { periodId: v.periodId } : {}),
+        state: v.state, reasonCode: v.reasonCode, reasonNote: v.reasonNote, periodId: v.periodId,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['exceptions', entityId ?? ''] });
@@ -165,6 +171,7 @@ export function useDisposition(entityId: string | undefined) {
       // exception; without this the list/detail keep showing the stale agent badge.
       qc.invalidateQueries({ queryKey: ['triage-proposals', entityId ?? ''] });
     },
+    onError: (e) => refreshOnMonthRefusal(e, entityId ?? ''),
   });
 }
 
@@ -189,7 +196,8 @@ export function useAcceptProposal(entityId: string | undefined) {
     mutationFn: (proposalId: number) =>
       api.acceptProposal(proposalId),
     onSuccess: () => invalidateTriage(qc, entityId),
-    onError: () => invalidateTriage(qc, entityId), // 409 stale → refresh so the card disappears
+    // 409 stale → refresh so the card disappears
+    onError: (e) => { invalidateTriage(qc, entityId); refreshOnMonthRefusal(e, entityId ?? ''); },
   });
 }
 
@@ -199,7 +207,8 @@ export function useRejectProposal(entityId: string | undefined) {
     mutationFn: (v: { proposalId: number; note?: string }) =>
       api.rejectProposal(v.proposalId, v.note),
     onSuccess: () => invalidateTriage(qc, entityId),
-    onError: () => invalidateTriage(qc, entityId), // 409 stale → refresh so the card disappears
+    // 409 stale → refresh so the card disappears
+    onError: (e) => { invalidateTriage(qc, entityId); refreshOnMonthRefusal(e, entityId ?? ''); },
   });
 }
 

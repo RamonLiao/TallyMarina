@@ -13,7 +13,7 @@ const ghostStyle: React.CSSProperties = {
 };
 
 export function DecideForm({
-  event, draft, onDecide, pending, demoted,
+  event, draft, onDecide, pending, demoted, blockedReason,
 }: {
   event: EventDTO;
   /** AI suggestedEntry lines for pre-fill. Adopt only populates the form — AI has NO posting authority. */
@@ -22,6 +22,8 @@ export function DecideForm({
   pending: boolean;
   /** When true (a live agent proposal is the primary CTA), drop btn-primary from Approve. */
   demoted?: boolean;
+  /** Why approving is off for this month. */
+  blockedReason?: string;
 }) {
   const [eventType, setEventType] = useState(event.ai?.eventType ?? '');
   const [purpose, setPurpose] = useState(event.ai?.purpose ?? '');
@@ -39,7 +41,7 @@ export function DecideForm({
 
   return (
     <form
-      onSubmit={(e) => { e.preventDefault(); onDecide(eventType, purpose); }}
+      onSubmit={(e) => { e.preventDefault(); if (!blockedReason) onDecide(eventType, purpose); }}
       style={{ display: 'grid', gap: 'var(--s-3)', maxWidth: 420 }}
     >
       <label style={{ display: 'grid', gap: 'var(--s-1)', fontSize: 'var(--text-sm)', color: 'var(--ink-soft)' }}>
@@ -63,10 +65,13 @@ export function DecideForm({
         className={demoted ? undefined : 'btn-primary'}
         style={demoted ? ghostStyle : undefined}
         type="submit"
-        disabled={pending || !eventType || !purpose}
+        disabled={pending || !eventType || !purpose || !!blockedReason}
+        title={blockedReason}
+        aria-describedby={blockedReason ? 'decide-reason' : undefined}
       >
         {pending ? 'Approving…' : 'Approve'}
       </button>
+      {blockedReason && <p id="decide-reason" className="month-reason">{blockedReason}</p>}
     </form>
   );
 }

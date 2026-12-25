@@ -20,11 +20,9 @@ function offenders(tree: string): string[] {
 }
 
 describe('no second source of periods', () => {
-  it.each(['services/api/src', 'services/rules-engine/src'])('%s', (tree) => {
+  it.each(['services/api/src', 'services/rules-engine/src', 'web/src'])('%s', (tree) => {
     expect(existsSync(join(ROOT, tree))).toBe(true);
     expect(filesUnder(join(ROOT, tree)).length).toBeGreaterThan(20); // the scan really reads the tree
     expect(offenders(tree)).toEqual([]);
   });
-
-  it.todo('web/src (Task 7)');
 });

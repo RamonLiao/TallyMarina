@@ -10,7 +10,7 @@ import { WorkspaceProvider } from '../../app/WorkspaceContext';
 vi.mock('../../app/EntityContext', () => ({
   useEntityCtx: () => ({
     entity: { id: 'ent-1', displayName: 'Acme Corp', chainObjectId: '', originalPackageId: '' },
-    periodId: '2026-Q2',
+    periodId: '2026-06',
     step: 'anchor',
     setStep: vi.fn(),
     goNext: vi.fn(),
@@ -82,7 +82,7 @@ describe('verified state', () => {
     mockAssembleExport.mockResolvedValue({
       ok: true,
       verified: true,
-      filename: 'export-ent-1-2026-Q2.zip',
+      filename: 'export-ent-1-2026-06.zip',
       zip: new Uint8Array([1, 2, 3]),
       summary: verifiedSummary,
       merkleRoot: TEST_MERKLE_ROOT,
@@ -144,7 +144,7 @@ describe('draft (unanchored) state', () => {
     mockAssembleExport.mockResolvedValue({
       ok: true,
       verified: false,
-      filename: 'export-ent-1-2026-Q2-UNVERIFIED-DRAFT.zip',
+      filename: 'export-ent-1-2026-06-UNVERIFIED-DRAFT.zip',
       zip: new Uint8Array([1]),
       summary: draftSummary,
     });
@@ -284,7 +284,7 @@ describe('manual-source disclosure', () => {
     mockAssembleExport.mockResolvedValue({
       ok: true,
       verified: false,
-      filename: 'export-ent-1-2026-Q2-UNVERIFIED-DRAFT.zip',
+      filename: 'export-ent-1-2026-06-UNVERIFIED-DRAFT.zip',
       zip: new Uint8Array([1]),
       summary: draftSummary,
       manualAssets: ['0xmanual::tok::TOK'],

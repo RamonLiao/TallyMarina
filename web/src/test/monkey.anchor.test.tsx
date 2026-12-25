@@ -18,13 +18,15 @@ vi.mock('@mysten/dapp-kit-react', () => ({ useDAppKit: () => ({}), useWallets: (
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: () => false }));
 
 import { AnchorStep } from '../steps/AnchorStep';
+import { periodsBody } from './periodFixtures';
 
 function setup(sign: () => Promise<{ signature: string }>) {
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
-  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
+  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-06', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getChainView').mockResolvedValue(chainView());
   vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [], inclusionProof: null });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   const prepare = vi.spyOn(endpoints, 'prepareChainTx').mockResolvedValue({ bytes: 'BYTES', digest: 'DIGEST' });
   const execute = vi.spyOn(endpoints, 'executeChainTx');
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

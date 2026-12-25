@@ -2,6 +2,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { vi, afterEach } from 'vitest';
 import { PolicyWorkspace } from './PolicyWorkspace';
 import type { JournalDTO, EventDTO } from '../../api/types';
+import { periodsBody } from '../../test/periodFixtures';
 
 const applyCoaMapping = vi.fn().mockResolvedValue(undefined);
 const applyPolicyChanges = vi.fn().mockResolvedValue(undefined);
@@ -37,7 +38,7 @@ function baseData() {
     policy: {
       policySet: { policySetVersion: 'demo-ps-1', assetPolicyVersion: 'a', eventPolicyVersion: 'e', ruleVersion: 'r', parserVersion: 'p', normalizationVersion: 'n', costBasisMethod: 'FIFO', functionalCurrency: 'USD', roundingThresholdMinor: '0', periodOpen: true },
       coaMapping: { rules: [{ eventType: 'DIGITAL_ASSET_RECEIPT', leg: 'L1', account: 'DigitalAssets' }], defaultAccount: 'Suspense', version: 3, ruleVersion: 'r' },
-      periodId: '2026-Q2',
+      periodId: '2026-06',
       policyDoc,
       policyVersion: 5,
       coaVersion: 3,
@@ -60,7 +61,8 @@ vi.mock('../../app/EntityContext', () => ({
     step: 'policy' as const,
     setStep: vi.fn(),
     goNext: vi.fn(),
-    periodId: '2026-Q2',
+    periodId: '2026-06',
+    periods: periodsBody().periods,
   }),
 }));
 vi.mock('../../api/endpoints', async () => {
@@ -77,7 +79,7 @@ vi.mock('../../api/endpoints', async () => {
 it('renders active policy version + COA mapping + preview safe-state badge', async () => {
   render(<PolicyWorkspace />);
   await waitFor(() => expect(screen.getAllByText('demo-ps-1').length).toBeGreaterThan(0));
-  expect(screen.getByText('PERIOD OPEN')).toBeInTheDocument();
+  expect(screen.getByText('2026-06 · Active')).toBeInTheDocument();
   expect(screen.getByText('PREVIEW — NOT APPLIED')).toBeInTheDocument();
   expect(screen.getAllByText(/method locked/i)).toHaveLength(2);
 });

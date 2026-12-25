@@ -4,52 +4,33 @@
 // PolicyEditForm's disabled WAC option). Price is a fiat DECIMAL string: the client validates
 // shape and sends the string untouched; the server owns decimal→minor conversion (no float ever).
 import { useEffect, useState } from 'react';
-import type { EntityAssetDTO } from '../../api/types';
+import type { EntityAssetDTO, PeriodDTO } from '../../api/types';
 import { postPrice } from '../../api/endpoints';
+import { refreshOnMonthRefusal } from '../../data/cockpitSignal';
 import { CoinText } from '../../components/ui/CoinText';
 import { shortCoinType } from '../../lib/shortId';
 import '../policy/policy.css';
 import './close.css';
-
-// UX mirror of services/api/src/store/pricePointStore.ts's periodStart/periodCutoff
-// (external review: server switched from a hard-coded period table to a pure quarter
-// computation so any "YYYY-Qn" period works, not just the ones someone remembered to list —
-// this must stay in lockstep or the date input silently reverts to being table-bound again).
-// The date input is bounded to [start, cutoff]; the server re-validates (periodOfDate).
-const QUARTER_END_DAY: Readonly<Record<'1' | '2' | '3' | '4', string>> = {
-  '1': '03-31', '2': '06-30', '3': '09-30', '4': '12-31',
-};
-
-function periodBounds(periodId: string): { start: string; cutoff: string } | undefined {
-  const match = /^(\d{4})-Q([1-4])$/.exec(periodId);
-  if (!match) return undefined;
-  const [, year, quarter] = match as unknown as [string, string, '1' | '2' | '3' | '4'];
-  const startMonth = (Number(quarter) - 1) * 3 + 1;
-  return {
-    start: `${year}-${String(startMonth).padStart(2, '0')}-01`,
-    cutoff: `${year}-${QUARTER_END_DAY[quarter]}`,
-  };
-}
 
 // Mirror of the server's PRICE_RE: plain decimal, at most 2 decimal places, no sign/exponent.
 const PRICE_RE = /^(\d+)(?:\.(\d{1,2}))?$/;
 
 export function PriceEntryForm({
   entityId,
-  periodId,
+  period,
   assets,
   assetsError,
   onSaved,
 }: {
   entityId: string;
-  periodId: string;
+  /** The month on screen: the date input is bounded to it. The server re-validates. */
+  period?: PeriodDTO | null;
   assets: EntityAssetDTO[];
   assetsError?: string;
   onSaved: () => void;
 }) {
-  const bounds = periodBounds(periodId);
   const [coinType, setCoinType] = useState('');
-  const [asOf, setAsOf] = useState(bounds?.cutoff ?? '');
+  const [asOf, setAsOf] = useState(period?.endDate ?? '');
   const [price, setPrice] = useState('');
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
@@ -80,6 +61,7 @@ export function PriceEntryForm({
       setPrice('');
       onSaved();
     } catch (e) {
+      refreshOnMonthRefusal(e, entityId);
       setError((e as Error).message);
     } finally {
       setSaving(false);
@@ -114,8 +96,8 @@ export function PriceEntryForm({
           type="date"
           aria-label="price as-of date"
           value={asOf}
-          min={bounds?.start}
-          max={bounds?.cutoff}
+          min={period?.startDate}
+          max={period?.endDate}
           onChange={(e) => setAsOf(e.target.value)}
         />
       </label>

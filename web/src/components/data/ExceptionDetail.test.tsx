@@ -5,7 +5,7 @@ import { ExceptionDetail } from './ExceptionDetail';
 import type { ProposalDTO, ExceptionDTO } from '../../api/types';
 
 const proposal: ProposalDTO = {
-  id: 7, exceptionId: 'RULES_FAILED:2', eventId: '2', entityId: 'e1', periodId: '2026-Q2',
+  id: 7, exceptionId: 'RULES_FAILED:2', eventId: '2', entityId: 'e1', periodId: '2026-06',
   action: 'resolved', reasonCode: 'RECLASSIFIED', reasonNote: null,
   rationale: 'Looks like a routine reclass.', confidence: 0.9, status: 'proposed', model: 'm2', createdAt: 1,
 };
@@ -23,7 +23,7 @@ beforeEach(() => { vi.restoreAllMocks(); });
 
 describe('ExceptionDetail — proposal/disposition gating', () => {
   it('live proposal (open exception, status=proposed): shows card, divider, and demotes Resolve to a ghost button', () => {
-    wrap(<ExceptionDetail exception={exception()} entityId="e1" proposal={proposal} />);
+    wrap(<ExceptionDetail periodId="2026-06" exception={exception()} entityId="e1" proposal={proposal} />);
     expect(screen.getByText(/AGENT PROPOSAL/i)).toBeInTheDocument();
     expect(screen.getByText(/or decide manually/i)).toBeInTheDocument();
     // demoted → Resolve is NOT btn-primary
@@ -37,6 +37,7 @@ describe('ExceptionDetail — proposal/disposition gating', () => {
   it('stale proposal (terminal exception, status still proposed): no card, no orphaned divider', () => {
     wrap(
       <ExceptionDetail
+        periodId="2026-06"
         exception={exception({ disposition: { state: 'resolved', reasonCode: 'RECLASSIFIED', decidedBy: 'x', decidedAt: 0 } })}
         entityId="e1"
         proposal={proposal}
@@ -48,14 +49,14 @@ describe('ExceptionDetail — proposal/disposition gating', () => {
   });
 
   it('stale proposal (open exception, status no longer proposed): no card, no divider, Resolve NOT demoted', () => {
-    wrap(<ExceptionDetail exception={exception()} entityId="e1" proposal={{ ...proposal, status: 'accepted' }} />);
+    wrap(<ExceptionDetail periodId="2026-06" exception={exception()} entityId="e1" proposal={{ ...proposal, status: 'accepted' }} />);
     expect(screen.queryByText(/AGENT PROPOSAL/i)).toBeNull();
     expect(screen.queryByText(/or decide manually/i)).toBeNull();
     expect(screen.getByRole('button', { name: /^resolve$/i })).toHaveClass('btn-primary');
   });
 
   it('stale proposal (anchoredReadOnly exception): no card, no divider', () => {
-    wrap(<ExceptionDetail exception={exception({ anchoredReadOnly: true })} entityId="e1" proposal={proposal} />);
+    wrap(<ExceptionDetail periodId="2026-06" exception={exception({ anchoredReadOnly: true })} entityId="e1" proposal={proposal} />);
     expect(screen.queryByText(/AGENT PROPOSAL/i)).toBeNull();
     expect(screen.queryByText(/or decide manually/i)).toBeNull();
   });
@@ -66,6 +67,7 @@ describe('ExceptionDetail — proposal/disposition gating', () => {
   it('CLASSIFY_REVIEW + live proposal: exactly one btn-primary (Accept), divider sits above the manual path', () => {
     wrap(
       <ExceptionDetail
+        periodId="2026-06"
         exception={exception({ exceptionId: 'CLASSIFY_REVIEW:2', category: 'CLASSIFY_REVIEW' })}
         entityId="e1"
         proposal={proposal}
@@ -78,14 +80,15 @@ describe('ExceptionDetail — proposal/disposition gating', () => {
     // Divider must precede both the manual DecideForm and DispositionControls.
     const divider = screen.getByText(/or decide manually/i);
     const approveButton = screen.getByRole('button', { name: /^approve$/i });
-    const resolveButton = screen.getByRole('button', { name: /^resolve$/i });
+    const deferButton = screen.getByRole('button', { name: /^defer$/i }); // no Resolve while the event is in review
     expect(divider.compareDocumentPosition(approveButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(divider.compareDocumentPosition(resolveButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(divider.compareDocumentPosition(deferButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('CLASSIFY_REVIEW without a live proposal: DecideForm Approve keeps btn-primary (unchanged)', () => {
     wrap(
       <ExceptionDetail
+        periodId="2026-06"
         exception={exception({ exceptionId: 'CLASSIFY_REVIEW:2', category: 'CLASSIFY_REVIEW' })}
         entityId="e1"
         proposal={null}

@@ -39,7 +39,7 @@ function subline(p: ChainProposalDTO): string {
  * is loading or unreadable: a control that is always there, or an error in the bar, would train people to ignore it.
  */
 export function PendingApprovals() {
-  const { entity, periodId, setStep } = useEntityCtx();
+  const { entity, periods, setPeriodId, setStep } = useEntityCtx();
   const goTo = useGoTo();
   const { data: view } = useChainView(entity?.id ?? '');
   const { credential } = useSigningCredential();
@@ -63,7 +63,10 @@ export function PendingApprovals() {
 
   function go(p: ChainProposalDTO) {
     setOpen(false);
-    if (p.action.kind === 'anchor' && !p.iCanVeto && p.action.periodId === periodId) {
+    const month = p.action.kind === 'anchor' && !p.iCanVeto ? p.action.periodId : null;
+    if (month !== null && periods.some((x) => x.periodId === month)) {
+      // In this order: changing the month puts the close flow back to its first step.
+      setPeriodId(month);
       setStep('anchor');
       goTo('close', 'anchor-step-title');
     } else goTo('settings', `proposal-${p.id}`);

@@ -23,8 +23,9 @@ vi.mock('@mysten/dapp-kit-react', () => ({ useDAppKit: () => ({}), useWallets: (
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: () => false }));
 
 import { PendingApprovals } from './PendingApprovals';
+import { periodsBody } from '../../test/periodFixtures';
 
-const anchorAction = (periodId = '2026-Q2') => ({ kind: 'anchor' as const, manifestHash: '0xMH', merkleRoot: '0xMR', periodId, baseSeq: 0, supersedesSeq: 0, snapshotId: 's1' });
+const anchorAction = (periodId = '2026-06') => ({ kind: 'anchor' as const, manifestHash: '0xMH', merkleRoot: '0xMR', periodId, baseSeq: 0, supersedesSeq: 0, snapshotId: 's1' });
 const approve = (id: string, action: Parameters<typeof proposal>[0]['action'], over: Partial<Parameters<typeof proposal>[0]> = {}) =>
   proposal({ id, action, iCanApprove: true, ...over });
 
@@ -60,6 +61,7 @@ const where = () => screen.getByLabelText('where').textContent;
 const toggle = () => screen.findByRole('button', { name: /proposals? waiting for you$/ });
 
 beforeEach(() => {
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   view = twoSignerView();
   getView = vi.spyOn(endpoints, 'getChainView').mockImplementation(async () => view);
 });
@@ -183,7 +185,7 @@ describe('the list', () => {
     const pop = document.getElementById('approvals-list')!;
     expect(screen.queryByRole('menu')).toBeNull();
     expect(within(pop).getByRole('heading', { name: 'Waiting for you' })).toBeInTheDocument();
-    expect(within(pop).getByText(`Approve: anchor 2026-Q2, prepared by ${OTHER_EMAIL}`)).toBeInTheDocument();
+    expect(within(pop).getByText(`Approve: anchor 2026-06, prepared by ${OTHER_EMAIL}`)).toBeInTheDocument();
     expect(within(pop).getByText('Approve: add new@x.co as a signer')).toBeInTheDocument();
     expect(within(pop).getByText(`Approve: remove 0x2222…2222 (${OTHER_EMAIL}) from the signers`)).toBeInTheDocument();
     expect(within(pop).getByText('Approve: change approvals needed — list changes 3, anchoring 2')).toBeInTheDocument();
@@ -193,7 +195,7 @@ describe('the list', () => {
   it('an anchor proposal goes to the anchor step of the Close workspace and closes the list', async () => {
     renderIndicator();
     await userEvent.click(await toggle());
-    await userEvent.click(screen.getByRole('button', { name: /^Approve: anchor 2026-Q2/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Approve: anchor 2026-06/ }));
     expect(where()).toBe('close|anchor');
     expect(screen.queryByRole('button', { name: /^Approve: anchor/ })).toBeNull();
     expect(await toggle()).toHaveAttribute('aria-expanded', 'false');
@@ -213,12 +215,23 @@ describe('the list', () => {
     row.remove();
   });
 
-  it('an anchor proposal of another period goes to Settings, not to this period\'s anchor step', async () => {
-    view = twoSignerView({ proposals: [approve('1', anchorAction('2026-Q1'))] });
+  it('an anchor proposal of a month the company does not have goes to Settings', async () => {
+    view = twoSignerView({ proposals: [approve('1', anchorAction('2026-01'))] });
     renderIndicator();
     await userEvent.click(await toggle());
-    await userEvent.click(screen.getByRole('button', { name: /^Approve: anchor 2026-Q1/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Approve: anchor 2026-01/ }));
     expect(where()).toBe('settings|ingest');
+  });
+
+  // WHY: anchoring is for locked months and the month on screen is normally the active one; opening the anchor step
+  // only for the chosen month would nearly always miss.
+  it('an anchor proposal of another month the company has switches to that month and opens its anchor step', async () => {
+    view = twoSignerView({ proposals: [approve('1', anchorAction('2026-05'))] });
+    renderIndicator();
+    await userEvent.click(await toggle());
+    await userEvent.click(screen.getByRole('button', { name: /^Approve: anchor 2026-05/ }));
+    expect(where()).toBe('close|anchor');
+    expect(sessionStorage.getItem('tally.period.e1')).toBe('2026-05');
   });
 
   it('Escape closes it and puts focus back on the toggle', async () => {

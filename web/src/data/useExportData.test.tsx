@@ -28,7 +28,7 @@ vi.mock('../api/endpoints', () => ({
 }));
 
 it('fetches all three endpoints and returns combined data', async () => {
-  const { result } = renderHook(() => useExportData('e1'));
+  const { result } = renderHook(() => useExportData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
   expect(result.current.data?.journal).toHaveLength(1);
   expect(result.current.data?.events).toHaveLength(1);
@@ -37,7 +37,7 @@ it('fetches all three endpoints and returns combined data', async () => {
 });
 
 it('does not fetch when entityId is empty string', () => {
-  renderHook(() => useExportData(''));
+  renderHook(() => useExportData('', '2026-06'));
   expect(endpoints.getJournal).not.toHaveBeenCalled();
   expect(endpoints.listEvents).not.toHaveBeenCalled();
   expect(endpoints.getAnchors).not.toHaveBeenCalled();
@@ -48,7 +48,7 @@ it('exposes undefined data immediately when entityId changes (render-gate guaran
   // entityId changes, the exposed data is undefined on the SAME render — no
   // post-commit effect lag, no stale frame for the consumer.
   let entityId = 'e1';
-  const { result, rerender } = renderHook(() => useExportData(entityId));
+  const { result, rerender } = renderHook(() => useExportData(entityId, '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
 
   entityId = 'e2';
@@ -83,7 +83,7 @@ it('in-flight prior-entity fetch resolving after entityId switch never surfaces 
   );
 
   let entityId = 'e1';
-  const { result, rerender } = renderHook(() => useExportData(entityId));
+  const { result, rerender } = renderHook(() => useExportData(entityId, '2026-06'));
 
   // e1 fetch is pending. Switch to empty (no fetch issued for empty).
   entityId = '';
@@ -150,7 +150,7 @@ it('in-flight e1 fetch resolving after switch to e2 (non-empty) never surfaces e
   );
 
   let entityId = 'e1';
-  const { result, rerender } = renderHook(() => useExportData(entityId));
+  const { result, rerender } = renderHook(() => useExportData(entityId, '2026-06'));
 
   // e1 fetch is pending. Switch to e2 (also non-empty — this is the production case).
   entityId = 'e2';
@@ -210,7 +210,7 @@ it('error is also gated — prior entity error does not bleed to new entityId', 
   );
 
   let entityId = 'e1';
-  const { result, rerender } = renderHook(() => useExportData(entityId));
+  const { result, rerender } = renderHook(() => useExportData(entityId, '2026-06'));
 
   entityId = 'e2';
   // e2 endpoints succeed (beforeEach mocks provide resolved values)
@@ -232,7 +232,7 @@ it('error is also gated — prior entity error does not bleed to new entityId', 
 it('sets error state when fetch fails (fail-loud)', async () => {
   vi.mocked(endpoints.getJournal).mockRejectedValueOnce(new Error('server error') as never);
 
-  const { result } = renderHook(() => useExportData('e1'));
+  const { result } = renderHook(() => useExportData('e1', '2026-06'));
   await waitFor(() => expect(result.current.loading).toBe(false));
   expect(result.current.error).toBe('server error');
   expect(result.current.data).toBeUndefined();
@@ -245,7 +245,7 @@ it('policySetVersion in export data is sourced from getPolicyActive endpoint (sp
   vi.mocked(endpoints.getPolicyActive).mockResolvedValueOnce(
     { policySet: { policySetVersion: 'sentinel-ps-xyz' } } as never
   );
-  const { result } = renderHook(() => useExportData('e1'));
+  const { result } = renderHook(() => useExportData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
   expect(result.current.data?.policySetVersion).toBe('sentinel-ps-xyz');
 });
@@ -262,7 +262,7 @@ it('loading transitions correctly', async () => {
     () => new Promise(res => res({ anchors: makeAnchors(), inclusionProof: null })) as never
   );
 
-  const { result } = renderHook(() => useExportData('e1'));
+  const { result } = renderHook(() => useExportData('e1', '2026-06'));
   // loading starts true
   expect(result.current.loading).toBe(true);
 

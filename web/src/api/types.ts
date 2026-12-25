@@ -14,6 +14,28 @@ export interface EntityDTO {
   originalPackageId: string | null;
 }
 
+// ---- Accounting periods (mirror of services/api/src/http/periodRoutes.ts) ----
+
+export type PeriodStatus = 'LOCKED' | 'ACTIVE' | 'FUTURE';
+/** One month of a company. Dates, status and order come from the server; nothing is read out of the id. */
+export interface PeriodDTO {
+  periodId: string;
+  startDate: string;
+  endDate: string;
+  status: PeriodStatus;
+  anchored: boolean;
+  /** The month is over in the company's timezone, so it can be locked. */
+  ended: boolean;
+}
+export interface PeriodRollupDTO { kind: 'QUARTER' | 'YEAR'; label: string; from: string; to: string; hasOpen: boolean }
+export interface PeriodsDTO {
+  settings: { timezone: string; firstPeriod: string; fiscalYearStartMonth: number; editable: boolean };
+  activePeriodId: string;
+  /** Ascending. */
+  periods: PeriodDTO[];
+  rollups: PeriodRollupDTO[];
+}
+
 export interface EventAi {
   eventType: string;
   purpose: string;
@@ -173,6 +195,8 @@ export interface ReconRowDTO {
   precision: BreakPrecision | null; // null iff decimals is null
   openingMinor: string; movementMinor: string; computedMinor: string;
   statementMinor: string; breakMinor: string; thresholdMinor: string;
+  /** 'NONE' = no statement for this month; statementMinor '0' is then a placeholder. */
+  statement: 'MOCK' | 'NONE';
   material: boolean;
   control: { debitMinor: string; creditMinor: string; legs: number };
   provenance: { computed: 'book'; statement: 'mock'; chain: 'live' | 'n/a' | 'unavailable' };

@@ -20,7 +20,7 @@ const unregisteredRow: ReconRowDTO = {
   assetSource: null, unregisteredAsset: true, precision: null,
   openingMinor: '5000000000', movementMinor: '0', computedMinor: '5000000000',
   statementMinor: '5000500000', breakMinor: '-500000', thresholdMinor: '100000',
-  material: true, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
+  statement: 'MOCK', material: true, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
   provenance: { computed: 'book', statement: 'mock', chain: 'n/a' }, disposition: null,
 };
 
@@ -30,13 +30,18 @@ beforeEach(() => {
 
 describe('ReconciliationWorkspace', () => {
   it('all-balanced → celebration empty state', () => {
-    render(<ReconciliationWorkspace entityId="acme:pilot-001" />);
+    const tied: ReconRowDTO = {
+      ...unregisteredRow, unregisteredAsset: false, decimals: 6, material: false,
+      computedMinor: '5000000000', statementMinor: '5000000000', breakMinor: '0',
+    };
+    reconData = { rows: [tied], realWallet: '0xreal', summary: { material: 0, blockingMaterial: 0, balanced: 1, unregistered: 0 } };
+    render(<ReconciliationWorkspace periodId="2026-06" entityId="acme:pilot-001" />);
     expect(screen.getByText(/reconciled|tie to statements/i)).toBeInTheDocument();
   });
 
   it('resets selection when entity changes', () => {
-    const { rerender } = render(<ReconciliationWorkspace entityId="acme:pilot-001" />);
-    rerender(<ReconciliationWorkspace entityId="beta:pilot-002" />);
+    const { rerender } = render(<ReconciliationWorkspace periodId="2026-06" entityId="acme:pilot-001" />);
+    rerender(<ReconciliationWorkspace periodId="2026-06" entityId="beta:pilot-002" />);
     // No detail pane shown after entity switch (selection cleared).
     expect(screen.queryByText(/Opening balance/i)).toBeNull();
   });
@@ -56,7 +61,7 @@ describe('ReconciliationWorkspace', () => {
       rows: [balancedUnregistered], realWallet: '0xreal',
       summary: { material: 0, blockingMaterial: 0, balanced: 0, unregistered: 1 },
     };
-    render(<ReconciliationWorkspace entityId="acme:pilot-001" />);
+    render(<ReconciliationWorkspace periodId="2026-06" entityId="acme:pilot-001" />);
     // Must NOT show the balanced empty state.
     expect(screen.queryByText(/Books balanced/i)).toBeNull();
     // Must show the registry blocker summary badge.
@@ -73,7 +78,7 @@ describe('ReconciliationWorkspace', () => {
       rows: [unregisteredRow], realWallet: '0xreal',
       summary: { material: 1, blockingMaterial: 1, balanced: 0, unregistered: 1 },
     };
-    render(<ReconciliationWorkspace entityId="acme:pilot-001" />);
+    render(<ReconciliationWorkspace periodId="2026-06" entityId="acme:pilot-001" />);
     expect(screen.getByText(/1 unregistered asset — blocks close/i)).toBeInTheDocument();
     expect(screen.queryByText(/material break.*block close/i)).toBeNull();
   });
