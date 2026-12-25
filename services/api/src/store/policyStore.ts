@@ -142,6 +142,22 @@ export function getActivePolicy(db: Db, entityId: string): { version: number; do
     'SELECT version, doc FROM policy_sets WHERE entity_id = ? ORDER BY version DESC LIMIT 1',
   ).get(entityId) as { version: number; doc: string } | undefined;
   if (!row) throw new PolicyPersistenceError('POLICY_MISSING', `no policy_sets row for entity ${entityId}; seed missing`);
+  return parsePolicyRow(entityId, row);
+}
+
+/** The policy a month's reports use: the one it was locked under while it is locked, else the active one (design 1c §8.2). */
+export function policyForPeriod(db: Db, entityId: string, periodId: string): { version: number; doc: PolicyDoc } {
+  const lock = db.prepare(
+    "SELECT policy_version AS version FROM period_lock WHERE entity_id = ? AND period_id = ? AND status = 'LOCKED'",
+  ).get(entityId, periodId) as { version: number | null } | undefined;
+  if (!lock || lock.version === null) return getActivePolicy(db, entityId);
+  const row = db.prepare('SELECT version, doc FROM policy_sets WHERE entity_id = ? AND version = ?')
+    .get(entityId, lock.version) as { version: number; doc: string } | undefined;
+  if (!row) throw new PolicyPersistenceError('POLICY_MISSING', `no policy_sets v${lock.version} for ${entityId}, under which ${periodId} was locked`);
+  return parsePolicyRow(entityId, row);
+}
+
+function parsePolicyRow(entityId: string, row: { version: number; doc: string }): { version: number; doc: PolicyDoc } {
   let parsed: unknown;
   try { parsed = JSON.parse(row.doc); } catch {
     throw new PolicyPersistenceError('POLICY_CORRUPT', `policy_sets v${row.version} for ${entityId}: doc is not JSON`);

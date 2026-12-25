@@ -27,9 +27,9 @@ import {
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
 import { insertLotMovement, acquireLotSeq } from '../store/lotMovementStore.js';
 import { listPeriods } from '../store/periodQuery.js';
-import { assertActivePeriod } from '../period/active.js';
+import { assertActivePeriod, assertDecidable, assertNotReadOnly } from '../period/active.js';
 import { activePeriodId, ensurePeriods, getPeriodSettings, periodHoldingDate, requirePeriod } from '../period/store.js';
-import { getSnapshot, hasAnchoredSnapshot, getLatestSnapshot, getLatestSnapshotSeq } from '../store/snapshotStore.js';
+import { getSnapshot, isReadOnlyMonth, getLatestSnapshot, getLatestSnapshotSeq } from '../store/snapshotStore.js';
 import { collectExceptions } from '../exceptions/collect.js';
 import { applyDisposition, blocksClose } from '../exceptions/disposition.js';
 import { getDisposition } from '../store/dispositionStore.js';
@@ -160,13 +160,13 @@ function attributedTakenDelta(fieldMinor: string, takeQtyMinor: string, origQtyM
 }
 
 function exceptionDTO(db: Db, entityId: string, periodId: string, lowConf: number) {
-  const anchored = hasAnchoredSnapshot(db, entityId);
+  const readOnly = isReadOnlyMonth(db, entityId, periodId);
   return collectExceptions(db, entityId, periodId, lowConf).map((ex) => {
     const d = getDisposition(db, ex.category, ex.eventId);
     return {
       ...ex,
       disposition: d ? { state: d.state, reasonCode: d.reasonCode, decidedBy: d.decidedBy, decidedAt: d.decidedAt } : null,
-      anchoredReadOnly: anchored,
+      anchoredReadOnly: readOnly,
     };
   });
 }
@@ -633,16 +633,22 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (getAssetDecimals(db, req.params.id, coinType) === null) {
       throw new ApiError(400, 'ASSET_NOT_REGISTERED', `coinType ${coinType} is not registered for entity ${req.params.id}`);
     }
-    if (!periodHoldingDate(db, req.params.id, asOf)) {
+    const period = periodHoldingDate(db, req.params.id, asOf);
+    if (!period) {
       throw new ApiError(400, 'VALIDATION', `asOf ${asOf} is not within any known period`);
     }
 
     const priceMinor = parsePriceToMinor(price);
-    const row = insertPricePoint(db, {
-      entityId: req.params.id, coinType, asOf,
-      priceMinor: priceMinor.toString(), quoteCurrency: 'USD', principalMarket: 'manual',
-      source: 'manual', level: 'LEVEL_2',
-    });
+    const row = db.transaction(() => {
+      if (getPeriodLock(db, req.params.id, period.periodId).status === 'LOCKED') {
+        throw new ApiError(409, 'PERIOD_LOCKED', `period ${period.periodId} is locked; reopen it before changing its prices`);
+      }
+      return insertPricePoint(db, {
+        entityId: req.params.id, coinType, asOf,
+        priceMinor: priceMinor.toString(), quoteCurrency: 'USD', principalMarket: 'manual',
+        source: 'manual', level: 'LEVEL_2',
+      });
+    })();
     reply.code(201);
     return row;
   });
@@ -1220,21 +1226,18 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const ev = getEvent(db, eventId);
     if (!ev) throw exceptionNotFound(eventId);
     const { periodId } = requirePeriod(db, ev.entityId, givenPeriodId);
-    const live = collectExceptions(db, ev.entityId, periodId, cfg.exceptionLowConfidence)
-      .find((e) => e.category === category && e.eventId === eventId);
-    if (!live) throw new ApiError(404, 'EXCEPTION_NOT_FOUND', `no current exception ${decoded}`);
-
-    // Spec §4: anchored periods are read-only — reject all disposition writes.
-    if (hasAnchoredSnapshot(db, ev.entityId)) {
-      throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, exceptions are informational');
-    }
-    refuseResolvedInReview(category, b.state);
+    const to = b.state;
 
     try {
       const row = db.transaction(() => {
+        const live = collectExceptions(db, ev.entityId, periodId, cfg.exceptionLowConfidence)
+          .find((e) => e.category === category && e.eventId === eventId);
+        if (!live) throw new ApiError(404, 'EXCEPTION_NOT_FOUND', `no current exception ${decoded}`);
+        assertDecidable(db, ev.entityId, periodId, deps.auth.now());
+        refuseResolvedInReview(category, to);
         const applied = applyDisposition(db, {
           entityId: ev.entityId, category, eventId,
-          to: b.state as DispositionState, reasonCode: b.reasonCode as never,
+          to: to as DispositionState, reasonCode: b.reasonCode as never,
           reasonNote, decidedBy: req.auth!.email, now: Date.now(),
           source: 'HUMAN',
         });
@@ -1253,19 +1256,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // Triage agent (exception-triage proposals — agent proposes, human accepts)
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/triage/run', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const rawPeriodId = req.body?.periodId;
-    if (rawPeriodId !== undefined && typeof rawPeriodId !== 'string') {
-      throw new ApiError(400, 'VALIDATION', 'periodId must be a string');
-    }
-    // F1a: a round is only ever about the active month. Accepting an arbitrary periodId lets a
-    // caller probe an unlocked "FAKE" period lock row while the real period is LOCKED — the
-    // agent would then propose against live exceptions and the period-scoped stale-sweep
-    // (markEntityProposalsStale) would never touch them. A locked month is let through: the
-    // round itself answers PERIOD_LOCKED and proposes nothing.
+    const given = optStr(req.body?.periodId, 'periodId');
+    // F1a: a round is only ever about the active month. A later one could not have its proposals accepted yet. A locked
+    // month is let through: the round itself says so (roundSkipped) and proposes nothing.
     const activeId = activePeriodId(db, req.params.id, deps.auth.now());
-    const periodId = rawPeriodId ?? activeId;
-    if (periodId !== activeId && getPeriodLock(db, req.params.id, periodId).status !== 'LOCKED') {
-      throw new ApiError(400, 'VALIDATION', `unknown periodId ${periodId}`);
+    const periodId = given === undefined ? activeId : requirePeriod(db, req.params.id, given).periodId;
+    if (periodId > activeId) {
+      throw new ApiError(409, 'PERIOD_NOT_ACTIVE', `lock ${activeId} first: ${periodId} is triaged only after it`);
     }
     try {
       return { run: await triage.runOnce(req.params.id, periodId) };
@@ -1277,8 +1274,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.get<{ Params: { id: string }; Querystring: { status?: string } }>('/entities/:id/triage/proposals', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    // Lazy stale sweep (I2): anchored entity can never accept — expire open proposals.
-    if (hasAnchoredSnapshot(db, req.params.id)) markEntityProposalsStale(db, req.params.id, null, req.auth!.email, Date.now());
+    // Lazy stale sweep (I2): a locked and anchored month can never accept — expire its open proposals, and only its own.
+    for (const periodId of new Set(listProposals(db, req.params.id, 'proposed').map((p) => p.periodId))) {
+      if (isReadOnlyMonth(db, req.params.id, periodId)) markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, Date.now());
+    }
     const q = req.query.status ?? 'proposed';
     if (q !== 'all' && !['proposed', 'accepted', 'rejected', 'stale'].includes(q)) {
       throw new ApiError(400, 'VALIDATION', `unknown status ${q}`);
@@ -1294,40 +1293,28 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const p = /^\d+$/.test(req.params.id) ? getProposal(db, Number(req.params.id)) : null;
     if (!p) throw proposalNotFound(req.params.id);
     if (p.status !== 'proposed') throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${p.status}`);
-    // B1: same guard as the manual disposition path — anchored = read-only. NOT period-lock:
-    // locked-but-not-anchored proposals were already swept stale at lock time.
-    if (hasAnchoredSnapshot(db, p.entityId)) {
-      markEntityProposalsStale(db, p.entityId, null, req.auth!.email, Date.now());
-      throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, exceptions are informational');
-    }
-    // F1b defense-in-depth: a lock landing between triage/run's round-start check and this
-    // accept (TOCTOU) must still stale the proposal. This makes agent-accept strictly
-    // stricter than the manual disposition route (which only checks anchored, not lock) —
-    // intentional per spec: a period lock must stale agent proposals even though a human
-    // can still dispose manually up to anchor. See runTriageOnce's per-insert re-check for
-    // the write-side half of this fix.
-    if (getPeriodLock(db, p.entityId, p.periodId).status === 'LOCKED') {
-      decideProposal(db, p.id, 'stale', req.auth!.email, 'period locked', Date.now());
-      throw new ApiError(409, 'PERIOD_LOCKED', `period ${p.periodId} is locked`);
-    }
-    // I3: re-validate against the live projection, same as the manual route.
-    const live = collectExceptions(db, p.entityId, p.periodId, cfg.exceptionLowConfidence)
-      .find((e) => e.exceptionId === p.exceptionId);
-    if (!live) {
-      decideProposal(db, p.id, 'stale', req.auth!.email, 'exception no longer current', Date.now());
-      throw new ApiError(409, 'PROPOSAL_STALE', 'exception no longer current — proposal expired');
-    }
-    // CPA F7: live RULES_FAILED means evaluate() still fails (collectExceptions runs it);
-    // marking it resolved would hide a rule that still cannot post. Fix the mapping first.
-    if (p.action === 'resolved' && live.category === 'RULES_FAILED') {
-      throw new ApiError(409, 'STILL_FAILING', 'rule still fails for this event — fix the mapping, the exception will clear itself');
-    }
-    refuseResolvedInReview(live.category, p.action);
-    // One transaction: accept CAS + disposition + signature evidence. If the disposition is refused, the
-    // proposal is marked stale (and no signature is recorded); if the evidence cannot be recorded
-    // (nonce consumed concurrently) everything rolls back.
+    // One transaction: the checks, accept CAS + disposition + signature evidence. If the exception is gone or the
+    // disposition is refused, the proposal is marked stale (and no signature is recorded); any other refusal leaves it
+    // open, and if the evidence cannot be recorded (nonce consumed concurrently) everything rolls back.
     let refused: Error | null = null;
-    const row = db.transaction(() => {
+    const done = db.transaction(() => {
+      // B1: same guard as the manual disposition path. A lock alone does not refuse: the lock already expired the month's
+      // proposals, and one that landed after it is about something that still has to be decided before the month is anchored.
+      assertDecidable(db, p.entityId, p.periodId, deps.auth.now());
+      // I3: re-validate against the live projection, same as the manual route.
+      const live = collectExceptions(db, p.entityId, p.periodId, cfg.exceptionLowConfidence)
+        .find((e) => e.exceptionId === p.exceptionId);
+      if (!live) {
+        decideProposal(db, p.id, 'stale', req.auth!.email, 'exception no longer current', Date.now());
+        refused = new ApiError(409, 'PROPOSAL_STALE', 'exception no longer current — proposal expired');
+        return null;
+      }
+      // CPA F7: live RULES_FAILED means evaluate() still fails (collectExceptions runs it);
+      // marking it resolved would hide a rule that still cannot post. Fix the mapping first.
+      if (p.action === 'resolved' && live.category === 'RULES_FAILED') {
+        throw new ApiError(409, 'STILL_FAILING', 'rule still fails for this event — fix the mapping, the exception will clear itself');
+      }
+      refuseResolvedInReview(live.category, p.action);
       if (!decideProposal(db, p.id, 'accepted', req.auth!.email, null, Date.now())) {
         throw new ApiError(409, 'PROPOSAL_NOT_OPEN', 'proposal was decided concurrently');
       }
@@ -1349,9 +1336,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         return null;
       }
       commitActionSignature(db, req);
-      return applied;
+      return { live, disposition: applied };
     })();
-    if (refused !== null || row === null) {
+    if (refused !== null || done === null) {
       const err = refused as Error | null;
       if (err !== null && err.message.startsWith('ILLEGAL_TRANSITION')) {
         throw new ApiError(409, 'PROPOSAL_STALE', err.message);
@@ -1359,8 +1346,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw err ?? new Error('triage accept produced no disposition');
     }
     const accepted = getProposal(db, p.id)!;
-    fireAndForgetRemember(p.entityId, buildRecordFromLive(p.entityId, live, accepted.action, accepted.reasonCode, 'ACCEPTED', null));
-    return { disposition: row, proposal: accepted };
+    fireAndForgetRemember(p.entityId, buildRecordFromLive(p.entityId, done.live, accepted.action, accepted.reasonCode, 'ACCEPTED', null));
+    return { disposition: done.disposition, proposal: accepted };
   });
 
   app.post<{ Params: { id: string }; Body: { note?: string } }>('/triage/proposals/:id/reject', { config: { access: entityAccess(fromProposalParam('id')), signed: { action: 'triage.reject', target: (r) => `proposal:${(r.params as { id: string }).id}` } } }, async (req) => {
@@ -1374,6 +1361,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (note !== null && typeof note !== 'string') throw new ApiError(400, 'VALIDATION', 'note must be a string');
     if (note !== null && note.length > 500) throw new ApiError(400, 'VALIDATION', 'note exceeds 500 chars');
     db.transaction(() => {
+      assertNotReadOnly(db, p.entityId, p.periodId);
       if (!decideProposal(db, p.id, 'rejected', req.auth!.email, note, Date.now())) {
         throw new ApiError(409, 'PROPOSAL_NOT_OPEN', `proposal is ${getProposal(db, p.id)!.status}`);
       }
@@ -1515,16 +1503,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (b.reasonCode === 'OTHER' && !reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
     const entityId = req.params.id;
     const { periodId } = requirePeriod(db, entityId, optStr(b.periodId, 'periodId'));
-    const liveBreaks = collectBreaks(db, entityId, periodId);
-    if (!liveBreaks.find((x) => x.wallet === wallet && x.coinType === coinType)) {
-      throw new ApiError(404, 'RECON_BREAK_NOT_FOUND', `no current break ${decoded}`);
-    }
-
-    if (hasAnchoredSnapshot(db, entityId)) {
-      throw new ApiError(409, 'ANCHORED_READ_ONLY', 'period anchored, reconciliation is informational');
-    }
     try {
       const row = db.transaction(() => {
+        if (!collectBreaks(db, entityId, periodId).find((x) => x.wallet === wallet && x.coinType === coinType)) {
+          throw new ApiError(404, 'RECON_BREAK_NOT_FOUND', `no current break ${decoded}`);
+        }
+        assertDecidable(db, entityId, periodId, deps.auth.now());
         const applied = applyReconDisposition(db, {
           entityId, periodId, wallet, coinType,
           to: b.state as DispositionState, reasonCode: b.reasonCode as ReconReasonCode,

@@ -40,7 +40,7 @@ describe('separation columns on an existing database', () => {
       const old = openDb(path);
       seed(old);
       for (const [t, c] of [
-        ['period_lock', 'reopen_separation'], ['period_lock', 'reopen_request_id'],
+        ['period_lock', 'reopen_separation'], ['period_lock', 'reopen_request_id'], ['period_lock', 'policy_version'],
         ['snapshots', 'restatement_separation'], ['snapshots', 'restatement_request_id'],
       ]) old.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
       old.prepare(
@@ -58,7 +58,7 @@ describe('separation columns on an existing database', () => {
 
       const db = openDb(path);
       expect(db.prepare('SELECT * FROM period_lock').get())
-        .toEqual({ ...before, reopen_separation: null, reopen_request_id: null });
+        .toEqual({ ...before, reopen_separation: null, reopen_request_id: null, policy_version: null });
       expect(db.prepare('SELECT * FROM snapshots').get())
         .toEqual({ ...snapshotBefore, restatement_separation: null, restatement_request_id: null });
       insertRequest(db, 'ror_1', 'OPEN');

@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS period_lock (
   approved_by             TEXT,
   reopen_separation       TEXT,
   reopen_request_id       TEXT,
+  policy_version          INTEGER, -- policy_sets.version in force at the lock; the month's reports keep using it
   PRIMARY KEY (entity_id, period_id)
 );
 CREATE TABLE IF NOT EXISTS onboarding_challenge (

@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../src/store/db.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { insertSnapshot, setSnapshotStatus } from '../src/store/snapshotStore.js';
+import { markLocked } from './helpers/periods.js';
 
 const EID = TEST_ENTITY_ID;
 
@@ -166,10 +167,11 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     expect(rfAfter?.disposition).toBeNull();
   });
 
-  it('disposition on an anchored entity returns 409 ANCHORED_READ_ONLY — spec §4 enforcement', async () => {
-    // Insert a snapshot and mark it ANCHORED to simulate a completed period anchor.
+  it('disposition in a locked and anchored month returns 409 ANCHORED_READ_ONLY — spec §4 enforcement', async () => {
+    // Lock the month, insert a snapshot and mark it ANCHORED to simulate a completed period anchor.
+    markLocked(app._db, EID, '2026-06');
     insertSnapshot(app._db, {
-      id: 'snap-anchored-test', entityId: EID, periodId: '2025-12',
+      id: 'snap-anchored-test', entityId: EID, periodId: '2026-06',
       manifestJson: '{}', manifestHash: '0xabc', merkleRoot: '0xdef',
       leafCount: 1, supersedesSeq: null, seq: 1,
     });

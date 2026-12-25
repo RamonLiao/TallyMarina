@@ -5,7 +5,7 @@
 // boundary). Do NOT re-derive from accounting-spec §4.2's literal wording; the memo is the
 // authority (user-ratified 2026-07-13; see memo §4 Deviation 1/2, Finding 2).
 import type { Db } from '../store/db.js';
-import { getActivePolicy } from '../store/policyStore.js';
+import { policyForPeriod } from '../store/policyStore.js';
 import { listPeriodRows, requirePeriod } from '../period/store.js';
 
 export interface RollForwardRow {
@@ -47,10 +47,10 @@ const GAINS_FOLD_REASONS = new Set(['REVALUE', 'IMPAIR', 'REVERSE', 'OPENING_FV'
 // engine-independent (some SQL engines do reject empty IN() lists) and to skip a pointless query
 // when a coin has zero lots. See reports.rollforward.test.ts's "ASU coin 已勾選但零 lot 活動" test
 // for the regression coverage — it locks the zero-row output, not a SQL-throw claim.
-function readCoinRows(db: Db, entityId: string, coinType: string): { movements: MvRow[]; valsLive: LvRow[] } {
+function readCoinRows(db: Db, entityId: string, coinType: string, wanted: (period: string) => boolean): { movements: MvRow[]; valsLive: LvRow[] } {
   const movements = (db.prepare(
     'SELECT period_id AS p, delta_cost_minor AS c FROM lot_movement WHERE entity_id = ? AND coin_type = ?',
-  ).all(entityId, coinType) as Array<{ p: string; c: string }>).map((r) => ({ period: r.p, deltaCost: BigInt(r.c) }));
+  ).all(entityId, coinType) as Array<{ p: string; c: string }>).filter((r) => wanted(r.p)).map((r) => ({ period: r.p, deltaCost: BigInt(r.c) }));
 
   const lots = (db.prepare(
     'SELECT DISTINCT lot_id FROM lot_movement WHERE entity_id = ? AND coin_type = ?',
@@ -63,7 +63,7 @@ function readCoinRows(db: Db, entityId: string, coinType: string): { movements: 
     `SELECT period_id AS p, reason AS r, delta_minor AS d FROM lot_valuation
       WHERE entity_id = ? AND superseded_by IS NULL AND lot_id IN (${placeholders})`,
   ).all(entityId, ...lots) as Array<{ p: string; r: string; d: string }>)
-    .map((v) => ({ period: v.p, reason: v.r, delta: BigInt(v.d) }));
+    .filter((v) => wanted(v.p)).map((v) => ({ period: v.p, reason: v.r, delta: BigInt(v.d) }));
 
   return { movements, valsLive };
 }
@@ -86,7 +86,7 @@ function computeRow(db: Db, entityId: string, periodId: string, coinType: string
   const upTo = (p: string): boolean => placed(p) <= periodId;
   const inP = (p: string): boolean => p === periodId;
 
-  const { movements, valsLive } = readCoinRows(db, entityId, coinType);
+  const { movements, valsLive } = readCoinRows(db, entityId, coinType, upTo);
 
   const openingFV = sum(movements.filter((m) => before(m.period)), (m) => m.deltaCost)
     + sum(valsLive.filter((v) => before(v.period)), (v) => v.delta);
@@ -197,7 +197,7 @@ function digitalAssetsClosingForCoins(
 
 export function buildRollForward(db: Db, entityId: string, periodId: string): RollForward {
   requirePeriod(db, entityId, periodId); // before the policy branch: an unknown month is refused on every track
-  const { doc } = getActivePolicy(db, entityId);
+  const { doc } = policyForPeriod(db, entityId, periodId);
   if (doc.accountingStandard !== 'US_GAAP') {
     return { notApplicable: true, reason: doc.accountingStandard, rows: [], tbTie: null, identitiesOk: true };
   }

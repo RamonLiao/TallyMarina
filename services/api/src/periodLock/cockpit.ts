@@ -1,7 +1,7 @@
 import type { Db } from '../store/db.js';
 import type { PeriodStatus } from './state.js';
 import { getPeriodLock } from './store.js';
-import { hasAnchoredSnapshotForPeriod, hasPendingReviewSnapshotForPeriod } from '../store/snapshotStore.js';
+import { isAnchoredMonth, hasPendingReviewSnapshotForPeriod } from '../store/snapshotStore.js';
 import { listJournal } from '../store/journalStore.js';
 import { deriveAnchorStaleness, type AnchorStaleness } from './anchorStaleness.js';
 import { collectExceptions } from '../exceptions/collect.js';
@@ -68,10 +68,10 @@ function classificationLight(db: Db, entityId: string, periodId: string, lowConf
 // the chart knows. Together that is the month's trial balance tie-out; a month with no entries passes it. An earlier or later month's bad entry
 // turns that month red, not this one. Fail-closed like the recon/registry/revaluation lights: a corrupt amount, or an
 // entry anywhere that carries no known month (it could be this month's), is red and never throws.
-// Exported so meta.ts's lockedDrift (LOCKED-period fail-loud re-check, spec ruling 4) recomputes against the EXACT same
+// driftedLights (LOCKED-period fail-loud re-check, spec ruling 4) recomputes against the EXACT same
 // semantics jeLight uses — a period can only ever drift against what actually made 'je' green at lock time, never a
 // narrower re-derivation (final review I-1).
-export function computeJeGreen(db: Db, entityId: string, periodId: string): boolean {
+function computeJeGreen(db: Db, entityId: string, periodId: string): boolean {
   if (listEventsByPeriod(db, entityId, periodId).some((e) => holdsClose(db, e))) return false;
   const months = new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
   if (listJournal(db, entityId).some((r) => !r.periodId || !months.has(r.periodId))) return false;
@@ -131,9 +131,9 @@ function registryLight(db: Db, entityId: string, periodId: string): Light {
 // Single source of truth (Rule 7) for the 'completeness' light's green/red predicate, mirroring
 // computeJeGreen: notApplicable (IFRS / no ASU track) → green (N/A is still "checked"), else
 // identitiesOk drives it; fail-closed (buildRollForward throws on an unknown periodId) → red.
-// Exported so meta.ts's lockedDrift re-checks completeness against the EXACT predicate that made
+// driftedLights re-checks completeness against the EXACT predicate that made
 // the frozen snapshot green — a period can only ever drift against what actually locked green.
-export function computeCompletenessGreen(db: Db, entityId: string, periodId: string): boolean {
+function computeCompletenessGreen(db: Db, entityId: string, periodId: string): boolean {
   try {
     const rf = buildRollForward(db, entityId, periodId);
     return rf.notApplicable ? true : rf.identitiesOk;
@@ -193,8 +193,37 @@ function revaluationLight(db: Db, entityId: string, periodId: string): Light {
   }
 }
 
+// What is checked again after the lock: whether the month's own books are still the ones that were signed off. Each entry
+// is the very predicate that made its light green, so a month can only drift against that.
+export type DriftLight = 'je' | 'completeness';
+const DRIFT_CHECKS: Array<{ light: DriftLight; recompute: (db: Db, e: string, p: string) => boolean }> = [
+  { light: 'je', recompute: computeJeGreen },
+  { light: 'completeness', recompute: computeCompletenessGreen },
+];
+
+export interface DriftDimension { light: DriftLight; frozenStatus: string; recomputedGreen: boolean }
+
+/** The lights recorded at the lock that the month's books no longer support. A light that was not recorded is skipped. */
+export function driftedLights(db: Db, entityId: string, periodId: string, frozen: Array<{ key: string; status: string }>): DriftDimension[] {
+  return DRIFT_CHECKS.flatMap(({ light, recompute }) => {
+    const was = frozen.find((l) => l.key === light);
+    if (!was) return [];
+    const recomputedGreen = recompute(db, entityId, periodId);
+    return (was.status === 'green') === recomputedGreen ? [] : [{ light, frozenStatus: was.status, recomputedGreen }];
+  });
+}
+
+// A locked month shows the lights it was locked with (design 1c §8). Most of them read what the whole company holds now, so
+// the next month's first posting would turn them 'stale', and selling everything would say this month held nothing.
+function lockedLights(db: Db, entityId: string, periodId: string, lightsSnapshot: string): Light[] {
+  const frozen = JSON.parse(lightsSnapshot) as Light[];
+  const broken = new Set<string>(driftedLights(db, entityId, periodId, frozen).filter((d) => !d.recomputedGreen).map((d) => d.light));
+  return frozen.map((l) => (broken.has(l.key) ? { ...l, status: 'red', note: 'Changed since the lock' } : l));
+}
+
 export function buildCockpit(db: Db, entityId: string, periodId: string, lowConf: number): CockpitView {
-  const lights: Light[] = [
+  const lock = getPeriodLock(db, entityId, periodId);
+  const lights: Light[] = lock.status === 'LOCKED' && lock.lightsSnapshot ? lockedLights(db, entityId, periodId, lock.lightsSnapshot) : [
     classificationLight(db, entityId, periodId, lowConf),
     jeLight(db, entityId, periodId),
     reconLight(db, entityId, periodId),
@@ -203,8 +232,7 @@ export function buildCockpit(db: Db, entityId: string, periodId: string, lowConf
     revaluationLight(db, entityId, periodId),
     MOCK('export', 'ERP export'),
   ];
-  const lock = getPeriodLock(db, entityId, periodId);
-  const anchored = hasAnchoredSnapshotForPeriod(db, entityId, periodId);
+  const anchored = isAnchoredMonth(db, entityId, periodId);
   const pendingReview = hasPendingReviewSnapshotForPeriod(db, entityId, periodId);
   // staleAnchor: deterministic STALE_ANCHOR derivation (root-compare) — recompute the current
   //   period's merkle root and compare to the latest ANCHORED snapshot's root. Replaces a

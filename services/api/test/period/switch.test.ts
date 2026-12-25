@@ -235,7 +235,7 @@ describe('triage follows the active month', () => {
     });
     expect((await run({})).statusCode).toBe(200);
     expect((await run({ periodId: '2026-07' })).statusCode).toBe(200);
-    expect(await run({ periodId: '2026-08' }).then((r) => [r.statusCode, code(r)])).toEqual([400, 'VALIDATION']);
+    expect(await run({ periodId: '2026-08' }).then((r) => [r.statusCode, code(r)])).toEqual([409, 'PERIOD_NOT_ACTIVE']);
     expect(seen).toEqual(['2026-07', '2026-07']);
   });
 
@@ -293,7 +293,9 @@ describe('every endpoint that takes a period', () => {
     'GET /policy/active': 'answers with the active month',
     'POST /entities/:id/events': 'the event\'s own time decides the month',
     'POST /reviews/:eventId/decide': 'uses the month the event is in',
-    'POST /entities/:id/triage/run': 'defaults to the active month; naming another open one is refused',
+    'POST /entities/:id/triage/run': 'defaults to the active month; a later one has to wait',
+    'POST /entities/:id/prices': 'the price\'s own date decides the month',
+    'GET /entities/:id/triage/proposals': 'lists every month',
     'POST /triage/proposals/:id/accept': 'uses the month the proposal is about',
     'POST /triage/proposals/:id/reject': 'uses the month the proposal is about',
     'GET /entities/:id/anchors': 'lists every month',

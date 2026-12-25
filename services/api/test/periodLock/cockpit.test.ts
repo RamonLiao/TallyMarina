@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { openDb, type Db } from '../../src/store/db.js';
 import { buildCockpit } from '../../src/periodLock/cockpit.js';
-import { hasAnchoredSnapshotForPeriod } from '../../src/store/snapshotStore.js';
+import { isAnchoredMonth } from '../../src/store/snapshotStore.js';
 import { ensurePolicySeed } from '../../src/store/policyStore.js';
 import { buildTestApp, addTestMember } from '../helpers/app.js';
 import { insertEntity } from '../../src/store/entityStore.js';
@@ -111,7 +111,7 @@ it('reconLight degrades to red (fail-closed) when an event has no wallet field',
   db.prepare("INSERT INTO events (id, entity_id, raw_json, status) VALUES ('ev-nowal','e1','{}','AUTO')").run();
   // Seed a balanced JE so that light is not an additional blocker we need to reason about.
   const balanced = JSON.stringify({ lines: [{ side: 'DEBIT', amountMinor: '100' }, { side: 'CREDIT', amountMinor: '100' }] });
-  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash) VALUES ('j-nw','e1','ev-nowal',?, 'kw','hw')").run(balanced);
+  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j-nw','e1','ev-nowal',?, 'kw','hw','2026-06')").run(balanced);
 
   // Must not throw.
   let cockpit: ReturnType<typeof buildCockpit>;
@@ -121,10 +121,10 @@ it('reconLight degrades to red (fail-closed) when an event has no wallet field',
   expect(recon.real).toBe(true);
 });
 
-it('hasAnchoredSnapshotForPeriod is false for a different period', () => {
+it('isAnchoredMonth is false for a different period', () => {
   db.prepare("INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, supersedes_seq, status) VALUES ('s1','e1','2026-05','{}','h','r',1,NULL,'ANCHORED')").run();
-  expect(hasAnchoredSnapshotForPeriod(db, 'e1', '2026-05')).toBe(true);
-  expect(hasAnchoredSnapshotForPeriod(db, 'e1', '2026-06')).toBe(false);
+  expect(isAnchoredMonth(db, 'e1', '2026-05')).toBe(true);
+  expect(isAnchoredMonth(db, 'e1', '2026-06')).toBe(false);
 });
 
 // Task 5 (spec §14 step 6, ruling 6): completeness light real化 — consumes buildRollForward's

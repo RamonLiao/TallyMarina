@@ -17,6 +17,7 @@ import { insertPricePoint } from '../src/store/pricePointStore.js';
 import { buildSessionApp, type TestApp } from './helpers/app.js';
 import { buildChainApp, createCompany } from './support/chainApp.js';
 import type { FakeChain } from './support/fakeChain.js';
+import { markLocked } from './helpers/periods.js';
 
 // Fixture recon breaks that need dismissal before any snapshot can proceed.
 const RECON_BREAKS = [
@@ -341,6 +342,7 @@ describe('REST contract', () => {
   // I3: no chain adapter configured → 502 CHAIN_UNREACHABLE (fail-closed, no null-deref TypeError)
   it('I3: a company with a chain and no chain adapter → GET chain and proposeAnchor answer 502 CHAIN_UNREACHABLE envelopes', async () => {
     db.prepare("UPDATE entities SET chain_object_id = ? WHERE id = 'acme:pilot-001'").run('0x' + '12'.repeat(32));
+    markLocked(db, 'acme:pilot-001', '2026-06');
     insertSnapshot(db, { id: 'snap-x', entityId: 'acme:pilot-001', periodId: '2026-06', manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), leafCount: 1, supersedesSeq: 0, seq: 1 });
     const view = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/chain' });
     expect(view.statusCode).toBe(502);
@@ -392,6 +394,7 @@ describe('anchor routes (I1, I2) — through the chain routes', () => {
     id = await createCompany(chainApp, 'Anchor Test');
     const created = await tx({ sender: chainApp.session.signer.address, intent: { kind: 'createChain' } });
     await execute(created.json().digest);
+    markLocked(chainApp._db, id, '2026-06');
     insertSnapshot(chainApp._db, {
       id: 'snap-anchor-1', entityId: id, periodId: '2026-06',
       manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32),

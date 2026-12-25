@@ -14,8 +14,8 @@ import { collectBreaks } from '../src/reconciliation/collect.js';
 import type { Db } from '../src/store/db.js';
 import { insertSnapshot, getSnapshot } from '../src/store/snapshotStore.js';
 import { listAnchors } from '../src/store/anchorStore.js';
-import { hasAnchoredSnapshot } from '../src/store/snapshotStore.js';
-import { withPeriods } from './helpers/periods.js';
+import { isAnchoredMonth } from '../src/store/snapshotStore.js';
+import { markLocked, withPeriods } from './helpers/periods.js';
 
 // Company EB (= the fixture entity, so it has events, exceptions and recon breaks) belongs to B.
 // Stranger A belongs only to EA. Everything A tries against EB must look exactly like "no such id",
@@ -233,6 +233,7 @@ describe('cross-tenant isolation: foreign object id on own path', () => {
     insertEntity(a._db, { id: CB, displayName: 'B', chainObjectId: null, originalPackageId: null }); // the session is not a member
     withPeriods(a._db, CB);
     for (const e of [CA, CB]) {
+      markLocked(a._db, e, P);
       insertSnapshot(a._db, { id: snapId(e), entityId: e, periodId: P, manifestJson: '{}', manifestHash: HASH, merkleRoot: ROOT, leafCount: 1, supersedesSeq: 0, seq: 1 });
     }
     const created = await a.inject({ method: 'POST', url: `/entities/${CA}/chain/tx`, payload: { sender: a.session.signer.address, intent: { kind: 'createChain' } } });
@@ -256,7 +257,7 @@ describe('cross-tenant isolation: foreign object id on own path', () => {
     expect(fake.sponsorCalls).toBe(sponsored);
     // nothing of EB moved, nothing under EA points at EB's snapshot
     expect(getSnapshot(a._db, snapId(CB))!.status).toBe('FROZEN');
-    expect(hasAnchoredSnapshot(a._db, CB)).toBe(false);
+    expect(isAnchoredMonth(a._db, CB, P)).toBe(false);
     expect(listAnchors(a._db, CA).filter((r) => r.snapshotId === snapId(CB))).toEqual([]);
     expect(entityContentHash(a._db, CB)).toEqual(before);
   });

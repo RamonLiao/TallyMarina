@@ -22,25 +22,29 @@ export interface ReconBreak {
   precision: BreakPrecision | null;
   openingMinor: string; movementMinor: string; computedMinor: string;
   statementMinor: string; breakMinor: string; thresholdMinor: string;
+  /** 'NONE' = there is no statement for this month, so statementMinor '0' is a placeholder, not a stated balance. */
+  statement: 'MOCK' | 'NONE';
   material: boolean;
   control: { debitMinor: string; creditMinor: string; legs: number };
 }
 
-function loadReconFixtureTolerant(entityId: string, periodId: string): import('./types.js').ReconFixtureRow[] {
+function loadReconFixtureTolerant(entityId: string, periodId: string): import('./types.js').ReconFixtureRow[] | null {
   try {
     return loadReconFixture(entityId, periodId);
   } catch (e) {
     if (e instanceof Error && e.message === `no recon fixture for entity ${entityId}`) {
-      return []; // missing = not configured; treat as empty (vacuously satisfied)
+      return null; // no statement for this month
     }
     throw e; // malformed fixture — fail loud (Rule 12)
   }
 }
 
 export function collectBreaks(db: Db, entityId: string, periodId: string): ReconBreak[] {
-  const fixture = loadReconFixtureTolerant(entityId, periodId); // missing → empty; malformed → throws
-  // TODO(multi-period): the statement is this month's, but the movements are still the whole company's — every JE counts. Filter them by month (design 1c §8).
-  const { byKey, control } = walletAssetMovements(db, entityId);
+  const loaded = loadReconFixtureTolerant(entityId, periodId); // missing → null; malformed → throws
+  // Without a statement every coin the month moved is a difference, to be explained by hand before the lock (design 1c §8).
+  const statementSource = loaded === null ? 'NONE' : 'MOCK';
+  const fixture = loaded ?? [];
+  const { byKey, control } = walletAssetMovements(db, entityId, periodId);
 
   // Row keys = union of fixture keys and book-movement keys (two-directional).
   // KNOWN COSMETIC: keys are raw `wallet|coinType` from the fixture and lot_movement as-written.
@@ -81,6 +85,7 @@ export function collectBreaks(db: Db, entityId: string, periodId: string): Recon
       precision: asset === null ? null : breakPrecision(breakMinor, asset.decimals),
       openingMinor: opening.toString(), movementMinor: movement.toString(), computedMinor: computed.toString(),
       statementMinor: statement.toString(), breakMinor, thresholdMinor: threshold.toString(),
+      statement: statementSource,
       material,
       control: { debitMinor: ctl.debit.toString(), creditMinor: ctl.credit.toString(), legs: ctl.legs },
     });

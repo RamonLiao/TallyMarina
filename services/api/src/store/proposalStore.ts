@@ -96,14 +96,12 @@ export function revertAcceptedToStale(db: Db, id: number, now: number): void {
   })();
 }
 
-/** Bulk sweep at period lock / anchor. periodId null = all periods for the entity. */
-export function markEntityProposalsStale(db: Db, entityId: string, periodId: string | null, decidedBy: string, now: number): number {
+/** Bulk sweep of one month: at its lock, and once it is anchored. */
+export function markEntityProposalsStale(db: Db, entityId: string, periodId: string, decidedBy: string, now: number): number {
   let count = 0;
   db.transaction(() => {
-    const open = (periodId
-      ? db.prepare("SELECT * FROM triage_proposal WHERE entity_id = ? AND period_id = ? AND status = 'proposed'").all(entityId, periodId)
-      : db.prepare("SELECT * FROM triage_proposal WHERE entity_id = ? AND status = 'proposed'").all(entityId)
-    ) as Record<string, unknown>[];
+    const open = db.prepare("SELECT * FROM triage_proposal WHERE entity_id = ? AND period_id = ? AND status = 'proposed'")
+      .all(entityId, periodId) as Record<string, unknown>[];
     for (const r of open.map(map)) {
       if (decideProposal(db, r.id, 'stale', decidedBy, 'period locked/anchored', now)) count++;
     }

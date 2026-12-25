@@ -18,6 +18,7 @@ import { buildTestApp, buildSessionApp, TEST_ENTITY_ID, TEST_ACCOUNT_EMAIL, TEST
 import { loginAs } from './helpers/auth.js';
 import { openDb } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
+import { markLocked } from './helpers/periods.js';
 
 type App = Awaited<ReturnType<typeof buildTestApp>>;
 let app: App;
@@ -101,9 +102,12 @@ describe('companies without an on-chain chain', () => {
   afterAll(async () => { await live.close(); });
 
   const mk = async (name: string) => ((await live.inject({ method: 'POST', url: '/entities', payload: { displayName: name } })).json() as { entity: { id: string } }).entity.id;
-  const snap = (id: string, entityId: string) => live._db.prepare(
+  const snap = (id: string, entityId: string) => {
+    markLocked(live._db, entityId, '2026-06');
+    live._db.prepare(
     "INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq) VALUES (?, ?, '2026-06', '{}', 'mh', 'mr', 0, 'FROZEN', 1)",
-  ).run(id, entityId);
+    ).run(id, entityId);
+  };
 
   // 1b: anchoring is a proposeAnchor intent on /chain/tx (the old anchor/prepare and confirm routes are gone).
   const propose = (id: string, snapshotId: string) => live.inject({

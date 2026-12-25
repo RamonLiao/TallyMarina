@@ -2,6 +2,8 @@ import type { Db } from '../store/db.js';
 import { assertPeriodTransition, type PeriodStatus, type ReopenReasonCode } from './state.js';
 import type { Separation } from './separation.js';
 import { requirePeriod } from '../period/store.js';
+import { getActivePolicy } from '../store/policyStore.js';
+import { undecideReconDispositions } from '../store/reconBreakStore.js';
 import { assertActivePeriod, assertPeriodEnded, assertReopenable } from '../period/active.js';
 
 export interface PeriodLockRow {
@@ -52,14 +54,16 @@ export function lockPeriod(
     assertActivePeriod(db, a.entityId, a.periodId, a.now); // months lock in order
     assertPeriodEnded(db, a.entityId, a.periodId, a.now);
     db.prepare(
-      `INSERT INTO period_lock (entity_id, period_id, status, locked_at, locked_by, lights_snapshot, reopen_count)
-       VALUES (?, ?, 'LOCKED', ?, ?, ?, ?)
+      `INSERT INTO period_lock (entity_id, period_id, status, locked_at, locked_by, lights_snapshot, reopen_count, policy_version)
+       VALUES (?, ?, 'LOCKED', ?, ?, ?, ?, ?)
        ON CONFLICT(entity_id, period_id) DO UPDATE SET
          -- reopen_count intentionally OMITTED: a re-lock after a reopen must PRESERVE the existing count, not reset it.
-         -- lights_snapshot intentionally RE-SET on conflict: a new lock captures a fresh evidence snapshot;
+         -- lights_snapshot intentionally RE-SET on conflict: a new lock captures a fresh evidence snapshot,
+         --   and policy_version with it;
          --   the CAS gate (assertPeriodTransition) already forbids locking a non-OPEN period.
-         status='LOCKED', locked_at=excluded.locked_at, locked_by=excluded.locked_by, lights_snapshot=excluded.lights_snapshot`,
-    ).run(a.entityId, a.periodId, a.now, a.lockedBy, a.lightsSnapshot, cur.reopenCount);
+         status='LOCKED', locked_at=excluded.locked_at, locked_by=excluded.locked_by, lights_snapshot=excluded.lights_snapshot,
+         policy_version=excluded.policy_version`,
+    ).run(a.entityId, a.periodId, a.now, a.lockedBy, a.lightsSnapshot, cur.reopenCount, getActivePolicy(db, a.entityId).version);
     out = getPeriodLock(db, a.entityId, a.periodId);
   })();
   return out;
@@ -82,6 +86,8 @@ export function reopenPeriod(
        WHERE entity_id=? AND period_id=?`,
     ).run(a.now, cur.reopenCount + 1, a.restatementReason, a.reasonCode, a.affectedAmountEstimate,
           a.requestedBy, a.approvedBy, a.separation, a.reopenRequestId, a.entityId, a.periodId);
+    // The amounts they were about can change now. Exception dispositions stay: they are about an event, not an amount.
+    undecideReconDispositions(db, a.entityId, a.periodId, { by: a.approvedBy, at: a.now, note: `period reopened (${a.reopenRequestId})` });
     out = getPeriodLock(db, a.entityId, a.periodId);
   })();
   return out;

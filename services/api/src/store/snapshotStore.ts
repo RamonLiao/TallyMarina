@@ -116,12 +116,14 @@ export function hasPendingReviewSnapshotForPeriod(db: Db, entityId: string, peri
     .get(entityId, periodId) !== undefined;
 }
 
-export function hasAnchoredSnapshot(db: Db, entityId: string): boolean {
-  const r = db.prepare("SELECT 1 FROM snapshots WHERE entity_id = ? AND status = 'ANCHORED' LIMIT 1").get(entityId);
+/** Whether some version of the month is on chain. A reopened month still is; what it takes is `isReadOnlyMonth`'s question. */
+export function isAnchoredMonth(db: Db, entityId: string, periodId: string): boolean {
+  const r = db.prepare("SELECT 1 FROM snapshots WHERE entity_id = ? AND period_id = ? AND status = 'ANCHORED' LIMIT 1").get(entityId, periodId);
   return r !== undefined;
 }
 
-export function hasAnchoredSnapshotForPeriod(db: Db, entityId: string, periodId: string): boolean {
-  const r = db.prepare("SELECT 1 FROM snapshots WHERE entity_id = ? AND period_id = ? AND status = 'ANCHORED' LIMIT 1").get(entityId, periodId);
-  return r !== undefined;
+/** A month nothing can be decided about any more: locked and anchored. Reopening it ends that. */
+export function isReadOnlyMonth(db: Db, entityId: string, periodId: string): boolean {
+  return db.prepare("SELECT 1 FROM period_lock WHERE entity_id = ? AND period_id = ? AND status = 'LOCKED'").get(entityId, periodId) !== undefined
+    && isAnchoredMonth(db, entityId, periodId);
 }

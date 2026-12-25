@@ -16,7 +16,7 @@ import { PKG, ORIGINAL_PKG, makeHarness, type Harness } from './support/chainHar
 import {
   E, P, sha, fails, prep, exec, run, view, chainId, enabled, twoPeople, threePeople, freeze, snap, anchorRows,
 } from './support/anchorFlow.js';
-import { withPeriods } from './helpers/periods.js';
+import { markLocked, withPeriods } from './helpers/periods.js';
 
 const anchorOf = (h: Harness, id: string) => ({
   kind: 'proposeAnchor' as const, chainObjectId: chainId(h), baseSeq: h.fake.stateOf(chainId(h)).seq,
@@ -514,6 +514,7 @@ describe('monkey: anchoring inputs and repeats', () => {
 
   it('a snapshot whose stored hashes are not 32-byte hex is refused before sponsoring', async () => {
     const { h, alice } = await enabled();
+    markLocked(h.db, E, P);
     h.db.prepare(`INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
                   VALUES ('bad', ?, ?, '{}', 'mh', 'mr', 1, 'FROZEN', 1)`).run(E, P);
     const before = h.fake.sponsorCalls;

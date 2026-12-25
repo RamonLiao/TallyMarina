@@ -4,6 +4,7 @@
 import type { Db } from '../store/db.js';
 import { ApiError } from '../http/errors.js';
 import { nextMonth } from './calendar.js';
+import { isReadOnlyMonth } from '../store/snapshotStore.js';
 import { activePeriodId, requirePeriod } from './store.js';
 
 /** Posting, revaluation and lock are for the active month only. */
@@ -14,6 +15,24 @@ export function assertActivePeriod(db: Db, entityId: string, periodId: string, n
   const active = activePeriodId(db, entityId, now);
   if (periodId !== active) {
     throw new ApiError(409, 'PERIOD_NOT_ACTIVE', `lock ${active} first: ${periodId} can be posted, revalued and locked only after it`);
+  }
+}
+
+export function assertNotReadOnly(db: Db, entityId: string, periodId: string): void {
+  if (isReadOnlyMonth(db, entityId, periodId)) {
+    throw new ApiError(409, 'ANCHORED_READ_ONLY', `period ${periodId} is locked and anchored; reopen it to change what was decided`);
+  }
+}
+
+/**
+ * Exceptions and reconciliation differences are decided in the active month, and in a locked one until it is anchored:
+ * whatever turns up after the lock must still be settled before it can be anchored.
+ */
+export function assertDecidable(db: Db, entityId: string, periodId: string, now: number): void {
+  assertNotReadOnly(db, entityId, periodId);
+  const active = activePeriodId(db, entityId, now);
+  if (periodId > active) {
+    throw new ApiError(409, 'PERIOD_NOT_ACTIVE', `lock ${active} first: what is open in ${periodId} can be decided only after it`);
   }
 }
 

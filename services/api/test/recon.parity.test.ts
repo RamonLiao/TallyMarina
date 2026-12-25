@@ -64,7 +64,7 @@ describe('walletAssetMovements parity with web recomputeMovements (fold level)',
     insertJournalEntry(db, {
       id: `je-${eventId}`, entityId: ENTITY, eventId,
       jeJson: JSON.stringify({ idempotencyKey: eventId, lineageHash: 'h', reversalOf: null, lines: acquisitionLines(qty) }),
-      idempotencyKey: eventId, leafHash: `leaf-${eventId}`,
+      idempotencyKey: eventId, leafHash: `leaf-${eventId}`, periodId: '2026-06',
     });
   }
 
@@ -99,20 +99,20 @@ describe('walletAssetMovements parity with web recomputeMovements (fold level)',
     seed('evt-001', 'DIGITAL_ASSET_RECEIPT', '5000000000');  // 5 SUI genuine movement
     // Only the receipt is movement. If the client folds the opening lot in, it reports
     // 1005 SUI and the screen shows a ~1000 SUI break that does not exist.
-    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY).byKey));
-    expect(norm(walletAssetMovements(db, ENTITY).byKey)).toEqual([[`${WALLET}|${SUI}`, '5000000000']]);
+    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey));
+    expect(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey)).toEqual([[`${WALLET}|${SUI}`, '5000000000']]);
   });
 
   it('agrees when an event is reclassified AWAY from OPENING_LOT (final wins over raw)', () => {
     seed('evt-001', 'OPENING_LOT', '5000000000', 'DIGITAL_ASSET_RECEIPT');
-    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY).byKey));
-    expect(norm(walletAssetMovements(db, ENTITY).byKey)).toEqual([[`${WALLET}|${SUI}`, '5000000000']]);
+    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey));
+    expect(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey)).toEqual([[`${WALLET}|${SUI}`, '5000000000']]);
   });
 
   it('agrees when an event is reclassified INTO OPENING_LOT (final wins over raw)', () => {
     seed('evt-001', 'DIGITAL_ASSET_RECEIPT', '5000000000', 'OPENING_LOT');
-    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY).byKey));
-    expect(norm(walletAssetMovements(db, ENTITY).byKey)).toEqual([]);
+    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey));
+    expect(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey)).toEqual([]);
   });
 
   it('agrees when final_purpose is set but final_event_type is NULL (?? not || on both sides)', () => {
@@ -122,8 +122,8 @@ describe('walletAssetMovements parity with web recomputeMovements (fold level)',
     // this pair silently diverges the next time someone "tidies" one of them.
     seed('evt-open', 'OPENING_LOT', '1000000000000', null, 'OPENING_BALANCE');
     seed('evt-001', 'DIGITAL_ASSET_RECEIPT', '5000000000');
-    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY).byKey));
+    expect(norm(webMovements())).toEqual(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey));
     // raw OPENING_LOT still governs → excluded; only the receipt is movement.
-    expect(norm(walletAssetMovements(db, ENTITY).byKey)).toEqual([[`${WALLET}|${SUI}`, '5000000000']]);
+    expect(norm(walletAssetMovements(db, ENTITY, '2026-06').byKey)).toEqual([[`${WALLET}|${SUI}`, '5000000000']]);
   });
 });

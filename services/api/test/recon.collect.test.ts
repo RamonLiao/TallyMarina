@@ -13,7 +13,7 @@ function seedJe(db: Db, eventId: string, wallet: string, coinType: string, debit
     { account: '1000', side: 'DEBIT', amountMinor: debitQty, origCoinType: coinType, origQtyMinor: debitQty, priceRef: null, fxRef: null, leg: 'MAIN' },
     { account: '4000', side: 'CREDIT', amountMinor: creditQty, origCoinType: coinType, origQtyMinor: creditQty, priceRef: null, fxRef: null, leg: 'MAIN' },
   ];
-  insertJournalEntry(db, { id: `je-${eventId}`, entityId: 'acme:pilot-001', eventId, jeJson: JSON.stringify({ idempotencyKey: eventId, lineageHash: 'h', reversalOf: null, lines }), idempotencyKey: eventId, leafHash: `leaf-${eventId}` });
+  insertJournalEntry(db, { id: `je-${eventId}`, entityId: 'acme:pilot-001', eventId, jeJson: JSON.stringify({ idempotencyKey: eventId, lineageHash: 'h', reversalOf: null, lines }), idempotencyKey: eventId, leafHash: `leaf-${eventId}`, periodId: '2026-06' });
 }
 
 describe('collectBreaks', () => {
@@ -100,7 +100,7 @@ describe('collectBreaks — OPENING_LOT legs excluded from book movement (dual-r
           { account: 'OpeningBalanceEquity', side: 'CREDIT', amountMinor: '1000', origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'OPENING_EQUITY' },
         ],
       }),
-      idempotencyKey: 'open-evt-1', leafHash: 'leaf-open-evt-1',
+      idempotencyKey: 'open-evt-1', leafHash: 'leaf-open-evt-1', periodId: '2026-06',
     });
     const rows = collectBreaks(db, OPEN_ENTITY, '2026-06');
     const row = rows.find((r) => r.wallet === WALLET && r.coinType === COIN)!;
@@ -134,7 +134,7 @@ describe('collectBreaks — OPENING_LOT legs excluded from book movement (dual-r
           { account: '4000', side: 'CREDIT', amountMinor: '0', origCoinType: COIN, origQtyMinor: '0', priceRef: null, fxRef: null, leg: 'MAIN' },
         ],
       }),
-      idempotencyKey: 'open-evt-reclass', leafHash: 'leaf-open-evt-reclass',
+      idempotencyKey: 'open-evt-reclass', leafHash: 'leaf-open-evt-reclass', periodId: '2026-06',
     }); // net +500000000
     const rows = collectBreaks(db, OPEN_ENTITY, '2026-06');
     const row = rows.find((r) => r.wallet === WALLET && r.coinType === COIN)!;
@@ -169,7 +169,7 @@ describe('collectBreaks — fixture-less entity (missing vs malformed)', () => {
           { account: '1000', side: 'DEBIT', amountMinor: '1000', origCoinType: '0xtoken::tok::TOK', origQtyMinor: '1000', priceRef: null, fxRef: null, leg: 'MAIN' },
           { account: '4000', side: 'CREDIT', amountMinor: '500', origCoinType: '0xtoken::tok::TOK', origQtyMinor: '500', priceRef: null, fxRef: null, leg: 'MAIN' },
         ] }),
-      idempotencyKey: 'evt-nf-001', leafHash: 'leaf-nf-001',
+      idempotencyKey: 'evt-nf-001', leafHash: 'leaf-nf-001', periodId: '2026-06',
     });
     const rows = collectBreaks(db, 'no-fixture:entity', '2026-06');
     expect(rows.length).toBeGreaterThan(0);

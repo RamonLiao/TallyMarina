@@ -19,6 +19,9 @@ import {
   getLatestSnapshotSeq, getSnapshot, listSnapshotsByStatus, listSnapshotsForPeriod, markSnapshotPendingReview,
   revertSnapshotToFrozen, setSnapshotStatus, type SnapshotRow,
 } from '../store/snapshotStore.js';
+import { getPeriodLock } from '../periodLock/store.js';
+import { listJournal } from '../store/journalStore.js';
+import { buildMerkle, type JournalEntry } from '../deps/rulesEngine.js';
 import { computeSupersedesChainSeq, toAnchorDTO, type AnchorDTO } from '../http/anchorService.js';
 import {
   countChainTxSince, getChainTx, insertChainTx, listChainTxByStatus, transitionChainTx, type ChainTxRow,
@@ -224,10 +227,27 @@ function snapshotFor(db: Db, entityId: string, a: AnchorContent, proposalId: big
 const isSuperseded = (db: Db, s: SnapshotRow) => s.seq < getLatestSnapshotSeq(db, s.entityId, s.periodId);
 
 /**
+ * Why a snapshot must not be anchored for the state its month is in, or null (design 1c §4). Reopening a month leaves its
+ * snapshot and any proposal for it in place; anchoring them would put books on chain that are being, or have been, replaced.
+ * The entries of a month that was never reopened are the ones its snapshot was frozen from.
+ */
+function booksRefusal(db: Db, s: SnapshotRow): ApiError | null {
+  const lock = getPeriodLock(db, s.entityId, s.periodId);
+  if (lock.status !== 'LOCKED') {
+    return new ApiError(409, 'PERIOD_NOT_LOCKED', `period ${s.periodId} is open: snapshot ${s.id} is from before that; lock the period and freeze it again`);
+  }
+  if (lock.reopenCount === 0) return null;
+  const jes = listJournal(db, s.entityId, s.periodId).map((r) => JSON.parse(r.jeJson) as JournalEntry);
+  if (jes.length > 0 && buildMerkle(jes).manifest.merkleRoot === s.merkleRoot) return null;
+  return new ApiError(409, 'ANCHOR_SUPERSEDED', `the books of ${s.periodId} changed after snapshot ${s.id}; freeze the period again and anchor that`);
+}
+
+/**
  * Why the service must not sponsor a transaction that can EXECUTE this proposal (approve, executeMatured), or null.
  * The view's iCanApprove / iCanExecute come from the same answer, so the hint and the gate cannot drift.
  * - anchor: only an unanchored snapshot of this company with exactly this content that is still the latest version of its
- *   period (S-F2: a superseded version would make a known-stale root an on-chain fact).
+ *   period (S-F2: a superseded version would make a known-stale root an on-chain fact), of a locked month whose books are
+ *   still the snapshot's (booksRefusal).
  * - addSigner: the address must be an unrevoked credential of a CURRENT member, under that member's code (the lookup
  *   proposeAddSigner uses). A proposal made straight on chain for anyone else cannot be prevented, nor its approval by a
  *   signer paying their own gas; this only makes sure the service never pays for approving or executing it.
@@ -241,6 +261,7 @@ function executionRefusal(db: Db, entityId: string, p: OpenProposal): ApiError |
     if (isSuperseded(db, snap)) {
       return new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot ${snap.id} is no longer the latest version of ${snap.periodId}; propose the latest one`);
     }
+    return booksRefusal(db, snap);
   }
   if (a.kind === 'addSigner') {
     const owner = findCompanyCredentialOwner(db, entityId, a.address);
@@ -498,6 +519,8 @@ function checkAnchorSnapshot(db: Db, entityId: string, snapshotId: string): void
   if (snap.seq < latestSeq) {
     throw new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot seq ${snap.seq} superseded by seq ${latestSeq}; anchor the latest`);
   }
+  const refusal = booksRefusal(db, snap);
+  if (refusal) throw refusal;
 }
 
 export async function prepareChainTx(
@@ -861,6 +884,16 @@ export async function executeChainTx(
     const i = JSON.parse(r.intentJson) as ClientIntent;
     return i.kind === 'proposeAddSigner' && findCompanyCredentialOwner(deps.db, r.entityId, i.credentialAddress) === null;
   };
+  // The same for an anchor whose month was reopened after prepare checked it. A proposal is found by the id its snapshot
+  // was recorded with.
+  const booksGone = (r: ChainTxRow): ApiError | null => {
+    const i = JSON.parse(r.intentJson) as ClientIntent;
+    const snap = i.kind === 'proposeAnchor' ? getSnapshot(deps.db, i.snapshotId)
+      : i.kind === 'approve' || i.kind === 'executeMatured'
+        ? listSnapshotsByStatus(deps.db, r.entityId, 'PENDING_REVIEW').find((s) => s.proposalId === i.proposalId) ?? null
+        : null;
+    return snap === null ? null : booksRefusal(deps.db, snap);
+  };
   let handOver = true;
   await deps.mutex.run(row.entityId, async () => {
     // Read again now that the lock is held: while this call waited, a newer request of the same member may have
@@ -877,9 +910,14 @@ export async function executeChainTx(
         transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
         throw mismatch('the person this transaction would add as a signer is no longer a member of this company (or that credential was revoked); nothing was submitted');
       }
+      const refusal = booksGone(current);
+      if (refusal) {
+        transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
+        throw refusal;
+      }
       transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'SUBMITTED');
-    } else if (current.status !== 'SUBMITTED' || addTargetGone(current)) {
-      // Final meanwhile, or already handed over once for a target who is gone (it may have landed): not handed over
+    } else if (current.status !== 'SUBMITTED' || addTargetGone(current) || booksGone(current)) {
+      // Final meanwhile, or already handed over once for a target or books that are gone (it may have landed): not handed over
       // (again); the chain lookup below decides as usual.
       handOver = false;
     }

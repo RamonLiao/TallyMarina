@@ -252,16 +252,14 @@ describe('three-view consistency (TB / roll-forward / recon), same seed as Task 
     //      unit is coin minor (SUI registered at 0 decimals here, so "minor" == whole SUI), NOT
     //      the fiat minor used in (a). See PITFALL #2 above: this is deliberately never compared
     //      to the fiat-side anchors 80000/110000. ----
-    const breaks = collectBreaks(app._db, E, JUL);
-    const suiBreak = breaks.find((b) => b.wallet === '0xacme' && b.coinType === SUI)!;
-    expect(suiBreak).toBeDefined();
-    // Fixed anchor: 30 SUI bought, 75 disposed (50 + 25 across the two swaps), signed negative
-    // (net outflow from the wallet's held quantity).
-    expect(suiBreak.movementMinor).toBe('-45');
-    expect(suiBreak.computedMinor).toBe('-45'); // no recon fixture for 'e1' → opening defaults 0
+    const [suiJun, suiJul] = [JUN, JUL].map((p) =>
+      collectBreaks(app._db, E, p).find((b) => b.wallet === '0xacme' && b.coinType === SUI)!);
+    // Fixed anchors, each month its own: June disposed 50; July bought 30 and disposed 25.
+    expect([suiJun!.movementMinor, suiJul!.movementMinor]).toEqual(['-50', '5']);
+    expect([suiJun!.computedMinor, suiJul!.computedMinor]).toEqual(['-50', '5']); // no recon fixture for 'e1' → opening defaults 0
 
     const independentQtyFold = suiQtyMovementExOpening(app._db, E, ['open-sui']);
     expect(independentQtyFold).toBe(-45n);
-    expect(BigInt(suiBreak.movementMinor)).toBe(independentQtyFold);
+    expect(BigInt(suiJun!.movementMinor) + BigInt(suiJul!.movementMinor)).toBe(independentQtyFold);
   });
 });

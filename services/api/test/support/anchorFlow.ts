@@ -4,6 +4,7 @@ import { ApiError } from '../../src/http/errors.js';
 import { executeChainTx, getChainView, prepareChainTx, type ClientIntent } from '../../src/chain/chainService.js';
 import { insertSnapshot } from '../../src/store/snapshotStore.js';
 import { getEntity } from '../../src/store/entityStore.js';
+import { markLocked } from '../helpers/periods.js';
 import { makeHarness, type Harness, type Person } from './chainHarness.js';
 
 export const E = 'co-1';
@@ -53,8 +54,9 @@ export async function threePeople() {
   return { h, alice, bob, carol };
 }
 
-/** A FROZEN snapshot with real 32-byte hashes derived from its id. */
+/** A FROZEN snapshot of a locked month, with real 32-byte hashes derived from its id. */
 export function freeze(h: Harness, id: string, o: { seq?: number; periodId?: string; entityId?: string; status?: 'FROZEN' | 'ANCHORED' } = {}) {
+  markLocked(h.db, o.entityId ?? E, o.periodId ?? P);
   insertSnapshot(h.db, {
     id, entityId: o.entityId ?? E, periodId: o.periodId ?? P, manifestJson: '{}',
     manifestHash: sha(`m:${id}`), merkleRoot: sha(`r:${id}`), leafCount: 1, supersedesSeq: null, seq: o.seq ?? 1,

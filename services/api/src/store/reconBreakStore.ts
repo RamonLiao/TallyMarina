@@ -44,3 +44,13 @@ export function appendReconDispositionLog(db: Db, row: ReconBreakRow, prevState:
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(row.entityId, row.periodId, row.wallet, row.coinType, prevState, row.state, row.reasonCode, row.reasonNote, row.decidedBy, row.decidedAt);
 }
+
+/** Puts every decision of the month back to open. The log keeps what was decided, and who undid it. */
+export function undecideReconDispositions(db: Db, entityId: string, periodId: string, a: { by: string; at: number; note: string }): void {
+  for (const was of listReconDispositions(db, entityId, periodId)) {
+    if (was.state === 'open') continue;
+    const row: ReconBreakRow = { ...was, state: 'open', reasonCode: 'OTHER', reasonNote: a.note, decidedBy: a.by, decidedAt: a.at };
+    upsertReconDisposition(db, row);
+    appendReconDispositionLog(db, row, was.state);
+  }
+}

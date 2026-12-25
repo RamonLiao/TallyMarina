@@ -26,10 +26,11 @@ export interface MovementResult {
   control: Record<string, { debit: bigint; credit: bigint; legs: number }>;
 }
 
-export function walletAssetMovements(db: Db, entityId: string): MovementResult {
+/** What the month's own entries moved. */
+export function walletAssetMovements(db: Db, entityId: string, periodId: string): MovementResult {
   const byKey: Record<string, bigint> = {};
   const control: Record<string, { debit: bigint; credit: bigint; legs: number }> = {};
-  for (const r of listJournal(db, entityId)) {
+  for (const r of listJournal(db, entityId, periodId)) {
     const ev = getEvent(db, r.eventId);
     if (!ev) throw new Error(`recon: JE ${r.id} references missing event ${r.eventId}`);
     const rawEvent = JSON.parse(ev.rawJson) as { wallet?: string; eventType?: string };

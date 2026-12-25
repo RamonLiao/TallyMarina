@@ -87,6 +87,8 @@ export function openDb(path: string): Db {
     // Rows approved before joins were checked stay NULL (never back-filled).
     'ALTER TABLE reopen_request ADD COLUMN members_joined_json TEXT',
     'ALTER TABLE events ADD COLUMN event_time_original TEXT',
+    // Months locked before it was recorded stay NULL and follow the active policy.
+    'ALTER TABLE period_lock ADD COLUMN policy_version INTEGER',
   ];
   for (const m of MIGRATIONS) {
     try { db.exec(m); } catch (err) {
