@@ -70,7 +70,7 @@ class Company {
     await ok(this.c.post('prices', { coinType: USDC, asOf: last, price: cents(usdc) }), 201);
     await ok(this.c.revalue(month), 201);
   }
-  lock(month: string): void { lockThrough(this.db, C, month); }
+  lock(month: string): void { lockThrough(this.db, C, month, this.app._auth.now()); }
   ask(report: string, from?: string, to?: string) {
     const query = { ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
     return this.app.inject({ method: 'GET', url: `/entities/${C}/${report}`, query });

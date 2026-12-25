@@ -34,9 +34,12 @@ function parseFake(jwt: string): FakeJwt {
   return c;
 }
 
+/** Where every test app's clock starts. Helpers that need a "now" and have no app at hand take this one, never today. */
+export const TEST_NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
+
 export function makeFakeAuth(): FakeAuth {
   const realVerifier = makeSuiSignatureVerifier();
-  let now = Date.UTC(2026, 11, 5, 12, 0, 0);
+  let now = TEST_NOW;
   let failSig = false;
   return {
     idToken: {

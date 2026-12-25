@@ -20,7 +20,7 @@ let n = 0;
 export function monthsOf(app: TestApp, o: { first: string; timezone?: string }) {
   const db = app._db;
   insertEntity(db, { id: C, displayName: C, chainObjectId: null, originalPackageId: null });
-  withPeriods(db, C, o);
+  withPeriods(db, C, { ...o, now: app._auth.now() });
   registerTestAsset(db, C, SUI, 9);
   addTestMember(db, C);
 
