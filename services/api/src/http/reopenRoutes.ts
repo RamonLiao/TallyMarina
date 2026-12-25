@@ -8,7 +8,7 @@ import { commitActionSignature } from '../auth/actionSignature.js';
 import { REOPEN_REASON_CODES, type ReopenReasonCode } from '../periodLock/state.js';
 import { judgeSeparation } from '../periodLock/separation.js';
 import {
-  approveReopenRequest, closeReopenRequest, countMembers, createReopenRequest, listReopenRequests,
+  approveReopenRequest, closeReopenRequest, countMembers, createReopenRequest, joinedSinceLock, listReopenRequests,
   type Actor, type ReopenRequestRow,
 } from '../periodLock/reopenRequests.js';
 
@@ -61,8 +61,9 @@ export function registerReopenRoutes(app: FastifyInstance, deps: { db: Db; auth:
             requesterAccountId: open.requestedByAccount, approverAccountId: req.auth!.accountId,
             memberCount: countMembers(db, req.entityId!),
           }),
+          joinedSinceLock: joinedSinceLock(db, open, req.auth!.email),
         }
-      : { isRequester: false, approvalWouldBe: null };
+      : { isRequester: false, approvalWouldBe: null, joinedSinceLock: [] };
     return { requests: requests.map(toDTO), viewer };
   });
 

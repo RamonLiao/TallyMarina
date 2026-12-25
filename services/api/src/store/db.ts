@@ -50,6 +50,8 @@ export function openDb(path: string): Db {
     'ALTER TABLE period_lock ADD COLUMN reopen_request_id TEXT',
     'ALTER TABLE snapshots ADD COLUMN restatement_separation TEXT',
     'ALTER TABLE snapshots ADD COLUMN restatement_request_id TEXT',
+    // Rows approved before joins were checked stay NULL (never back-filled).
+    'ALTER TABLE reopen_request ADD COLUMN members_joined_json TEXT',
   ];
   for (const m of MIGRATIONS) {
     try { db.exec(m); } catch (err) {

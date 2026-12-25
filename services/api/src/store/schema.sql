@@ -419,5 +419,6 @@ CREATE TABLE IF NOT EXISTS reopen_request (
   reason_code TEXT NOT NULL, restatement_reason TEXT NOT NULL, affected_amount_estimate TEXT,
   requested_by_account TEXT NOT NULL REFERENCES account(id), requested_by TEXT NOT NULL, requested_at INTEGER NOT NULL,
   decided_by_account TEXT REFERENCES account(id), decided_by TEXT, decided_at INTEGER,
-  separation TEXT CHECK (separation IN ('SEPARATED','SINGLE_MEMBER')), members_removed_json TEXT);
+  separation TEXT CHECK (separation IN ('SEPARATED','SINGLE_MEMBER')), members_removed_json TEXT,
+  members_joined_json TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS reopen_request_open ON reopen_request(entity_id, period_id) WHERE status = 'OPEN';
