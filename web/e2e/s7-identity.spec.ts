@@ -10,6 +10,7 @@ import {
   API_URL, DEMO_MEMBER, blockedRequests, expect, externalWalletAddress, loginAs, prepare, signOut, test, walletCalls,
 } from './fixtures/auth';
 import { TEST_EXTERNAL_WALLET_NAME, TEST_GOOGLE_WALLET_NAME } from './fixtures/wallet';
+import { monthsOf } from './helpers';
 
 const WEB_URL = 'http://localhost:5173';
 const DEMO_ENTITY = 'acme:pilot-001';
@@ -150,11 +151,11 @@ test('a stranger cannot see the company', async ({ page, browser }) => {
  * Positive readiness marker per workspace: the workspace BODY's real content or its explicit empty state for a
  * company with no data. Keyed by nav label; the walk fails if the nav has a label that is not in this map.
  */
-const WORKSPACE_READY: Record<string, (main: Locator) => Locator> = {
-  Close: (m) => m.getByText('No revaluable positions in 2026-Q2.'),
+const WORKSPACE_READY: Record<string, (main: Locator, month: string) => Locator> = {
+  Close: (m, month) => m.getByText(`No revaluable positions in ${month}.`),
   Exceptions: (m) => m.getByRole('heading', { name: /Clear seas/ }),
-  Reconciliation: (m) => m.getByRole('heading', { name: /Books balanced/ }),
-  Audit: (m) => m.getByRole('heading', { name: /Clear seas/ }),
+  Reconciliation: (m, month) => m.getByRole('heading', { name: `Nothing to reconcile in ${month}` }),
+  Audit: (m, month) => m.getByRole('heading', { name: `No transactions in ${month}` }),
   Reports: (m) => m.getByText('No data for this period.'),
   Policy: (m) => m.getByText('ACTIVE POLICY'),
   Export: (m) => m.getByRole('heading', { name: 'Nothing to export' }),
@@ -185,12 +186,15 @@ test('C14: every workspace of a brand-new company shows content or an explicit e
   await createCompany(page, 'Walk Co');
   const main = page.getByRole('main');
 
+  const { entities } = (await apiJson<{ entities: Array<{ id: string; displayName: string }> }>(page, '/entities')).body;
+  const month = (await monthsOf(page, entities.find((e) => e.displayName === 'Walk Co')!.id)).activePeriodId;
+
   const labels = (await nav(page).getByRole('button').allInnerTexts()).map((l) => l.trim());
   expect(labels.length).toBeGreaterThanOrEqual(9);
   expect(labels.filter((l) => !(l in WORKSPACE_READY)), 'workspaces in the nav without a readiness marker in this test').toEqual([]);
   for (const label of labels) {
     await openWorkspace(page, label);
-    await expect(WORKSPACE_READY[label]!(main), `${label}: its content or empty state is shown`).toBeVisible();
+    await expect(WORKSPACE_READY[label]!(main, month), `${label}: its content or empty state is shown`).toBeVisible();
     await expect(main.getByRole('alert'), `${label} shows no alert`).toHaveCount(0);
     if (label === 'Exceptions') await shot(page, '06-empty-workspace-exceptions');
     if (label === 'Close') await shot(page, '05-empty-workspace-close');

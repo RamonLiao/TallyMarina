@@ -29,7 +29,7 @@ async function postOpeningJournal(page: import('@playwright/test').Page): Promis
   const entity = encodeURIComponent('acme:pilot-001');
   const ingest = await page.request.post(`${API_URL}/entities/${entity}/ingest`, { data: {} });
   expect(ingest.status()).toBe(200);
-  const rules = await page.request.post(`${API_URL}/entities/${entity}/run-rules`, { data: { periodId: '2026-Q2' } });
+  const rules = await page.request.post(`${API_URL}/entities/${entity}/run-rules`, { data: { periodId: '2026-06' } });
   expect(rules.status()).toBe(200);
   const journal = (await (await page.request.get(`${API_URL}/entities/${entity}/journal`)).json()) as { journal: unknown[] };
   expect(journal.journal.length, 'a journal entry exists for the demo company').toBeGreaterThan(0);
