@@ -1,73 +1,82 @@
-/*
- * AddressText — tokens only. The head shrinks and ends with an ellipsis (at least 8 characters stay),
- * the last 6 characters never shrink, so a short row reads 0x1a2b3c…9f3c1d.
- */
+/* AddressText — tokens only. */
 .addr {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-1);
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
 }
 
 .text {
-  display: inline-flex;
-  min-width: 14ch; /* 8 head characters + the 6 of the tail: below this the cell clips instead of overlapping Copy */
-  flex: 0 1 auto;
-}
-
-.head {
-  min-width: 8ch;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+/* The short form is for the eye only: selecting it picks up the whole value beside it. */
+.short {
+  user-select: none;
+  cursor: pointer;
 }
 
-.tail {
-  flex: none;
-}
-
+/* 24x24 to hit; the negative margin keeps the line as high as its text. */
 .copy {
   flex: none;
   display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-block: -4px;
   padding: 0;
   border: 0;
+  border-radius: var(--radius-sm);
   background: none;
-  font-family: var(--font-body);
-  font-size: var(--text-xs);
-  font-weight: 500;
   color: var(--ink-soft);
   cursor: pointer;
 }
-/* Reserves the width of the longest text, so "Copied" / "Copy failed" never shift the row. */
-.copy::after {
-  content: 'Copy failed';
-  height: 0;
-  overflow: hidden;
-  visibility: hidden;
-}
 .copy:hover {
-  text-decoration: underline;
+  color: var(--ink);
 }
 .copy:focus-visible {
   outline: 2px solid var(--brass);
-  outline-offset: 2px;
+  outline-offset: 0;
 }
-.copy--ok {
+.copy[data-state='copied'] {
   color: var(--credit);
 }
-.copy--fail {
+.copy[data-state='failed'] {
   color: var(--debit);
 }
 
-/* In a stacked table too narrow for address + Copy side by side (about 320px wide screens), Copy drops under the address. */
-@container (max-width: 269.98px) {
-  .addr {
-    flex-wrap: wrap;
-  }
-  .text {
-    flex-basis: 100%;
-  }
+/* The float. Its padding is the visual gap: there is no dead strip between text and bubble, so the pointer
+   can travel onto it. */
+.float {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 300;
+  width: max-content;
+  max-width: min(92vw, 420px);
+  padding: 4px 0;
+  animation: float-in 120ms ease-out;
+}
+.bubble {
+  display: block;
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-base);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@keyframes float-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .float { animation: none; }
 }

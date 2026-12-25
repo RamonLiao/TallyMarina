@@ -28,8 +28,9 @@ it('renders Unverified for an address without attestation and Verified with one,
   ]);
   expect(await screen.findByText('Unverified')).toBeInTheDocument();
   expect(screen.getByText('Verified')).toBeInTheDocument();
-  // The address is split into a head and a tail span: the whole address element still reads as the full address.
-  expect(screen.getByTitle(A1).textContent).toBe(A1);
+  // Shown short to the eye only; the whole address is still text for assistive technology and select-and-copy.
+  expect(screen.getAllByText(A1)[0]).toHaveClass('sr-only');
+  expect(screen.getAllByText(`${A1.slice(0, 6)}…${A1.slice(-4)}`)[0]).toHaveAttribute('aria-hidden', 'true');
   expect(screen.getAllByText('me@x.co')).toHaveLength(2); // added-by
   expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument();
 });
@@ -42,7 +43,7 @@ it('marks a non-canonical (legacy demo) address as unverifiable and shows it ver
 
 it('does not flag a canonical address as legacy', async () => {
   setup([row({})]);
-  await screen.findByTitle(A1);
+  await screen.findByText(A1);
   expect(screen.queryByText(/Legacy demo address/)).not.toBeInTheDocument();
 });
 
