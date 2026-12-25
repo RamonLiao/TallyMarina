@@ -11,6 +11,8 @@ import { buildChainApp } from '../support/chainApp.js';
 import type { FakeChain } from '../support/fakeChain.js';
 import { encodeReconBreakId } from '../../src/reconciliation/breakId.js';
 import { addMember } from '../../src/store/tenancyStore.js';
+import { getEntity } from '../../src/store/entityStore.js';
+import { getSnapshot } from '../../src/store/snapshotStore.js';
 
 const MAY = '2026-05';
 let app: TestApp;
@@ -160,4 +162,93 @@ it('a month locked again with the same books can still be anchored by the waitin
   await ok(decideBreak());
   await ok(c.lock(MAY));
   expect((await chainTx(bob, { kind: 'approve', proposalId })).anchor).toMatchObject({ seq: 1 });
+});
+
+const count = (table: string) => (app._db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE entity_id = ?`).get(C) as { n: number }).n;
+/** Bob hands in what he prepared while May was locked. It must not reach the sponsor, nor be recorded. */
+async function refusedAtHandOver(bob: Who, digest: string, code: string): Promise<void> {
+  const executed = fake.executeCalls;
+  expect(answer(await execute(bob, digest))).toEqual([409, code]);
+  expect([fake.executeCalls, count('anchors')]).toEqual([executed, 0]);
+  expect(app._db.prepare('SELECT status FROM chain_tx WHERE digest = ?').get(digest)).toEqual({ status: 'NOT_LANDED' });
+}
+
+// The chain compares ids as numbers, the database as text: "07" and "7" are one proposal there and two here.
+it('C5b: writing the proposal id with leading zeros does not get an approval past the reopening', async () => {
+  const { bob, proposalId } = await anchorWaits();
+  const digest = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId: `0${proposalId}` })));
+  await reopenMay(bob);
+  await refusedAtHandOver(bob, digest, 'PERIOD_NOT_LOCKED');
+});
+
+it('a padded id is stored as the canonical one, so asking again replaces the first request', async () => {
+  const { bob, proposalId } = await anchorWaits();
+  const first = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId: `00${proposalId}` })));
+  const second = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId })));
+  const row = (digest: string) => app._db.prepare('SELECT status, intent_json FROM chain_tx WHERE digest = ?').get(digest);
+  const intent_json = JSON.stringify({ kind: 'approve', proposalId });
+  expect([row(first), row(second)]).toEqual([{ status: 'NOT_LANDED', intent_json }, { status: 'AWAITING_SIGNATURE', intent_json }]);
+});
+
+/** Bob can approve either of two live proposals with May's content, both made straight on chain: neither is linked to the snapshot. */
+async function twoUnlinkedProposals(): Promise<{ bob: Who; proposalId: string; snapshotId: string }> {
+  await chainTx(app.session, { kind: 'createChain' });
+  const bob = await loginAs(app, { email: 'bob@corp.test' });
+  addMember(app._db, C, bob.accountId, 1);
+  await chainTx(app.session, { kind: 'proposeAddSigner', credentialAddress: bob.signer.address });
+  const { id } = await mayFrozen();
+  const snap = getSnapshot(app._db, id)!;
+  const chainObjectId = getEntity(app._db, C)!.chainObjectId!;
+  for (let i = 0; i < 2; i++) {
+    const { outcome } = await fake.direct(app.session.signer.address, {
+      kind: 'proposeAnchor', chainObjectId, baseSeq: 0n, args: {
+        manifestHash: Buffer.from(snap.manifestHash.replace(/^0x/, ''), 'hex'), merkleRoot: Buffer.from(snap.merkleRoot.replace(/^0x/, ''), 'hex'),
+        periodId: new TextEncoder().encode(MAY), supersedesSeq: 0n,
+      },
+    });
+    expect(outcome.status).toBe('success');
+  }
+  expect(await bobMayApprove(bob)).toEqual([true, true]); // the read reconciles
+  expect(getSnapshot(app._db, id)).toMatchObject({ status: 'FROZEN', proposalId: null });
+  return { bob, snapshotId: id, proposalId: fake.stateOf(chainObjectId).proposals[0]!.id.toString() };
+}
+
+it('C5b: an approval of a proposal no snapshot is linked to is refused after the reopening too', async () => {
+  const { bob, proposalId } = await twoUnlinkedProposals();
+  const digest = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId })));
+  await reopenMay(bob);
+  await refusedAtHandOver(bob, digest, 'PERIOD_NOT_LOCKED');
+});
+
+// Fail closed. Neither row can be written by this version; both say "this may anchor, and I cannot tell what".
+it.each([
+  ['its snapshot is not known', 'UPDATE chain_tx SET snapshot_id = NULL WHERE digest = ?'],
+  ['it was prepared before the record said what it is about', 'UPDATE chain_tx SET can_anchor = NULL, snapshot_id = NULL WHERE digest = ?'],
+])('an approval is not handed over when %s, even with May still locked', async (_name, sql) => {
+  const { bob, proposalId } = await anchorWaits();
+  const digest = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId })));
+  app._db.prepare(sql).run(digest);
+  await refusedAtHandOver(bob, digest, 'INTENT_STATE_MISMATCH');
+});
+
+it('an anchor approval prepared and handed in while May stays locked goes through, padded id or not', async () => {
+  const { bob, proposalId } = await anchorWaits();
+  const digest = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId: `0${proposalId}` })));
+  expect((await ok(execute(bob, digest))).json()).toMatchObject({ status: 'SUCCEEDED', anchor: { seq: 1 } });
+  expect(count('anchors')).toBe(1);
+});
+
+it('after a reopening signers can still be changed and the stale proposal withdrawn', async () => {
+  const { bob, proposalId } = await anchorWaits();
+  const carol = await loginAs(app, { email: 'carol@corp.test' });
+  addMember(app._db, C, carol.accountId, 1);
+  const { chain } = await chainTx(app.session, { kind: 'proposeAddSigner', credentialAddress: carol.signer.address });
+  const addCarol = chain.proposals.find((p) => p.id !== proposalId)!.id;
+  const approval = digestOf(await ok(prepare(bob, { kind: 'approve', proposalId: addCarol })));
+  const withdrawal = digestOf(await ok(prepare(app.session, { kind: 'withdraw', proposalId })));
+  await reopenMay(bob);
+  expect((await ok(execute(bob, approval))).json()).toMatchObject({ status: 'SUCCEEDED' });
+  expect((await ok(execute(app.session, withdrawal))).json()).toMatchObject({ status: 'SUCCEEDED' });
+  const state = fake.stateOf(getEntity(app._db, C)!.chainObjectId!);
+  expect([state.signers.length, state.proposals.length]).toEqual([3, 0]);
 });

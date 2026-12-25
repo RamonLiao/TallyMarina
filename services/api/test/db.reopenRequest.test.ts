@@ -42,6 +42,7 @@ describe('separation columns on an existing database', () => {
       for (const [t, c] of [
         ['period_lock', 'reopen_separation'], ['period_lock', 'reopen_request_id'], ['period_lock', 'policy_version'],
         ['snapshots', 'restatement_separation'], ['snapshots', 'restatement_request_id'],
+        ['chain_tx', 'can_anchor'], ['chain_tx', 'snapshot_id'],
       ]) old.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
       old.prepare(
         `INSERT INTO period_lock (entity_id, period_id, status, reopen_count, requested_by, approved_by)
@@ -61,6 +62,7 @@ describe('separation columns on an existing database', () => {
         .toEqual({ ...before, reopen_separation: null, reopen_request_id: null, policy_version: null });
       expect(db.prepare('SELECT * FROM snapshots').get())
         .toEqual({ ...snapshotBefore, restatement_separation: null, restatement_request_id: null });
+      expect(db.prepare('SELECT can_anchor, snapshot_id FROM chain_tx').all()).toEqual([]);
       insertRequest(db, 'ror_1', 'OPEN');
       expect(() => insertRequest(db, 'ror_2', 'OPEN')).toThrow(/UNIQUE constraint failed/);
       db.close();

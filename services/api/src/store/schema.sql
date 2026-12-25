@@ -423,7 +423,9 @@ CREATE TABLE IF NOT EXISTS chain_tx (
   status TEXT NOT NULL CHECK (status IN ('AWAITING_SIGNATURE','SUBMITTED','SUCCEEDED','ABORTED','NOT_LANDED')),
   abort_code TEXT,
   created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  can_anchor INTEGER,  -- 1 = landing can put a snapshot on chain, 0 = it cannot, NULL = prepared before this was recorded
+  snapshot_id TEXT     -- the snapshot it can anchor, resolved when it was prepared; NULL unless can_anchor = 1
 );
 CREATE INDEX IF NOT EXISTS chain_tx_entity ON chain_tx(entity_id, created_at);
 CREATE INDEX IF NOT EXISTS chain_tx_account ON chain_tx(account_id, created_at);

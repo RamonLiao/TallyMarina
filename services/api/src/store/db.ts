@@ -89,6 +89,9 @@ export function openDb(path: string): Db {
     'ALTER TABLE events ADD COLUMN event_time_original TEXT',
     // Months locked before it was recorded stay NULL and follow the active policy.
     'ALTER TABLE period_lock ADD COLUMN policy_version INTEGER',
+    // Transactions prepared before it was recorded stay NULL; an approval among them has to be prepared again.
+    'ALTER TABLE chain_tx ADD COLUMN can_anchor INTEGER',
+    'ALTER TABLE chain_tx ADD COLUMN snapshot_id TEXT',
   ];
   for (const m of MIGRATIONS) {
     try { db.exec(m); } catch (err) {

@@ -138,7 +138,7 @@ function normAddr(raw: string, what: string): string {
   try { return normalizeAddress(raw); } catch { throw validation(`${what} is not a valid Sui address`); }
 }
 
-/** Validates and NORMALISES (addresses) an intent from outside; the result is also what is stored and compared. */
+/** Validates and NORMALISES (addresses, proposal ids) an intent from outside; the result is also what is stored and compared. */
 export function parseClientIntent(raw: unknown): ClientIntent {
   const r = intentSchema.safeParse(raw);
   if (!r.success) throw validation(`invalid intent: ${r.error.issues[0]?.message ?? 'malformed'}`);
@@ -149,7 +149,8 @@ export function parseClientIntent(raw: unknown): ClientIntent {
     case 'proposeSetThresholds': return { kind: i.kind, admin: i.admin, anchor: i.anchor };
     case 'createChain': return { kind: i.kind };
     case 'proposeAnchor': return { kind: i.kind, snapshotId: i.snapshotId };
-    default: return { kind: i.kind, proposalId: i.proposalId };
+    // The one decimal form the database holds: "07" would find the proposal on chain and miss it in every text comparison.
+    default: return { kind: i.kind, proposalId: BigInt(i.proposalId).toString() };
   }
 }
 
@@ -438,7 +439,11 @@ function assertCanPropose(state: ChainState, member: string): void {
   }
 }
 
-interface Planned { chainIntent: ChainIntent; stored: ClientIntent }
+interface Planned {
+  chainIntent: ChainIntent; stored: ClientIntent;
+  /** Set when landing can put a snapshot on chain: which one (null = could not be told). Decided from the chain's proposal. */
+  anchors?: { snapshotId: string | null };
+}
 
 function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: string, intent: ClientIntent, state: ChainState | null): Planned {
   if (intent.kind === 'createChain') {
@@ -489,21 +494,23 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
         if (e instanceof AnchorError) throw new ApiError(400, e.code, e.message);
         throw e;
       }
-      return { stored: intent, chainIntent: { kind: 'proposeAnchor', chainObjectId, args, baseSeq: st.seq } };
+      return { stored: intent, chainIntent: { kind: 'proposeAnchor', chainObjectId, args, baseSeq: st.seq }, anchors: { snapshotId: snap.id } };
     }
     default: {
       const p = findProposal(st, intent.proposalId);
+      let anchors: Planned['anchors'];
       if (intent.kind === 'approve' || intent.kind === 'executeMatured') {
         // The two intents that can execute a proposal: sponsor only what the database holds (ids are never reused, content
         // is immutable, so what is checked here is what the chain executes), before anything is sponsored.
         const refusal = executionRefusal(deps.db, ent.id, p);
         if (refusal) throw refusal;
+        if (p.action.kind === 'anchor') anchors = { snapshotId: snapshotFor(deps.db, ent.id, p.action, p.id)?.id ?? null };
       }
       const f = proposalFacts(st, p, nowMs);
       const pw = powers(st, p, f, [sender], nowMs);
       const need = { approve: pw.canApprove, withdraw: pw.canWithdraw, veto: pw.canVeto, executeMatured: pw.canExecute, prune: pw.canPrune }[intent.kind];
       if (!need) throw mismatch(`${intent.kind} would not be accepted for proposal ${intent.proposalId} in its current state`);
-      return { stored: intent, chainIntent: { kind: intent.kind, chainObjectId, proposalId: BigInt(intent.proposalId) } };
+      return { stored: intent, chainIntent: { kind: intent.kind, chainObjectId, proposalId: BigInt(intent.proposalId) }, ...(anchors ? { anchors } : {}) };
     }
   }
 }
@@ -579,6 +586,7 @@ export async function prepareChainTx(
           digest: sponsored.digest, entityId: a.entityId, accountId: a.accountId, sender, intentJson,
           status: 'AWAITING_SIGNATURE', abortCode: null, createdAt: now.toISOString(),
           expiresAt: new Date(now.getTime() + deps.cfg.chainTxTtlSeconds * 1000).toISOString(),
+          canAnchor: plan.anchors !== undefined, snapshotId: plan.anchors?.snapshotId ?? null,
         });
       })();
     } finally { release(accKey); release(entKey); }
@@ -855,7 +863,7 @@ async function completedByAnother(deps: ChainDeps, row: ChainTxRow): Promise<Cha
   if (state.proposals.some((p) => p.id === id) || state.lastAnchor?.proposalId !== id) return null;
   await reconcileEntity(deps, row.entityId, state);
   const ent = getEntity(deps.db, row.entityId)!;
-  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorOriginalPackageId).find((a) => a.proposalId === intent.proposalId && a.seq === Number(state.seq));
+  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorOriginalPackageId).find((a) => a.proposalId === id.toString() && a.seq === Number(state.seq));
   if (!done) return null;
   return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: toAnchorDTO(done, deps.cfg.anchorOriginalPackageId) };
 }
@@ -884,15 +892,17 @@ export async function executeChainTx(
     const i = JSON.parse(r.intentJson) as ClientIntent;
     return i.kind === 'proposeAddSigner' && findCompanyCredentialOwner(deps.db, r.entityId, i.credentialAddress) === null;
   };
-  // The same for an anchor whose month was reopened after prepare checked it. A proposal is found by the id its snapshot
-  // was recorded with.
+  // The same for an anchor whose month was reopened after prepare checked it: asked about the snapshot prepare recorded, not
+  // looked up again. What cannot be told is refused; a transaction that cannot anchor (a signer change, a withdrawal) never is.
   const booksGone = (r: ChainTxRow): ApiError | null => {
-    const i = JSON.parse(r.intentJson) as ClientIntent;
-    const snap = i.kind === 'proposeAnchor' ? getSnapshot(deps.db, i.snapshotId)
-      : i.kind === 'approve' || i.kind === 'executeMatured'
-        ? listSnapshotsByStatus(deps.db, r.entityId, 'PENDING_REVIEW').find((s) => s.proposalId === i.proposalId) ?? null
-        : null;
-    return snap === null ? null : booksRefusal(deps.db, snap);
+    if (r.canAnchor === null) {
+      const { kind } = JSON.parse(r.intentJson) as ClientIntent;
+      return ['proposeAnchor', 'approve', 'executeMatured'].includes(kind)
+        ? mismatch('this transaction was prepared by an earlier version of the service; prepare it again') : null;
+    }
+    if (!r.canAnchor) return null;
+    const snap = r.snapshotId === null ? null : getSnapshot(deps.db, r.snapshotId);
+    return snap === null ? mismatch('the snapshot this transaction would anchor cannot be found; prepare it again') : booksRefusal(deps.db, snap);
   };
   let handOver = true;
   await deps.mutex.run(row.entityId, async () => {
