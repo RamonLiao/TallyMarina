@@ -1,9 +1,9 @@
 /**
- * A month that could become impossible to close.
+ * Two ways a month could become impossible to close, or its figures wrong without an error.
  * WHY: months lock in order, so one month that cannot be locked stops the whole company. Every expected amount below is
  * units times price written out in the test; nothing is computed with the product's own helpers.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { LightMyRequestResponse } from 'fastify';
 import type { Db } from '../../src/store/db.js';
 import { buildTestApp, type TestApp } from '../helpers/app.js';
@@ -11,6 +11,7 @@ import { C, monthsOf, SUI, type Months } from '../helpers/month.js';
 import { registerTestAsset } from '../helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../../src/assets/normalize.js';
 import { setAiSuggestion } from '../../src/store/eventStore.js';
+import { insertLotMovement } from '../../src/store/lotMovementStore.js';
 import { encodeReconBreakId } from '../../src/reconciliation/breakId.js';
 import { collectBreaks } from '../../src/reconciliation/collect.js';
 import type { RollForward } from '../../src/reports/rollForward.js';
@@ -256,5 +257,151 @@ describe('a lot sold completely, then the month revalued again', () => {
     await co.lock('2026-06');
     await co.revalue('2026-07', 8);
     await co.lock('2026-07');
+  });
+});
+
+describe('two lots cannot share one id across wallets or coins', () => {
+  // Movements are kept per wallet and coin, valuations per lot id. Under one id the two lots would read each other's rows.
+  const REASON = 'LOT_ID_USED_IN_ANOTHER_WALLET_OR_COIN';
+  const SAME = { txDigest: 'SAME', eventIndex: 0 };
+  const receipt = (units: number, over: Record<string, unknown> = {}) => ({ ...SAME, quantityMinor: minor(units), ...over });
+
+  /** Posting it is refused: no error, nothing written, and the reason is in the exception list, where it blocks the close. */
+  async function refused(co: Company, month: string, id: string): Promise<void> {
+    const before = co.books();
+    expect((await ok(co.c.runRules(month))).json()).toMatchObject({ posted: 0, skipped: 1 });
+    expect(co.books()).toEqual(before);
+    expect(co.status(id)).toBe('AUTO');
+    expect(await co.reasons(month)).toEqual([[id, REASON]]);
+    expect((await co.c.light(month, 'classification')).status).toBe('red');
+  }
+  const dismiss = (co: Company, month: string, id: string) => ok(co.app.inject({
+    method: 'POST', url: `/exceptions/${encodeURIComponent(`RULES_FAILED:${id}`)}/disposition`,
+    payload: { periodId: month, state: 'dismissed', reasonCode: 'DUPLICATE_CONFIRMED' },
+  }));
+
+  /** 10 units at 10 in the first wallet; 100 at 5 in the second arrive under the same id. `again`: they are sent once more with their own. */
+  async function twoWallets(basis: Basis, again: boolean): Promise<Company> {
+    const co = await Company.open(basis);
+    await co.priceDay('2026-05', 10);
+    await co.post('2026-05', receipt(10));
+    await co.priceDay('2026-05', 5);
+    const id = await co.queue('2026-05', receipt(100, { wallet: B }));
+    await refused(co, '2026-05', id);
+    await dismiss(co, '2026-05', id);
+    if (again) await co.post('2026-05', receipt(100, { wallet: B, eventIndex: 1 }));
+    expect(co.ledger()).toBe(again ? 600n : 100n);
+    return co;
+  }
+
+  // What the ledger carries at the end: the ten alone, and together with the hundred once those are posted.
+  // At cost the hundred (5 each) are never written down at 8 or 7; at fair value they are worth the price.
+  const SEQUENCES: Record<string, { may: number; sell: number; june: number | null; alone: number; both: (b: Basis) => number }> = {
+    'both below cost in the first run': { may: 4, sell: 0, june: null, alone: 10 * 4, both: () => 110 * 4 },
+    'written down in May, fifty of the other sold in June, the price stands still': {
+      may: 8, sell: 50, june: 8, alone: 10 * 8, both: (b) => (b === 'GAAP_FV' ? 60 * 8 : 10 * 8 + 50 * 5) }, // 330
+    'written down in May and again in June': {
+      may: 8, sell: 0, june: 7, alone: 10 * 7, both: (b) => (b === 'GAAP_FV' ? 110 * 7 : 10 * 7 + 100 * 5) }, // 570
+    'written down in May and again in June, five of the other sold': {
+      may: 8, sell: 5, june: 7, alone: 10 * 7, both: (b) => (b === 'GAAP_FV' ? 105 * 7 : 10 * 7 + 95 * 5) }, // 545
+  };
+  const cases = BASES.flatMap((basis) => Object.keys(SEQUENCES).flatMap((name) => [false, true].map((again) => [basis, name, again] as const)));
+  it.each(cases)('%s: %s (sent again with its own index: %s)', async (basis, name, again) => {
+    const { may, sell, june, alone, both } = SEQUENCES[name]!;
+    const co = await twoWallets(basis, again);
+    const agree = (amount: number) => {
+      expect(co.ledger()).toBe(BigInt(amount));
+      expect(co.perLot().reduce((s, x) => s + x, 0n)).toBe(BigInt(amount));
+    };
+    await co.revalue('2026-05', may);
+    if (june !== null) {
+      await co.lock('2026-05'); // the refused event, once dismissed, does not hold the month
+      if (sell > 0 && again) await co.sell('2026-06', sell, B);
+      await co.revalue('2026-06', june);
+    }
+    agree(again ? both(basis) : alone);
+    await co.lock(june === null ? '2026-05' : '2026-06');
+  });
+
+  it('two coins of one transaction, in one wallet', async () => {
+    const co = await Company.open('IFRS_COST');
+    await co.priceDay('2026-05', 10);
+    await co.post('2026-05', receipt(10));
+    await refused(co, '2026-05', await co.queue('2026-05', { ...SAME, coinType: USDC, assetDecimals: 0, quantityMinor: '20' }));
+    expect(co.ledger(USDC)).toBe(0n);
+  });
+
+  it('two gas rebates in two wallets', async () => {
+    const co = await Company.open('IFRS_COST');
+    await co.priceDay('2026-05', 10);
+    const rebate = receipt(10, { eventType: 'GAS_FEE', economicPurpose: 'NETWORK_FEE_REBATE' });
+    await co.post('2026-05', rebate);
+    await refused(co, '2026-05', await co.queue('2026-05', { ...rebate, wallet: B }));
+  });
+
+  it('two opening lots with one payload id in two wallets', async () => {
+    const co = await Company.open('IFRS_COST');
+    await co.opening(10, 100, { eventId: 'row-1' });
+    await refused(co, '2026-05', await co.queue('2026-05', openingLot(100, 500, { eventId: 'row-1', wallet: B })));
+    expect(co.ledger()).toBe(100n);
+  });
+
+  it('a swap with the digest and index of the receipt it sells', async () => {
+    const co = await Company.open('IFRS_COST');
+    await co.priceDay('2026-05', 10);
+    await co.post('2026-05', receipt(10));
+    await refused(co, '2026-05', await co.queue('2026-05', { ...sale(10, A), ...SAME }));
+    expect(co.ledger()).toBe(100n);
+  });
+
+  it('the other lot is sold out: its id is still taken', async () => {
+    const co = await Company.open('IFRS_COST');
+    await co.priceDay('2026-05', 10);
+    await co.post('2026-05', receipt(10));
+    await co.sell('2026-05', 10);
+    await refused(co, '2026-05', await co.queue('2026-05', receipt(10, { wallet: B })));
+  });
+
+  it('a second arrival in the same wallet and coin still posts', async () => {
+    const co = await Company.open('IFRS_COST');
+    await co.priceDay('2026-05', 10);
+    await co.post('2026-05', receipt(10));
+    await co.post('2026-05', receipt(20));
+    expect(co.ledger()).toBe(300n);
+    expect(co.perLot()).toEqual([300n]);
+  });
+
+  it('is asked in the write itself: a lot that lands just before it still refuses the arrival', async () => {
+    let landings = 0;
+    for (let nth = 1; ; nth++) {
+      const co = await Company.open('IFRS_COST');
+      await co.priceDay('2026-05', 10);
+      await co.post('2026-05', { quantityMinor: minor(1) });
+      const posted = co.db.prepare("SELECT id FROM events WHERE entity_id = ? AND status = 'POSTED'").get(C) as { id: string };
+      const id = await co.queue('2026-05', receipt(100, { wallet: B }));
+      const real = co.db.transaction.bind(co.db);
+      let started = 0;
+      let landed = false;
+      vi.spyOn(co.db, 'transaction').mockImplementation(((fn: (...a: unknown[]) => unknown) => {
+        const t = real(fn);
+        return (...args: unknown[]) => {
+          if (!landed && !co.db.inTransaction && ++started === nth) {
+            landed = true;
+            insertLotMovement(co.db, {
+              id: 'other', entityId: C, eventId: posted.id, jeId: null, lotId: 'R-SAME-0', lotSeq: 'x', periodId: '2026-05', coinType: SUI,
+              wallet: A, deltaQtyMinor: '1', deltaCostMinor: '0', costBasisMethod: 'FIFO', policySetVersion: '1', idempotencyKey: 'other',
+            });
+          }
+          return t(...args);
+        };
+      }) as never);
+      const r = await ok(co.c.runRules('2026-05'));
+      vi.restoreAllMocks();
+      if (!landed) { expect(co.status(id)).toBe('POSTED'); break; } // past the last one: nothing was in the way
+      landings += 1;
+      expect(r.json(), `before transaction ${nth}`).toMatchObject({ posted: 0, skipped: 1 });
+      expect(await co.reasons('2026-05')).toEqual([[id, REASON]]);
+    }
+    expect(landings).toBeGreaterThan(0);
   });
 });
