@@ -180,5 +180,5 @@ Branch：`feat/joined-after-lock`（自 main `1febe2c`）。計畫：`docs/super
 - B2 鎖帳後加入的人申請、原成員核准 → 名單含申請人；申請人在核准前離開也一樣。
 - B3 鎖帳前加入的人不列；沒參與這張單的新成員不列。
 - B4 已有 `reopen_request` 的舊資料庫啟動後列不變、新欄位為 NULL。
-- B5 畫面：歷史列與核准確認框出現名單；`null` 與 `[]` 都不顯示該行。
+- B5 畫面：歷史列與核准確認框出現名單；`[]` 不顯示該行；已核准但值為 `null` 的舊紀錄顯示 `Joins after the lock were not recorded`（2026-12-25 修訂，使用者核可：原本兩者都不顯示，查帳的人分不出「沒查」和「查過沒有」）。
 - B6 上列每個攻擊向量至少一個測試；api、web 全量綠、typecheck 0、build 0；e2e 不多於已知的 4 條紅。

@@ -250,6 +250,9 @@ function HistoryList({ rows }: { rows: ReopenRequestDTO[] }) {
           {!!r.membersJoinedSinceLock?.length && (
             <p className="reopen-text">Joined after the lock: {r.membersJoinedSinceLock.join(', ')}</p>
           )}
+          {r.status === 'APPROVED' && r.membersJoinedSinceLock === null && (
+            <p className="reopen-text">Joins after the lock were not recorded</p>
+          )}
           {!!r.membersRemovedSinceLock?.length && (
             <p className="reopen-text">Members removed since the lock: {r.membersRemovedSinceLock.join(', ')}</p>
           )}

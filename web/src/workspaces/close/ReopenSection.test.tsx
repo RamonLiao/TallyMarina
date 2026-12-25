@@ -300,13 +300,17 @@ describe('ReopenSection', () => {
       approved({ id: '1', membersJoinedSinceLock: ['b@x.test'] }),
       approved({ id: '2', membersJoinedSinceLock: [] }),
       approved({ id: '3', membersJoinedSinceLock: null }),
+      row({ id: '4', status: 'DECLINED', decidedBy: 'd@x.test', decidedAt: 1 }),
     ]);
     renderSection({ status: 'OPEN', reopenCount: 3 });
     await screen.findByRole('heading', { name: 'Reopen history' });
-    const [named, nobody, unrecorded] = screen.getAllByRole('listitem');
+    const [named, nobody, unrecorded, declined] = screen.getAllByRole('listitem');
     expect(named).toHaveTextContent('Joined after the lock: b@x.test');
     expect(nobody).not.toHaveTextContent('Joined after the lock');
     expect(unrecorded).not.toHaveTextContent('Joined after the lock');
+    // WHY: an approval from before joins were tracked must not read like one that was checked and found clean.
+    expect(unrecorded).toHaveTextContent('Joins after the lock were not recorded');
+    for (const li of [named, nobody, declined]) expect(li).not.toHaveTextContent('not recorded');
   });
 
   it('says before signing that the record will name a newcomer', async () => {
