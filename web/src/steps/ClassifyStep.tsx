@@ -1,5 +1,6 @@
 import { useEntityCtx } from '../app/EntityContext';
 import { useEvents, useClassify } from '../api/hooks';
+import { CoinText } from '../components/ui/CoinText';
 import { ConfidenceBar } from '../components/data/ConfidenceBar';
 import { CLASSIFY_THRESHOLD } from '../lib/constants';
 
@@ -35,8 +36,8 @@ export function ClassifyStep() {
               gap: 'var(--s-4)', padding: 'var(--s-3) 0', borderTop: '1px solid var(--paper-line)', minHeight: 44,
             }}
           >
-            {/* Takes what the bar leaves; under 320px the bar drops below. The fields wrap one by one; a 66-character
-                coinType breaks inside its field instead of widening the row. */}
+            {/* Takes what the bar leaves; under 320px the bar drops below. The fields wrap one by one; a long value
+                breaks inside its field instead of widening the row. */}
             <div style={{ flex: '1 1 min(320px, 100%)', minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 'var(--s-3)', overflowWrap: 'anywhere' }}>
               <span className="mono" style={{ fontSize: 'var(--text-base)' }}>{e.id}</span>
               {/* Safe normalized field access — carry from Task 7 */}
@@ -45,7 +46,8 @@ export function ClassifyStep() {
               </span>
               {(e.normalized?.amount != null || e.normalized?.coinType != null) && (
                 <span className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-soft)' }}>
-                  {String(e.normalized?.amount ?? '—')} {String(e.normalized?.coinType ?? '—')}
+                  {String(e.normalized?.amount ?? '—')}{' '}
+                  {e.normalized?.coinType != null ? <CoinText coinType={String(e.normalized.coinType)} /> : '—'}
                 </span>
               )}
               {e.ai && (

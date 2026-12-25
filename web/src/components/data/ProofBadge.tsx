@@ -2,8 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useAnchors } from '../../api/hooks';
 import { resolveProofState, type ProofState } from '../../lib/proofVerify';
-
-function shortHex(h: string) { return h.length > 16 ? `${h.slice(0, 8)}…${h.slice(-6)}` : h; }
+import { shortHash } from '../../lib/shortId';
 
 export function ProofBadge({ leafHash, idempotencyKey, lineageHash, entityId }: {
   leafHash: string; idempotencyKey: string; lineageHash: string; entityId: string;
@@ -22,8 +21,8 @@ export function ProofBadge({ leafHash, idempotencyKey, lineageHash, entityId }: 
 
   return (
     <div className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--austere-mono)', marginTop: 'var(--s-3)' }}>
-      <div style={{ color: 'var(--austere-dim)' }}>lineageHash {shortHex(lineageHash)}</div>
-      <div style={{ color: 'var(--austere-dim)' }}>leafHash {shortHex(leafHash)}</div>
+      <div style={{ color: 'var(--austere-dim)' }}>lineageHash {shortHash(lineageHash)}</div>
+      <div style={{ color: 'var(--austere-dim)' }}>leafHash {shortHash(leafHash)}</div>
       {state === null && <div style={{ color: 'var(--austere-dim)' }}>verifying proof in browser…</div>}
       {state?.kind === 'verified-onchain' && (
         <div style={{ color: 'var(--aqua-bright)' }}>

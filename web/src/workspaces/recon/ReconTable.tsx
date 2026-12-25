@@ -4,13 +4,8 @@ import { computeBreak } from '../../lib/reconBreak';
 // Extracted to web/src/lib/fmtMinor.ts (Task 12 — shared with the revaluation trial table).
 // Re-exported below so existing callers/tests importing from ReconTable keep working.
 import { fmtMinor } from '../../lib/fmtMinor';
+import { coinSymbol, shortAddress } from '../../lib/shortId';
 export { fmtMinor };
-
-const SYMBOLS: Record<string, string> = {
-  '0x2::sui::SUI': 'SUI', '0xbeef::usdc::USDC': 'USDC', '0xcafe::weth::WETH': 'WETH', '0xdead::usdt::USDT': 'USDT',
-};
-function symbol(coinType: string): string { return SYMBOLS[coinType] ?? coinType.split('::').pop() ?? coinType; }
-function shortAddr(a: string): string { return a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a; }
 
 // An amount whose asset has no registered scale: render RAW minor units, never fmtMinor. The sup "?"
 // and the title flag that the displayed integer is minor units, not a whole-unit reading.
@@ -97,7 +92,7 @@ export function ReconTable({
           return (
             <tr key={key} className={`${cls}${selectedKey === key ? ' is-selected' : ''}`} onClick={() => onSelect(key)}>
               <td data-label="Wallet · Asset">
-                <span title={r.wallet}>{shortAddr(r.wallet)}</span> · <strong title={r.coinType}>{symbol(r.coinType)}</strong>
+                <span title={r.wallet}>{shortAddress(r.wallet)}</span> · <strong title={r.coinType}>{coinSymbol(r.coinType)}</strong>
                 {r.unregisteredAsset && (
                   <> <span className="recon-pill--unregistered">⛔ Unregistered</span> <span className="amt--unscaled">scale unknown</span></>
                 )}

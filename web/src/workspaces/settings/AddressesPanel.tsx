@@ -47,7 +47,7 @@ export function AddressesPanel({ entityId }: { entityId: string }) {
         getKey={(a) => a.id}
         columns={[
           {
-            key: 'address', header: 'Address', label: 'Address', type: 'mono', clip: 'wide',
+            key: 'address', header: 'Address', label: 'Address', type: 'mono', nowrap: true,
             render: (a) => (
               <div>
                 <AddressText address={a.address} />

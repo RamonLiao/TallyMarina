@@ -2,10 +2,7 @@
 // "trustworthy finance" work; columns align, hashes read as hashes.
 // amountMinor is a BigInt string — never parsed to float.
 import type { JournalDTO } from '../../api/types';
-
-function short(hash: string) {
-  return hash.length > 18 ? `${hash.slice(0, 10)}…${hash.slice(-6)}` : hash;
-}
+import { shortCoinType, shortHash } from '../../lib/shortId';
 
 /** Returns true iff sum of DEBIT amountMinor === sum of CREDIT amountMinor (BigInt). */
 function isBalanced(lines: JournalDTO['je']['lines']): boolean {
@@ -51,7 +48,7 @@ export function JournalTable({ journal }: { journal: JournalDTO[] }) {
                 key={`${j.id}-${li}`}
                 style={{ borderTop: '1px solid var(--paper-line)', height: 46, background: 'var(--paper-card)' }}
               >
-                <td style={{ padding: 'var(--s-3)', color: 'var(--ink-soft)', whiteSpace: 'nowrap' }} title={j.id}>{li === 0 ? short(j.id) : ''}</td>
+                <td style={{ padding: 'var(--s-3)', color: 'var(--ink-soft)', whiteSpace: 'nowrap' }} title={j.id}>{li === 0 ? shortHash(j.id) : ''}</td>
                 <td style={{ padding: 'var(--s-3)', color: 'var(--ink)' }}>{l.account}</td>
                 <td
                   style={{
@@ -66,11 +63,11 @@ export function JournalTable({ journal }: { journal: JournalDTO[] }) {
                 <td style={{ padding: 'var(--s-3)', textAlign: 'right', color: 'var(--ink)' }}>
                   {l.amountMinor}
                 </td>
-                <td style={{ padding: 'var(--s-3)', color: 'var(--ink-soft)' }}>
-                  {l.origCoinType ? short(l.origCoinType) : '—'}
+                <td style={{ padding: 'var(--s-3)', color: 'var(--ink-soft)' }} title={l.origCoinType ?? undefined}>
+                  {l.origCoinType ? shortCoinType(l.origCoinType) : '—'}
                 </td>
                 <td style={{ padding: 'var(--s-3)', color: 'var(--aqua)' }}>
-                  {li === 0 ? short(j.leafHash) : ''}
+                  {li === 0 ? shortHash(j.leafHash) : ''}
                 </td>
                 <td style={{ padding: 'var(--s-3)', textAlign: 'center' }}>
                   {li === 0 ? (

@@ -96,13 +96,6 @@
 .stackBox {
   container-type: inline-size;
 }
-/* Table layout of a stacked table: one padding step tighter, so a 66-character address keeps room at 1280. */
-.stackBox .th,
-.stackBox .td {
-  padding-left: var(--space-2);
-  padding-right: var(--space-2);
-}
-
 @container (max-width: 519.98px) {
   .stackBox--sm .tableWrap { border: 0; background: none; box-shadow: none; overflow: visible; border-radius: 0; }
   .stackBox--sm .table, .stackBox--sm tbody, .stackBox--sm tr, .stackBox--sm td { display: block; }

@@ -1,10 +1,9 @@
 // §8.4 SINGLE MOST IMPORTANT BOUNDARY — this view must look like an austere block
 // explorer (mono digests, aqua links, navy). NEVER import Mascot here.
 import type { AnchorDTO, InclusionProof } from '../../api/types';
+import { shortHash } from '../../lib/shortId';
 
 const EXPLORER_BASE = import.meta.env.VITE_EXPLORER_BASE as string | undefined;
-
-function short(h: string) { return h.length > 16 ? `${h.slice(0, 8)}…${h.slice(-6)}` : h; }
 
 function explorerHref(a: AnchorDTO) {
   return EXPLORER_BASE ? `${EXPLORER_BASE}/tx/${a.digest}` : (a.explorerUrl ?? '#');
@@ -26,9 +25,9 @@ export function HashChain({ anchors, inclusionProof }: { anchors: AnchorDTO[]; i
               }}
             >
               <div className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--austere-dim)' }}>seq #{a.seq}</div>
-              <div className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--austere-mono)' }}>{short(a.link)}</div>
+              <div className="mono" style={{ fontSize: 'var(--text-sm)', color: 'var(--austere-mono)' }}>{shortHash(a.link)}</div>
               <a className="aqua-link mono" style={{ fontSize: 'var(--text-sm)' }} href={explorerHref(a)} target="_blank" rel="noreferrer">
-                {short(a.digest)} ↗
+                {shortHash(a.digest)} ↗
               </a>
             </div>
             {i < sorted.length - 1 && <span aria-hidden className="mono" style={{ color: 'var(--aqua-bright)' }}>→</span>}
@@ -38,7 +37,7 @@ export function HashChain({ anchors, inclusionProof }: { anchors: AnchorDTO[]; i
 
       {inclusionProof && (
         <p className="mono" style={{ marginTop: 'var(--s-4)', fontSize: 'var(--text-sm)', color: 'var(--austere-dim)' }}>
-          Inclusion proof · leaf #{inclusionProof.leafIndex} · {inclusionProof.siblings.length} siblings · root {short(inclusionProof.merkleRoot)}
+          Inclusion proof · leaf #{inclusionProof.leafIndex} · {inclusionProof.siblings.length} siblings · root {shortHash(inclusionProof.merkleRoot)}
         </p>
       )}
       <style>{`@keyframes block-in { from { opacity:0; transform: translateX(16px);} to { opacity:1; transform:none;} }`}</style>

@@ -6,6 +6,8 @@
 import { useEffect, useState } from 'react';
 import type { EntityAssetDTO } from '../../api/types';
 import { postPrice } from '../../api/endpoints';
+import { CoinText } from '../../components/ui/CoinText';
+import { shortCoinType } from '../../lib/shortId';
 import '../policy/policy.css';
 import './close.css';
 
@@ -58,6 +60,8 @@ export function PriceEntryForm({
     if (!coinType && assets.length > 0) setCoinType(assets[0]!.coinType);
   }, [assets, coinType]);
 
+  const chosen = assets.find((a) => a.coinType === coinType);
+
   const submit = async () => {
     setSaved(false);
     setError(undefined);
@@ -93,10 +97,17 @@ export function PriceEntryForm({
         <span className="policy-defrow-label">Asset</span>
         <select aria-label="price asset" value={coinType} onChange={(e) => setCoinType(e.target.value)}>
           {assets.map((a) => (
-            <option key={a.coinType} value={a.coinType}>{a.symbol} — {a.coinType}</option>
+            <option key={a.coinType} value={a.coinType}>{a.symbol} — {shortCoinType(a.coinType)}</option>
           ))}
         </select>
       </label>
+      {/* An option holds text only: the whole type is read and copied here, before a price is entered. */}
+      {chosen && (
+        <div className="policy-field reval-price-chosen">
+          <span className="policy-defrow-label" aria-hidden="true" />
+          <div><CoinText coinType={chosen.coinType} symbol={chosen.symbol} /></div>
+        </div>
+      )}
       <label className="policy-field">
         <span className="policy-defrow-label">As of (period cut-off)</span>
         <input

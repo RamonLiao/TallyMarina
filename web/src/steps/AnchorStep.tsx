@@ -17,6 +17,7 @@ import { useSigningCredential } from '../signing/SigningCredentialContext';
 import { UNKNOWN_MEMBER, When } from '../workspaces/settings/chainFormat';
 import { ROW_VERBS, STALE_BADGE, STALE_LINE, same } from '../workspaces/settings/ProposalRow';
 import type { AnchorDTO, AnchorStaleness, ChainActionDTO, ChainAnchorResultDTO, ChainProposalDTO, ChainSignerDTO, ClientIntent, SnapshotDTO } from '../api/types';
+import { shortHash } from '../lib/shortId';
 import '../workspaces/settings/settings.css';
 import './anchorStep.css';
 
@@ -439,7 +440,7 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
   const frozenBlock = frozen && (
     <div style={{ display: 'grid', gap: 'var(--s-3)', marginTop: 'var(--s-3)' }}>
       <p className="mono" style={{ fontSize: 'var(--text-base)' }}>
-        merkleRoot {frozen.merkleRoot.slice(0, 14)}… · {frozen.leafCount} leaves · {frozen.status === 'FROZEN' ? 'FROZEN' : 'PENDING REVIEW'}
+        merkleRoot {shortHash(frozen.merkleRoot)} · {frozen.leafCount} leaves · {frozen.status === 'FROZEN' ? 'FROZEN' : 'PENDING REVIEW'}
       </p>
       {votes !== null && (
         <>

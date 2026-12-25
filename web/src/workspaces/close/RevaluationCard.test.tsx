@@ -85,7 +85,8 @@ describe('RevaluationCard', () => {
   it('renders the preview table with per-asset rows and expands per-lot detail', async () => {
     mount();
     // Aggregate row: symbol + basis chip + fiat-formatted (decimals=2) amounts.
-    expect(await screen.findByText('SUI')).toBeInTheDocument();
+    // The price form under the table names the chosen coin too, so the symbol is looked up in the row itself.
+    expect((await screen.findByRole('button', { name: /lots for SUI/i })).closest('tr')).toHaveTextContent('SUI');
     expect(screen.getByText(/ASU 2023-08/i)).toBeInTheDocument();
     expect(screen.getByText('6,500.00')).toBeInTheDocument();
     // Lots hidden until expanded.
@@ -135,7 +136,7 @@ describe('RevaluationCard', () => {
   it('price save posts the decimal STRING, shows Price saved, and refetches cockpit + preview', async () => {
     vi.mocked(endpoints.postPrice).mockResolvedValue({ ...PRICE_ROW, id: 'px-2' });
     mount();
-    await screen.findByText('SUI');
+    await screen.findByRole('button', { name: /lots for SUI/i }); // the preview has arrived
     const previewCalls = vi.mocked(endpoints.getRevaluationPreview).mock.calls.length;
     fireEvent.change(screen.getByLabelText(/price \(USD\)/i), { target: { value: '3.25' } });
     fireEvent.click(screen.getByRole('button', { name: /save price/i }));
@@ -152,7 +153,7 @@ describe('RevaluationCard', () => {
 
   it('rejects a malformed price client-side with a specific .policy-bad message', async () => {
     mount();
-    await screen.findByText('SUI');
+    await screen.findByRole('button', { name: /lots for SUI/i }); // the preview has arrived
     fireEvent.change(screen.getByLabelText(/price \(USD\)/i), { target: { value: '3.14159' } });
     fireEvent.click(screen.getByRole('button', { name: /save price/i }));
     const msg = await screen.findByText(/at most 2 decimal places/i);

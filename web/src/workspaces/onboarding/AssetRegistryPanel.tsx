@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiClientError, fetchJson, fetchJsonWithStatus } from '../../api/client';
+import { AddressText } from '../../components/ui/AddressText';
+import { CoinText } from '../../components/ui/CoinText';
 import './AssetRegistryPanel.css';
 
 // Local mirror of services/api/src/assets/store.ts AssetRow. Kept local on purpose: the API
@@ -65,10 +67,6 @@ async function postAsset(entityId: string, body: Record<string, unknown>): Promi
     // node", and CRITICALLY not "no metadata". Route it through the same 503 copy, never manual.
     return { kind: 'err', code: 'CHAIN_UNREACHABLE' };
   }
-}
-
-function trunc(s: string): string {
-  return s.length > 22 ? `${s.slice(0, 10)}…${s.slice(-8)}` : s;
 }
 
 type Phase = 'idle' | 'probing' | 'chain-hit' | 'manual-required' | 'submitting' | 'error';
@@ -174,8 +172,7 @@ export function AssetRegistryPanel({ entityId }: { entityId: string }): JSX.Elem
             {assets.map((a) => (
               <tr key={a.coinType}>
                 <td data-label="Asset">
-                  <span className="ar-sym">{a.symbol}</span>{' '}
-                  <span className="td--mono ar-coin" title={a.coinType}>{trunc(a.coinType)}</span>
+                  <CoinText coinType={a.coinType} symbol={a.symbol} />
                 </td>
                 <td data-label="Decimals">{a.decimals}</td>
                 <td data-label="Provenance">
@@ -234,7 +231,7 @@ export function AssetRegistryPanel({ entityId }: { entityId: string }): JSX.Elem
 
       {phase === 'chain-hit' && chainRow && (
         <div className="ar-result" data-testid="ar-chain-hit">
-          <p className="ar-result-head">On-chain metadata found for <span className="td--mono">{trunc(chainRow.coinType)}</span>.</p>
+          <p className="ar-result-head">On-chain metadata found for <CoinText coinType={chainRow.coinType} symbol={chainRow.symbol} />.</p>
           <div className="ar-defrow">
             <span className="ar-label">Decimals</span>
             <output className="ar-readonly">{chainRow.decimals}</output>
@@ -242,7 +239,7 @@ export function AssetRegistryPanel({ entityId }: { entityId: string }): JSX.Elem
           </div>
           <div className="ar-defrow">
             <span className="ar-label">CoinMetadata</span>
-            <span className="td--mono">{chainRow.chainObjectId}</span>
+            {chainRow.chainObjectId && <AddressText address={chainRow.chainObjectId} label="object id" />}
           </div>
           {chainStatus === 200 && <p className="ob-card-note">{IDEMPOTENT}</p>}
           <div className="ar-actions">
@@ -256,7 +253,7 @@ export function AssetRegistryPanel({ entityId }: { entityId: string }): JSX.Elem
         <div className="ar-manual">
           <p className="ob-card-note">
             {ERR.MANUAL_DECIMALS_REQUIRED} You are registering{' '}
-            <span className="td--mono">{trunc(coinType.trim())}</span> as a{' '}
+            <CoinText coinType={coinType.trim()} /> as a{' '}
             <span className="ar-pill ar-pill--manual">✎ manual · unverified</span> asset.
           </p>
           <div className="ar-field">

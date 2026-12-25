@@ -360,7 +360,7 @@ const inside = (b: Box, c: Box) => b.x >= c.x - 0.5 && b.y >= c.y - 0.5 && b.x +
 const fmt = (b: Box) => `[x ${b.x.toFixed(1)}..${(b.x + b.width).toFixed(1)}, y ${b.y.toFixed(1)}..${(b.y + b.height).toFixed(1)}]`;
 const settle = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
-/** Every button of the table (the invisible width-reserving pair included: it is laid out, so it must fit too) with its card. */
+/** Every button of the table (any aria-hidden one included: it is laid out, so it must fit too) with its card. */
 async function controlsOf(page: Page, table: string): Promise<{ card: Box; controls: Array<{ name: string; box: Box }> }> {
   return page.evaluate((label) => {
     const t = document.querySelector(`table[aria-label="${label}"]`)!;
@@ -504,7 +504,7 @@ test('Settings tables: every control stays inside its card at every width, nothi
       }
     }
 
-    // 3. Copy: reachable, inside the card, and its three texts move nothing.
+    // 3. Copy: reachable, inside the card, and showing its result moves nothing.
     for (const table of ['Bookkeeping addresses', 'Signing credentials'] as const) {
       const copies = page.getByRole('table', { name: table }).getByRole('button', { name: 'Copy address' });
       const count = await copies.count();
@@ -512,19 +512,33 @@ test('Settings tables: every control stays inside its card at every width, nothi
       for (let i = 0; i < count; i++) {
         const before = await cellsOf(page, table);
         await copies.nth(i).click();
-        await expect(copies.nth(i)).toHaveText('Copied');
+        await expect(copies.nth(i)).toHaveAttribute('data-state', 'copied');
         const { card, controls } = await controlsOf(page, table);
         for (const c of controls) if (!inside(c.box, card)) failures.push(at(`${table}, "Copied": "${c.name}" ${fmt(c.box)} is outside its card ${fmt(card)}`));
-        if (JSON.stringify(before) !== JSON.stringify(await cellsOf(page, table))) failures.push(at(`${table}: the "Copied" text moved a cell`));
-        await expect(copies.nth(i)).toHaveText('Copy', { timeout: 4000 });
+        if (JSON.stringify(before) !== JSON.stringify(await cellsOf(page, table))) failures.push(at(`${table}: showing "Copied" moved a cell`));
+        await expect(copies.nth(i)).toHaveAttribute('data-state', 'idle', { timeout: 4000 });
       }
     }
+
+    // 4. The address reads short; hovering floats the whole of it inside the viewport, and Escape takes it away.
+    const shortForm = page.getByRole('table', { name: 'Bookkeeping addresses' }).getByText(`${longAddress.slice(0, 6)}…${longAddress.slice(-4)}`);
+    await expect(shortForm).toBeVisible();
+    await shortForm.hover();
+    const float = page.getByRole('tooltip');
+    await expect(float).toHaveText(longAddress);
+    const floated = (await float.boundingBox())!;
+    if (!inside(floated, { x: 0, y: 0, width, height: 900 })) failures.push(at(`the float ${fmt(floated)} leaves the viewport`));
+    await float.hover(); // it can be pointed at without vanishing
+    await expect(float).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(float).toHaveCount(0);
+    await page.mouse.move(0, 0);
 
     if ([1280, 1024, 769, 375].includes(width)) await shot(page, `settings-${width}`, width);
   }
   expect(failures, failures.join('\n')).toEqual([]);
 
-  // 4. At 375 the real browser's accessibility tree still has four tables with column headers and cells.
+  // 5. At 375 the real browser's accessibility tree still has four tables with column headers and cells.
   await page.setViewportSize({ width: 375, height: 900 });
   await settle(page);
   const cdp = await page.context().newCDPSession(page);
@@ -568,7 +582,7 @@ test('the legacy-address note is fully visible under its address in the demo com
     const m = await note.first().evaluate((el) => {
       const r = el.getBoundingClientRect();
       const c = el.closest('.st-panel')!.getBoundingClientRect();
-      const a = el.parentElement!.querySelector('[title]')!.getBoundingClientRect();
+      const a = el.previousElementSibling!.getBoundingClientRect(); // the AddressText above the note
       return { scroll: el.scrollWidth - el.clientWidth, text: el.textContent, r: { x: r.x, y: r.y, width: r.width, height: r.height }, c: { x: c.x, y: c.y, width: c.width, height: c.height }, belowAddress: r.top >= a.bottom - 0.5 };
     });
     if (m.scroll > 0) failures.push(`${width}px: the note is cut off (scrollWidth exceeds its width by ${m.scroll}px)`);

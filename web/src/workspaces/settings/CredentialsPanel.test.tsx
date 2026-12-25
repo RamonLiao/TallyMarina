@@ -73,8 +73,9 @@ it('lists credentials by kind and explains which credential signs', async () => 
   renderSettings(<CredentialsPanel />);
   expect(await screen.findByText('Google sign-in')).toBeInTheDocument();
   expect(screen.getByText('External wallet')).toBeInTheDocument();
-  // The address is split into a head and a tail span: the whole address element still reads as the full address.
-  expect(screen.getByTitle(ENOKI).textContent).toBe(ENOKI);
+  // Shown short to the eye only; the whole address is still text for assistive technology and select-and-copy.
+  expect(screen.getByText(ENOKI)).toHaveClass('sr-only');
+  expect(screen.getByText(`${ENOKI.slice(0, 6)}…${ENOKI.slice(-4)}`)).toHaveAttribute('aria-hidden', 'true');
   expect(screen.getByText('Sign-offs and on-chain actions are signed with the credential marked "Used for signing". Connecting a wallet elsewhere in the app does not change it.')).toBeInTheDocument();
 });
 

@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 import type { PricePointDTO } from '../../api/types';
 import { getPrices } from '../../api/endpoints';
+import { CoinText } from '../../components/ui/CoinText';
 import { fmtMinor } from '../../lib/fmtMinor';
 import '../policy/policy.css';
 import './close.css';
@@ -40,7 +41,7 @@ export function PriceHistoryCard({ entityId, refreshKey }: { entityId: string; r
           {sorted.map((p) => (
             <li key={p.id} className="policy-history-row">
               <div className="mono">
-                {p.coinType} · as of {p.asOf} · {fmtMinor(p.priceMinor, FIAT_DECIMALS)} {p.quoteCurrency}
+                <CoinText coinType={p.coinType} /> · as of {p.asOf} · {fmtMinor(p.priceMinor, FIAT_DECIMALS)} {p.quoteCurrency}
                 {' · '}{p.source} · {p.level} · entered {p.createdAt}
                 {p.superseded && <span className="policy-chip-deferred reval-superseded-chip">superseded</span>}
               </div>

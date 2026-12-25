@@ -32,7 +32,6 @@
 
 /* The direction note goes under the number, or it pushes Chain and Status out of view. */
 .recon-table .brk-dir { display: block; white-space: normal; }
-.recon-detail h3 { overflow-wrap: anywhere; }
 
 /* TABLET: hide the two derivation columns (Opening, +Movements). */
 @media (max-width: 1024px) {

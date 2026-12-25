@@ -9,5 +9,7 @@ export type { BadgeProps, BadgeStatus } from './Badge';
 
 export { AddressText } from './AddressText';
 
+export { CoinText } from './CoinText';
+
 export { Table } from './Table';
 export type { TableProps, Column, StackColumn } from './Table';

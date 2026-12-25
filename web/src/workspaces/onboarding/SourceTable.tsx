@@ -1,11 +1,8 @@
 import { useState } from 'react';
 import { normalizeSuiAddress } from '@mysten/sui/utils';
 import type { OnboardingDTO } from '../../api/types';
+import { AddressText } from '../../components/ui/AddressText';
 import { usePersonalWalletOwnership } from '../../data/usePersonalWalletOwnership';
-
-function trunc(addr: string): string {
-  return addr.length > 14 ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : addr;
-}
 
 const ERR: Record<string, string> = {
   CHALLENGE_INVALID: 'Challenge expired, retry',
@@ -57,13 +54,8 @@ export function SourceTable({ data, onVerified }: { data: OnboardingDTO; onVerif
             : null;
           return (
             <tr key={s.wallet}>
-              <td
-                data-label="Wallet source"
-                className="td--mono"
-                title={s.wallet}
-                onClick={() => navigator.clipboard?.writeText(s.wallet)}
-              >
-                {trunc(s.wallet)}{s.isDemoOwned ? ' (you)' : ''}
+              <td data-label="Wallet source" className="td--mono">
+                <AddressText address={s.wallet} label="wallet" />{s.isDemoOwned ? ' (you)' : ''}
               </td>
               <td data-label="Events">{s.eventCount}</td>
               <td data-label="Ownership">
@@ -84,7 +76,7 @@ export function SourceTable({ data, onVerified }: { data: OnboardingDTO; onVerif
         })}
         {data.unlistedVerified.map((u) => (
           <tr key={u.wallet}>
-            <td data-label="Wallet source" className="td--mono" title={u.wallet}>{trunc(u.wallet)}</td>
+            <td data-label="Wallet source" className="td--mono"><AddressText address={u.wallet} label="wallet" /></td>
             <td data-label="Events">—</td>
             <td data-label="Ownership">
               <span className="ob-badge ob-badge--verified">VERIFIED</span>{' '}

@@ -210,10 +210,16 @@
 /* The asset dropdown's intrinsic width is driven by the canonical (long-form) coinType option
    text — without a cap it forces the whole page to scroll horizontally at 390px. */
 .reval-price-form .policy-field select { max-width: 100%; }
+/* Beside its label the dropdown gets what the label (min 220px) leaves, however long an option is. */
+@media (min-width: 641px) {
+  .reval-price-form .policy-field select { max-width: calc(100% - 220px - var(--space-2)); }
+}
 .reval-superseded-chip { margin-left: 8px; }
-/* History lines carry the unbreakable canonical coinType token — without this the row forces
-   the whole page to scroll horizontally at 390px (same fix as .stale-anchor-chip). */
-.reval-price-history .policy-history-row { overflow-wrap: anywhere; }
+/* The chosen coin sits in the select's column (an empty label holds it there) and wraps inside it. */
+.reval-price-chosen > div { flex: 1; min-width: 0; }
+@media (max-width: 640px) {
+  .reval-price-chosen > div { flex: none; max-width: 100%; }
+}
 
 /* ── Reopen card ── */
 .reopen-card { container-type: inline-size; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }
