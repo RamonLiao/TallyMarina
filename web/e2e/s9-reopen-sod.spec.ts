@@ -212,8 +212,45 @@ test('two people: one asks, the other approves', async ({ page: a, browser }) =>
       await expect(who.getByText(/not separated/i)).toHaveCount(0);
       await expect(card(who).getByText('a-two@e2e.test → b-two@e2e.test', { exact: false })).toBeVisible();
       await expect(chip(who)).toHaveCount(0);
+      await expect(who.getByText('Joined after the lock'), 'B was a member before the lock').toHaveCount(0);
     }
     await shoot(b, 'two-history');
+  } finally {
+    await context.close();
+  }
+});
+
+test('someone who joins after the lock approves: the record names them', async ({ page: a, browser }) => {
+  await a.setViewportSize(DESKTOP);
+  await loginAs(a, { email: 'a-late@e2e.test', sub: 'sub-s9-late-a' });
+  const id = await createCompany(a, 'Reopen Late Joiner');
+  await lockPeriod(a, id);
+  await openWorkspace(a, 'Settings');
+  await a.getByLabel('Email', { exact: true }).fill('b-late@e2e.test');
+  await a.getByRole('button', { name: 'Invite', exact: true }).click();
+  await expect(a.getByRole('status').filter({ hasText: 'Invitation recorded.' })).toBeVisible();
+
+  const context = await browser.newContext({ baseURL: WEB_URL });
+  try {
+    const b = await context.newPage();
+    await b.setViewportSize(DESKTOP);
+    await prepare(b);
+    await loginAs(b, { email: 'b-late@e2e.test', sub: 'sub-s9-late-b' });
+    await expect(b.getByLabel('Company').locator('option:checked')).toHaveText('Reopen Late Joiner');
+
+    await openWorkspace(a, 'Close');
+    await requestReopen(a);
+
+    await b.reload();
+    await openWorkspace(b, 'Close');
+    await approveButton(b).click();
+    const box = card(b).locator('.st-signconfirm');
+    await expect(box).toContainText('The record will show who joined after the lock: b-late@e2e.test.');
+    await shoot(b, 'joined-confirm');
+    await box.getByRole('button', { name: 'Sign and approve' }).click();
+    await expect(card(b).getByRole('status').filter({ hasText: 'Period reopened.' })).toBeVisible();
+    await expect(card(b).locator('.reopen-rows').getByText('Joined after the lock: b-late@e2e.test', { exact: true })).toBeVisible();
+    await shoot(b, 'joined-history');
   } finally {
     await context.close();
   }

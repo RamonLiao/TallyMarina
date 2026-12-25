@@ -267,6 +267,7 @@ export async function getReopenRequests(entityId: string, periodId: string): Pro
   }
   const v = body['viewer'] as Record<string, unknown>;
   need(typeof v['isRequester'] === 'boolean' && [null, 'SEPARATED', 'SINGLE_MEMBER'].includes(v['approvalWouldBe'] as string | null));
+  need(isList(v['joinedSinceLock']) && v['joinedSinceLock'].every(isStr));
   return body as unknown as ReopenRequestsResponse;
 }
 

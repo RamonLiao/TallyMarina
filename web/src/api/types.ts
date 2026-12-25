@@ -213,11 +213,15 @@ export interface ReopenRequestDTO {
   separation: ReopenSeparation | null;
   /** null unless APPROVED. */
   membersRemovedSinceLock: string[] | null;
+  /** Requester and approver who joined after the lock. null = not recorded (not APPROVED, or approved before this was tracked). */
+  membersJoinedSinceLock: string[] | null;
 }
 /** What the server says about the signed-in member and the open request. null = may not approve. */
 export interface ReopenViewer {
   isRequester: boolean;
   approvalWouldBe: ReopenSeparation | null;
+  /** Who the record would name if this viewer approved now; [] when no request is open. */
+  joinedSinceLock: string[];
 }
 export interface ReopenRequestsResponse {
   requests: ReopenRequestDTO[];

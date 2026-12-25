@@ -7,9 +7,10 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const row = (id: string) => ({
   id, periodId: 'p', status: 'OPEN', reasonCode: 'OTHER', restatementReason: 'r', affectedAmountEstimate: null,
   requestedBy: 'a@x.test', requestedAt: 1, decidedBy: null, decidedAt: null, separation: null, membersRemovedSinceLock: null,
+  membersJoinedSinceLock: null,
 });
 const answer = (id: string) =>
-  new Response(JSON.stringify({ requests: [row(id)], viewer: { isRequester: true, approvalWouldBe: null } }), { status: 200 });
+  new Response(JSON.stringify({ requests: [row(id)], viewer: { isRequester: true, approvalWouldBe: null, joinedSinceLock: [] } }), { status: 200 });
 
 it('reads the requests of one period of one company', async () => {
   const fetchMock = vi.fn(async (_url: string) => answer('r1'));
@@ -69,6 +70,16 @@ it('an unreadable answer is an error, not an empty list', async () => {
   await waitFor(() => expect(result.current.error).toMatch(/cannot read/));
   expect(result.current.data).toBeUndefined();
 });
+
+it.each([['missing', undefined], ['not a list', 'b@x.test'], ['not a list of strings', [1]]])(
+  'a viewer whose joinedSinceLock is %s is an error', async (_what, joinedSinceLock) => {
+    // WHY: read as "nobody new", the approver would sign without being told the record names a newcomer.
+    const viewer = { isRequester: false, approvalWouldBe: 'SEPARATED', joinedSinceLock };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ requests: [row('r1')], viewer }), { status: 200 })));
+    const { result } = renderHook(() => useReopenRequests('e1', 'p'));
+    await waitFor(() => expect(result.current.error).toMatch(/cannot read/));
+    expect(result.current.data).toBeUndefined();
+  });
 
 it('does not fetch without a company or a period', () => {
   const fetchMock = vi.fn();
