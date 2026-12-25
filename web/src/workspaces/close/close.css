@@ -134,6 +134,8 @@
   overflow-wrap: anywhere;
 }
 .cockpit-verdict { font-weight: 600; }
+.cockpit-read-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.cockpit-read-error p { margin: 0; color: var(--debit); font-size: var(--text-sm); min-width: 0; overflow-wrap: anywhere; }
 /* The period's anchor waits for a second signer: neither open nor anchored. Geometry of .stale-anchor-chip, ink text. */
 .review-chip {
   display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
