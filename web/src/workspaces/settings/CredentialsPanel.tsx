@@ -75,7 +75,7 @@ export function CredentialsPanel() {
               {signing !== null && normalizeSuiAddress(signing.address) === normalizeSuiAddress(c.address) && <span className="st-mark"> Used for signing</span>}
             </span>
           ) },
-          { key: 'address', header: 'Address', label: 'Address', type: 'mono', clip: 'wide', render: (c) => <AddressText address={c.address} /> },
+          { key: 'address', header: 'Address', label: 'Address', type: 'mono', nowrap: true, render: (c) => <AddressText address={c.address} /> },
           {
             key: 'action', header: '', action: true,
             render: (c) => c.kind === 'wallet'

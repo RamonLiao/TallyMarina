@@ -55,6 +55,10 @@ it('the roll-forward table has no role, no data-label and no new class', () => {
   // the report wraps the table in its own div; look at the table's wrapper only
   const holder = document.createElement('div');
   holder.append(container.querySelector('table')!.parentElement!.cloneNode(true));
+  // The coin cell holds CoinText, which brings its own roles and classes: take out that cell's content only.
+  const coinCell = holder.querySelector('td')!;
+  expect(within(coinCell).getByRole('button', { name: 'Copy coin type' })).toBeTruthy(); // the holder is detached
+  coinCell.replaceChildren();
   expectPlain(holder);
 });
 

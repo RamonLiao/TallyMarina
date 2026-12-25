@@ -13,9 +13,9 @@ export interface Column<T> {
   type?: 'text' | 'mono' | 'badge';
   /**
    * One line, ends with an ellipsis; clip columns share the width the fixed columns leave.
-   * 'wide' takes the largest share (the column holding an address). Put the full value in a `title` inside the cell.
+   * Put the full value in a `title` inside the cell.
    */
-  clip?: boolean | 'wide';
+  clip?: boolean;
   /** Never wraps and takes its natural width. */
   nowrap?: boolean;
   /** The column's name as a plain string, shown before the value in the stacked layout. */
@@ -45,10 +45,9 @@ export type TableProps<T> = TableBaseProps<T> & (
 export function Table<T>({ columns, rows, getKey, className = '', label, stack }: TableProps<T>) {
   const cols: Column<T>[] = columns;
   const aria = (role: string) => (stack ? { role } : {});
-  // Clip columns divide the leftover width by weight (a 'wide' column counts 4). Percentages that add up to 100 are
-  // what the browser scales down to fit around the fixed columns; percentages that add up to less hand the surplus to them.
-  const weight = (col: Column<T>) => (col.clip === 'wide' ? 4 : col.clip ? 1 : 0);
-  const totalWeight = cols.reduce((sum, col) => sum + weight(col), 0);
+  // Clip columns divide the leftover width equally. Percentages that add up to 100 are what the browser scales down
+  // to fit around the fixed columns; percentages that add up to less hand the surplus to them.
+  const clipShare = `${100 / cols.filter((col) => col.clip).length}%`;
   const table = (
     <div className={stack ? styles.tableWrap : [styles.tableWrap, className].filter(Boolean).join(' ')}>
       <table className={styles.table} aria-label={label} {...aria('table')}>
@@ -76,7 +75,7 @@ export function Table<T>({ columns, rows, getKey, className = '', label, stack }
                   ]
                     .filter(Boolean)
                     .join(' ')}
-                  style={col.clip ? ({ '--clip-share': `${(weight(col) / totalWeight) * 100}%` } as React.CSSProperties) : undefined}
+                  style={col.clip ? ({ '--clip-share': clipShare } as React.CSSProperties) : undefined}
                   {...aria('cell')}
                   {...(stack && col.label && !col.action ? { 'data-label': col.label } : {})}
                 >

@@ -2,6 +2,8 @@
 import { useState } from 'react';
 import type { ReconRowDTO } from '../../api/types';
 import { fmtMinor } from './ReconTable';
+import { AddressText } from '../../components/ui/AddressText';
+import { CoinText } from '../../components/ui/CoinText';
 import { computeBreak, RECON_REASON_CODES, encodeReconBreakId, type ReconReasonCode } from '../../lib/reconBreak';
 import { useChainBalance } from '../../data/useChainBalance';
 import { describeApprovalError } from '../../api/client';
@@ -59,7 +61,7 @@ export function ReconDetail({
           ⚠ evidence drift — browser recomputed {clientMovement.toString()} ≠ backend {row.movementMinor}
         </div>
       )}
-      <h3>{row.coinType} · {row.wallet}</h3>
+      <h3><CoinText coinType={row.coinType} /> · <AddressText address={row.wallet} label="wallet" /></h3>
       <table className="recon-eq td--mono">
         <tbody>
           <tr><td>Opening balance (book)</td><td>{d(row.openingMinor)}<sup>B</sup></td></tr>

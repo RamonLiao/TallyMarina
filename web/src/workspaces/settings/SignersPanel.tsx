@@ -254,7 +254,7 @@ export function SignersPanel({ entityId, selfEmail }: { entityId: string; selfEm
               ? <span className="st-soft" title={UNKNOWN_MEMBER}>{UNKNOWN_MEMBER}</span>
               : <span title={`${s.memberEmail ?? ''}${mine(s.address) ? ' (you)' : ''}`}>{s.memberEmail}{mine(s.address) ? ' (you)' : ''}</span>),
           },
-          { key: 'address', header: 'Address', label: 'Address', clip: 'wide', render: (s) => <AddressText address={s.address} /> },
+          { key: 'address', header: 'Address', label: 'Address', nowrap: true, render: (s) => <AddressText address={s.address} /> },
           {
             key: 'kind', header: 'Kind', label: 'Kind', nowrap: true,
             render: (s) => (

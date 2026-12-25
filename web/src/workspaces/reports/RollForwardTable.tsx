@@ -5,6 +5,7 @@
 // control. Both identities render as explicit PASS/FAIL rows — never colour-only (spec §15 rule:
 // status must carry a non-colour cue too).
 import { Table, type Column } from '../../components/ui/Table';
+import { CoinText } from '../../components/ui/CoinText';
 import type { RollForwardResponseDTO, RollForwardRowDTO } from '../../api/types';
 import { fmtMinor } from '../../lib/fmtMinor';
 
@@ -36,7 +37,7 @@ export function RollForwardTable({ data }: { data: RollForwardResponseDTO }) {
   }
 
   const columns: Column<RollForwardRowDTO>[] = [
-    { key: 'coinType', header: 'Coin', render: (r) => r.coinType },
+    { key: 'coinType', header: 'Coin', render: (r) => <CoinText coinType={r.coinType} /> },
     { key: 'opening', header: 'Opening FV', type: 'mono', render: (r) => <Amount minor={r.openingFvMinor} /> },
     { key: 'additions', header: 'Additions', type: 'mono', render: (r) => <Amount minor={r.additionsMinor} /> },
     { key: 'disposals', header: 'Disposals', type: 'mono', render: (r) => <Amount minor={r.disposalsMinor} /> },
