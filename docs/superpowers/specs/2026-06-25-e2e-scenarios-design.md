@@ -35,12 +35,15 @@ These are mandatory accounting/control assertions, layered on top of the storyli
 - **S2 / S3**: after disposition, assert **both** that the blocking count → 0 **and** that the underlying number changed correctly (TB delta / recon-break residual reflects the resolution). "Freeze proceeds" alone can pass on a buggy disposition that unblocks without correcting.
 - **S2**: `dismissed`/`deferred` exception must **re-appear on re-run** (dismiss → re-run rules/ingest → still surfaced, carried as dismissed, not silently absent). Exercises the implemented state machine; a vanishing exception is a control hole.
 - **S4**: assert the **rejection** paths, not just the happy transition — reopen with same actor as maker → rejected (SoD); reopen with missing/invalid reason code → rejected. Reopen of an **anchored** period → sets `staleAnchor`, re-lock allowed, **no v2 anchor** (B1 cannot supersede on-chain — documented deferred, assert exactly that).
+  > 更正（2026-12-25）：寫這份文件時，重開期間的「同一人核准被拒」並沒有實作，也沒有測試；實作見 `docs/superpowers/specs/2026-12-24-reopen-sod-design.md`。
 - **S5**: include one **negative** — feed a mutated leaf/JE and assert recompute → mismatch state (a proof that only validates happy input proves nothing detective).
 - **Idempotency / double-action** (S2/S3/S4): double-disposition same id, double-lock (LOCKED→lock) → clean no-op or 409, never double-count.
 
 ### Honestly out-of-scope (product explicitly deferred — do NOT test)
 
 Confirmed against the prior workspace specs: reopen→restatement→re-anchor **v2** (cockpit can't supersede; only `staleAnchor`); maker-checker SoD on onboarding verify + four-eyes on exception disposition (approver half deferred); ownership-gating of downstream posting on unverified sources; duplicate-event/completeness detection (needs deferred sync-cursor); policy effective-dating / closed-period fencing (no `periodId` on JournalDTO); materiality-driven escalation; disposition-log anchoring; re-attestation/revocation. The S4 reopen SoD **is** implemented and **is** tested (above); the others are not.
+
+> 更正（2026-12-25）：上面「S4 reopen SoD 已實作並已測」與事實不符，見前一則更正。
 
 ## Layer 2 — API scenario harness
 
