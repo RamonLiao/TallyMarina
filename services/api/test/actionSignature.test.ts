@@ -70,10 +70,10 @@ const code = (r: { json(): unknown }) => (r.json() as { error: { code: string } 
 
 /** A request filed by the default account on a locked period, straight into the store: it leaves no signature row. */
 function fileReopen(db: Db, periodId: string): string {
-  lockPeriod(db, { entityId: E, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+  lockPeriod(db, { entityId: E, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: Date.UTC(2026, 7, 1) });
   return createReopenRequest(db, {
     entityId: E, periodId, reasonCode: 'ERROR_CORRECTION', restatementReason: 'fix', affectedAmountEstimate: null,
-    actor: { accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL }, now: 2,
+    actor: { accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL }, now: Date.UTC(2026, 7, 1) + 1,
   }).id;
 }
 
@@ -114,7 +114,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
     },
   })],
   ['period.reopen.request', (db) => {
-    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: Date.UTC(2026, 7, 1) });
     const body = { restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' };
     const url = `/entities/${E}/period/reopen-requests`;
     return {
@@ -125,13 +125,14 @@ const cases: Array<[string, (db: Db) => Case]> = [
     };
   }],
   ['period.reopen.approve', (db) => {
-    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-07');
+    // Only the month right before the active one can open again, so the later request is the one to approve.
+    const id2 = fileReopen(db, P); const id = fileReopen(db, '2026-07');
     const url = (r: string) => `/entities/${E}/period/reopen-requests/${r}/approve`;
     return {
       action: 'period.reopen.approve', target: `reopen_request:${id}`,
       req: { method: 'POST', url: url(id) },
       otherTarget: { method: 'POST', url: url(id2) },
-      applied: (d) => count(d, `SELECT COUNT(*) AS n FROM period_lock WHERE period_id = '${P}' AND status = 'OPEN'`) === 1,
+      applied: (d) => count(d, `SELECT COUNT(*) AS n FROM period_lock WHERE period_id = '2026-07' AND status = 'OPEN'`) === 1,
     };
   }],
   ['period.reopen.close', (db) => {

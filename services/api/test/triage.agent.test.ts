@@ -120,7 +120,7 @@ describe('runTriageOnce', () => {
 
   it('whole round skips when period locked (CPA F8c)', async () => {
     // A NEEDS_REVIEW event blocks lock via cockpit lights, so lock the period directly at the store level.
-    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: 1 });
+    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: Date.UTC(2026, 7, 1) });
     const s = await runTriageOnce({ db, cfg, client: proposingClient(), memory: new OffMemory() }, E, P);
     expect(s.roundSkipped).toBe('PERIOD_LOCKED');
     expect(s.scanned).toBe(0);
@@ -146,7 +146,7 @@ describe('runTriageOnce', () => {
     const lockingClient: GeminiClient = {
       async generateJson(_m: string, prompt: string) {
         if (!/exceptionId/.test(prompt)) throw new Error('triage stub: prompt no longer carries exceptionId');
-        lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: 1 });
+        lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: Date.UTC(2026, 7, 1) });
         return good as never;
       },
     };

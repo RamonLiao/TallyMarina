@@ -2,6 +2,7 @@ import type { Db } from '../store/db.js';
 import { assertPeriodTransition, type PeriodStatus, type ReopenReasonCode } from './state.js';
 import type { Separation } from './separation.js';
 import { requirePeriod } from '../period/store.js';
+import { assertActivePeriod, assertPeriodEnded, assertReopenable } from '../period/active.js';
 
 export interface PeriodLockRow {
   entityId: string; periodId: string; status: PeriodStatus;
@@ -48,6 +49,8 @@ export function lockPeriod(
     requirePeriod(db, a.entityId, a.periodId); // only a month the company has can be locked
     const cur = getPeriodLock(db, a.entityId, a.periodId);
     assertPeriodTransition(cur.status, 'lock'); // CAS: throws if not OPEN
+    assertActivePeriod(db, a.entityId, a.periodId, a.now); // months lock in order
+    assertPeriodEnded(db, a.entityId, a.periodId, a.now);
     db.prepare(
       `INSERT INTO period_lock (entity_id, period_id, status, locked_at, locked_by, lights_snapshot, reopen_count)
        VALUES (?, ?, 'LOCKED', ?, ?, ?, ?)
@@ -72,6 +75,7 @@ export function reopenPeriod(
   db.transaction(() => {
     const cur = getPeriodLock(db, a.entityId, a.periodId);
     assertPeriodTransition(cur.status, 'reopen'); // CAS: throws if not LOCKED
+    assertReopenable(db, a.entityId, a.periodId, a.now);
     db.prepare(
       `UPDATE period_lock SET status='OPEN', reopened_at=?, reopen_count=?, restatement_reason=?, reason_code=?,
          affected_amount_estimate=?, requested_by=?, approved_by=?, reopen_separation=?, reopen_request_id=?

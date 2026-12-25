@@ -27,6 +27,7 @@ import {
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
 import { insertLotMovement, acquireLotSeq } from '../store/lotMovementStore.js';
 import { listPeriods } from '../store/periodQuery.js';
+import { assertActivePeriod } from '../period/active.js';
 import { activePeriodId, ensurePeriods, getPeriodSettings, periodHoldingDate, requirePeriod } from '../period/store.js';
 import { getSnapshot, hasAnchoredSnapshot, getLatestSnapshot, getLatestSnapshotSeq } from '../store/snapshotStore.js';
 import { collectExceptions } from '../exceptions/collect.js';
@@ -667,12 +668,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     '/entities/:id/revaluation/run', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
       requireEntity(db, req.params.id);
       const { periodId } = requirePeriod(db, req.params.id, req.body?.periodId);
-      // Spec §6 (v2.1): aligned with run-rules' 409 PERIOD_LOCKED — a locked period is a
-      // state conflict, not a malformed request (was 400 PERIOD_CLOSED pre-v2.1).
-      if (getPeriodLock(db, req.params.id, periodId).status === 'LOCKED') {
-        throw new ApiError(409, 'PERIOD_LOCKED', `period ${periodId} is locked; reopen it before revaluing`);
-      }
-      const result = executeRun(db, req.params.id, periodId);
+      // Refuses a month that is locked (409 PERIOD_LOCKED) or not the active one (409 PERIOD_NOT_ACTIVE), like run-rules.
+      const result = executeRun(db, req.params.id, periodId, deps.auth.now());
       reply.code(201);
       return result;
     });
@@ -876,11 +873,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const { periodId } = requirePeriod(db, req.params.id, req.body?.periodId);
     // Review C1: a locked period MUST reject new postings — otherwise the on-chain
     // anchor and the books diverge after close. Route guard + engine gate (periodOpen).
-    const lock = getPeriodLock(db, req.params.id, periodId);
-    const periodOpen = lock.status !== 'LOCKED';
-    if (!periodOpen) {
-      throw new ApiError(409, 'PERIOD_LOCKED', `period ${periodId} is locked; reopen it before posting`);
-    }
+    // Design 1c §4: so must a month that is not the active one. Refused here, the request posts nothing at all; the
+    // check is repeated in each event's transaction, where it is what guards the write.
+    assertActivePeriod(db, req.params.id, periodId, deps.auth.now());
+    const periodOpen = true;
     // C2 fix: scope candidates to THIS run's period. listByStatus is entity-wide,
     // so without this filter an event attributed to a different (possibly locked)
     // period would be evaluated against this request's periodOpen and posted under
@@ -974,6 +970,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       let postedHere = 0, skippedHere = 0, refused = false;
       const persist = db.transaction(() => {
         postedHere = 0; skippedHere = 0;
+        // A lock that lands between two events stops the rest: the request ends with the refusal, the earlier events stay posted.
+        assertActivePeriod(db, req.params.id, periodId, deps.auth.now());
         // Skipped like any event that cannot post; the exception queue reports it as RULES_FAILED with the reason.
         refused = isMisplacedOpeningLot(db, ev);
         if (refused) return;
@@ -1169,19 +1167,21 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     requireEntity(db, req.params.id);
     // The signed target is built from the same value: a periodId that is not a string must not reach the handler.
     const periodId = periodInBody(req);
-    // Recompute server-side — NEVER trust client-sent lights.
-    const view = buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
-    if (!view.closeable) {
-      const reds = view.lights.filter((l) => l.status !== 'mock' && l.status !== 'green').map((l) => l.key);
-      throw new ApiError(409, 'LIGHTS_NOT_GREEN', `blocking lights not green: ${reds.join(', ')}`);
-    }
+    const now = deps.auth.now();
     try {
       const row = db.transaction(() => {
+        // Recompute server-side — NEVER trust client-sent lights.
+        const view = buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
+        // Before the lights are judged, so that a month whose turn has not come says so instead of listing its red lights.
         const locked = lockPeriod(db, {
           entityId: req.params.id, periodId,
-          lightsSnapshot: JSON.stringify(view.lights), lockedBy: req.auth!.email, now: Date.now(),
+          lightsSnapshot: JSON.stringify(view.lights), lockedBy: req.auth!.email, now,
         });
-        markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, Date.now());
+        if (!view.closeable) {
+          const reds = view.lights.filter((l) => l.status !== 'mock' && l.status !== 'green').map((l) => l.key);
+          throw new ApiError(409, 'LIGHTS_NOT_GREEN', `blocking lights not green: ${reds.join(', ')}`); // undoes the lock
+        }
+        markEntityProposalsStale(db, req.params.id, periodId, req.auth!.email, now);
         commitActionSignature(db, req);
         return locked;
       })();

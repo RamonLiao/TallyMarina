@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { ingestEvent, PeriodLockedError } from '../src/http/ingestEvent.js';
 import { lockPeriod } from '../src/periodLock/store.js';
-import { withPeriods } from './helpers/periods.js';
+import { lockThrough, withPeriods } from './helpers/periods.js';
 
 let db: Db;
 beforeEach(() => {
@@ -84,7 +84,7 @@ describe('ingestEvent gate', () => {
 
     it('is still answered after the period locks: nothing is written, so nothing is refused or logged', () => {
       const first = ingestEvent(db, 'acme', JSON.stringify(ev), Date.now());
-      lockPeriod(db, { entityId: 'acme', periodId: '2026-06', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+      lockThrough(db, 'acme', '2026-06');
       expect(ingestEvent(db, 'acme', JSON.stringify(ev), Date.now())).toEqual({ ...first, duplicate: true });
       expect((db.prepare(`SELECT COUNT(*) AS n FROM rejected_event_log`).get() as { n: number }).n).toBe(0);
     });

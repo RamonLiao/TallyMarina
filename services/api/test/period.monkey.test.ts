@@ -1,10 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { ingestEvent, PeriodLockedError } from '../src/http/ingestEvent.js';
-import { lockPeriod } from '../src/periodLock/store.js';
 import { listPeriods } from '../src/store/periodQuery.js';
 import { seedEntity } from './helpers.js';
-import { withPeriods } from './helpers/periods.js';
+import { lockThrough, withPeriods } from './helpers/periods.js';
 
 const ENTITY_ID = 'acme-monkey';
 
@@ -67,7 +66,7 @@ describe('period attribution — monkey (adversarial)', () => {
   });
 
   it('no event slips into a locked period across many ingest attempts', () => {
-    lockPeriod(db, { entityId: ENTITY_ID, periodId: '2026-01', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+    lockThrough(db, ENTITY_ID, '2026-01');
 
     let rejected = 0;
     for (let i = 0; i < 50; i++) {
@@ -94,7 +93,7 @@ describe('period attribution — monkey (adversarial)', () => {
     const beforeLock = ingestEvent(db, ENTITY_ID, JSON.stringify({ eventTime: '2026-01-10T00:00:00Z' }), Date.now());
     expect(beforeLock.periodId).toBe('2026-01');
 
-    lockPeriod(db, { entityId: ENTITY_ID, periodId: '2026-01', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+    lockThrough(db, ENTITY_ID, '2026-01');
 
     expect(() => ingestEvent(db, ENTITY_ID, JSON.stringify({ eventTime: '2026-01-11T00:00:00Z' }), Date.now())).toThrow(PeriodLockedError);
 

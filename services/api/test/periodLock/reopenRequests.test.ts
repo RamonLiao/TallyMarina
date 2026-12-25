@@ -12,6 +12,8 @@ import { withPeriods } from '../helpers/periods.js';
 const A = { accountId: 'acc_a', email: 'a@x.test' };
 const B = { accountId: 'acc_b', email: 'b@x.test' };
 const C = { accountId: 'acc_c', email: 'c@x.test' };
+/** Milliseconds after June ended: a month cannot be locked before that. */
+const at = (ms: number) => Date.UTC(2026, 6, 1) + ms;
 let db: Db;
 
 beforeEach(() => {
@@ -28,17 +30,17 @@ beforeEach(() => {
 const join = (who = B, entityId = 'e1') => addMember(db, entityId, who.accountId, 1);
 /** A join the way it really happens: only an accepted invitation writes the membership log. */
 const accept = (who: typeof A, now: number, entityId = 'e1') => {
-  createInvitation(db, entityId, who.email, 'seed@x.test', now);
-  acceptInvitationsForEmail(db, who.accountId, who.email, now);
+  createInvitation(db, entityId, who.email, 'seed@x.test', at(now));
+  acceptInvitationsForEmail(db, who.accountId, who.email, at(now));
 };
 const lock = (now = 1000, entityId = 'e1') =>
-  lockPeriod(db, { entityId, periodId: '2026-06', lightsSnapshot: '{}', lockedBy: A.email, now });
+  lockPeriod(db, { entityId, periodId: '2026-06', lightsSnapshot: '{}', lockedBy: A.email, now: at(now) });
 const request = (actor = A, now = 2000, entityId = 'e1') => createReopenRequest(db, {
   entityId, periodId: '2026-06', reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot',
-  affectedAmountEstimate: '150000', actor, now,
+  affectedAmountEstimate: '150000', actor, now: at(now),
 });
-const approve = (requestId: string, actor = B, now = 3000) => approveReopenRequest(db, { entityId: 'e1', requestId, actor, now });
-const close = (requestId: string, actor = A, now = 3000) => closeReopenRequest(db, { entityId: 'e1', requestId, actor, now });
+const approve = (requestId: string, actor = B, now = 3000) => approveReopenRequest(db, { entityId: 'e1', requestId, actor, now: at(now) });
+const close = (requestId: string, actor = A, now = 3000) => closeReopenRequest(db, { entityId: 'e1', requestId, actor, now: at(now) });
 const period = () => getPeriodLock(db, 'e1', '2026-06');
 const stored = () => listReopenRequests(db, 'e1', '2026-06');
 
@@ -69,12 +71,12 @@ describe('reopen requests', () => {
     const r = request();
     const out = approve(r.id);
     expect(out.request).toEqual({
-      ...r, status: 'APPROVED', decidedByAccount: B.accountId, decidedBy: B.email, decidedAt: 3000,
+      ...r, status: 'APPROVED', decidedByAccount: B.accountId, decidedBy: B.email, decidedAt: at(3000),
       separation: 'SEPARATED', membersRemovedSinceLock: [], membersJoinedSinceLock: [],
     });
     expect(out.lock).toEqual(period());
     expect(period()).toMatchObject({
-      status: 'OPEN', reopenCount: 1, reopenedAt: 3000, restatementReason: 'misposted lot', reasonCode: 'ERROR_CORRECTION',
+      status: 'OPEN', reopenCount: 1, reopenedAt: at(3000), restatementReason: 'misposted lot', reasonCode: 'ERROR_CORRECTION',
       affectedAmountEstimate: '150000', requestedBy: A.email, approvedBy: B.email,
       reopenSeparation: 'SEPARATED', reopenRequestId: r.id,
     });
@@ -108,7 +110,7 @@ describe('reopen requests', () => {
   // WHY: removing the colleague and then self-approving must leave a visible trace.
   it('a member removed after the lock is listed on a single-member approval', () => {
     join(); lock(1000);
-    removeMember(db, 'e1', B.accountId, A.email, 1000);
+    removeMember(db, 'e1', B.accountId, A.email, at(1000));
     expect(approve(request().id, A).request).toMatchObject({ separation: 'SINGLE_MEMBER', membersRemovedSinceLock: ['b@x.test'] });
     expect(stored()[0]!.membersRemovedSinceLock).toEqual(['b@x.test']);
   });
@@ -117,16 +119,16 @@ describe('reopen requests', () => {
   it("another company's members and departures do not reach a single-member approval", () => {
     join(A, 'e2'); join(B, 'e2'); join(C, 'e2');
     lock(1000);
-    removeMember(db, 'e2', B.accountId, A.email, 1500);
+    removeMember(db, 'e2', B.accountId, A.email, at(1500));
     expect(approve(request().id, A).request).toMatchObject({ separation: 'SINGLE_MEMBER', membersRemovedSinceLock: [] });
   });
 
   // WHY: the list is about the current lock only; older departures would accuse the wrong approval.
   it('departures before the current lock are not listed', () => {
     join(); join(C);
-    removeMember(db, 'e1', C.accountId, A.email, 500);
+    removeMember(db, 'e1', C.accountId, A.email, at(500));
     lock(1000);
-    removeMember(db, 'e1', B.accountId, B.email, 1500); // leaves under lock 1
+    removeMember(db, 'e1', B.accountId, B.email, at(1500)); // leaves under lock 1
     expect(approve(request().id, A).request.membersRemovedSinceLock).toEqual(['b@x.test']);
     lock(4000);
     expect(approve(request(A, 5000).id, A, 6000).request.membersRemovedSinceLock).toEqual([]);
@@ -136,9 +138,9 @@ describe('reopen requests', () => {
   it('the requester is removed and another member approves', () => {
     join(); lock(1000);
     const r = request();
-    removeMember(db, 'e1', A.accountId, B.email, 2500);
+    removeMember(db, 'e1', A.accountId, B.email, at(2500));
     join(A);
-    removeMember(db, 'e1', A.accountId, B.email, 2600);
+    removeMember(db, 'e1', A.accountId, B.email, at(2600));
     expect(approve(r.id).request).toMatchObject({ separation: 'SEPARATED', membersRemovedSinceLock: ['a@x.test'] });
   });
 
@@ -146,7 +148,7 @@ describe('reopen requests', () => {
   it('an approver who is no longer a member changes nothing', () => {
     join(); lock();
     const r = request();
-    removeMember(db, 'e1', B.accountId, A.email, 2500);
+    removeMember(db, 'e1', B.accountId, A.email, at(2500));
     const gone = entityNotFound('e1');
     const shape = { statusCode: 404, code: gone.code, message: gone.message };
     expect(refused(() => approve(r.id))).toEqual(shape);
@@ -170,7 +172,7 @@ describe('reopen requests', () => {
     join(); lock();
     const withdrawn = close(request(A, 2000).id, A);
     const declined = close(request(A, 2001).id, B);
-    expect(withdrawn).toMatchObject({ status: 'WITHDRAWN', decidedByAccount: A.accountId, decidedBy: A.email, decidedAt: 3000 });
+    expect(withdrawn).toMatchObject({ status: 'WITHDRAWN', decidedByAccount: A.accountId, decidedBy: A.email, decidedAt: at(3000) });
     expect(declined).toMatchObject({ status: 'DECLINED', decidedByAccount: B.accountId, decidedBy: B.email });
     for (const r of [withdrawn, declined]) expect(r).toMatchObject({ separation: null, membersRemovedSinceLock: null });
     expect(period()).toMatchObject({ status: 'LOCKED', reopenCount: 0 });
@@ -213,7 +215,7 @@ describe('reopen requests', () => {
     const r = request();
     reopenPeriod(db, {
       entityId: 'e1', periodId: '2026-06', restatementReason: 'x', reasonCode: 'OTHER', affectedAmountEstimate: null,
-      requestedBy: A.email, approvedBy: B.email, separation: 'SEPARATED', reopenRequestId: 'ror_other', now: 2500,
+      requestedBy: A.email, approvedBy: B.email, separation: 'SEPARATED', reopenRequestId: 'ror_other', now: at(2500),
     });
     expect(refused(() => approve(r.id))).toMatchObject({ statusCode: 409, code: 'ILLEGAL_TRANSITION' });
     expect(stored()).toEqual([r]);
@@ -253,7 +255,7 @@ describe('who joined after the lock', () => {
   it('a requester who joined and left before the approval is named', () => {
     lock(); accept(B, 1500);
     const r = request(B);
-    removeMember(db, 'e1', B.accountId, A.email, 2500);
+    removeMember(db, 'e1', B.accountId, A.email, at(2500));
     expect(approve(r.id, A).request).toMatchObject({
       membersJoinedSinceLock: ['b@x.test'], membersRemovedSinceLock: ['b@x.test'],
     });
@@ -266,9 +268,9 @@ describe('who joined after the lock', () => {
 
   it('someone who left and came back is named once', () => {
     join(); lock(1000);
-    removeMember(db, 'e1', B.accountId, A.email, 1200);
+    removeMember(db, 'e1', B.accountId, A.email, at(1200));
     accept(B, 1300);
-    removeMember(db, 'e1', B.accountId, A.email, 1400);
+    removeMember(db, 'e1', B.accountId, A.email, at(1400));
     accept(B, 1500);
     expect(joinedOn()).toEqual(['b@x.test']);
   });

@@ -9,9 +9,9 @@ import { getDisposition } from '../store/dispositionStore.js';
 import { blocksClose } from '../exceptions/disposition.js';
 import { BLOCKING_CATEGORIES } from '../exceptions/types.js';
 import { openMaterialReconBlockers, unregisteredAssetBlockers } from '../reconciliation/collect.js';
-import { listByStatus, listEventsByPeriod } from '../store/eventStore.js';
+import { listEventsByPeriod, type EventRow } from '../store/eventStore.js';
+import { listPeriodRows } from '../period/store.js';
 import { loadRevaluationContext } from '../revaluation/orchestrate.js';
-import { buildTrialBalance } from '../reports/trialBalance.js';
 import { buildRollForward } from '../reports/rollForward.js';
 
 export type LightStatus = 'green' | 'red' | 'stale' | 'mock';
@@ -24,65 +24,59 @@ export interface CockpitView {
   closeable: boolean; reopenCount: number; restatementReason: string | null; reasonCode: string | null;
 }
 
-interface JeLine { side: 'DEBIT' | 'CREDIT'; amountMinor: string }
+interface JeLine { account: string; side: 'DEBIT' | 'CREDIT'; amountMinor: string }
 interface Je { lines: JeLine[] }
 
+// Classified but not posted. While the period is open such an event still evaluates as postable, so it is
+// no exception yet; once the period locks it can never post (PERIOD_CLOSED) and becomes a RULES_FAILED that
+// blocks the snapshot. Counting it keeps "may lock" equal to "may freeze after locking". Same predicate
+// as the snapshot gate: an event a person already cleared under RULES_FAILED stays cleared after the lock.
+const isUnposted = (db: Db, e: EventRow): boolean =>
+  (e.status === 'AUTO' || e.status === 'APPROVED') && blocksClose(getDisposition(db, 'RULES_FAILED', e.id));
+
 function classificationLight(db: Db, entityId: string, periodId: string, lowConf: number): Light {
-  const pending = listByStatus(db, entityId, 'NEEDS_REVIEW').length;
+  const events = listEventsByPeriod(db, entityId, periodId);
+  const pending = events.filter((e) => e.status === 'NEEDS_REVIEW').length;
+  // Not classified at all: after the lock nothing could classify or post it any more (design 1c §4).
+  const unclassified = events.filter((e) => e.status === 'INGESTED').length;
   const blocking = collectExceptions(db, entityId, periodId, lowConf)
     .filter((e) => BLOCKING_CATEGORIES.includes(e.category))
     .filter((e) => blocksClose(getDisposition(db, e.category, e.eventId))).length;
-  // Classified but not posted. While the period is open such an event still evaluates as postable, so it is
-  // no exception yet; once the period locks it can never post (PERIOD_CLOSED) and becomes a RULES_FAILED that
-  // blocks the snapshot. Counting it here keeps "may lock" equal to "may freeze after locking". Same predicate
-  // as the snapshot gate: an event a person already cleared under RULES_FAILED stays cleared after the lock.
-  const unposted = listEventsByPeriod(db, entityId, periodId)
-    .filter((e) => e.status === 'AUTO' || e.status === 'APPROVED')
-    .filter((e) => blocksClose(getDisposition(db, 'RULES_FAILED', e.id))).length;
-  const green = pending === 0 && blocking === 0 && unposted === 0;
+  const unposted = events.filter((e) => isUnposted(db, e)).length;
+  const green = pending === 0 && unclassified === 0 && blocking === 0 && unposted === 0;
+  const notes = [
+    ...(unclassified > 0 ? [`${unclassified} ${unclassified === 1 ? 'event is' : 'events are'} not classified yet`] : []),
+    ...(unposted > 0 ? [`${unposted} classified ${unposted === 1 ? 'event is' : 'events are'} not posted to the journal yet`] : []),
+  ];
   return {
     key: 'classification', status: green ? 'green' : 'red', label: 'Classification', real: true,
-    ...(unposted > 0 ? { note: `${unposted} classified ${unposted === 1 ? 'event is' : 'events are'} not posted to the journal yet` } : {}),
+    ...(notes.length > 0 ? { note: notes.join('; ') } : {}),
   };
 }
 
-// NOTE: completenessLight stays ENTITY-scoped (spec §9 "Period attribution / Cutoff control"
-// — blocking-for-production). jeLight's per-JE balance sweep is still entity-scoped, but the
-// aggregate tie-out is now the full buildTrialBalance as-of periodId (Task 4, spec §14 step 5):
-// it also fails closed on unknown-class accounts and Σsigned-closing ≠ 0, which the old
-// raw ΣDr=ΣCr sum could never see.
-// Single source of truth (Rule 7) for the 'je' light's green/red predicate: per-JE balance sweep
-// AND TB tie-out must both hold. Exported so meta.ts's lockedDrift (LOCKED-period fail-loud
-// re-check, spec ruling 4) recomputes against the EXACT same semantics jeLight uses — a period
-// can only ever drift against what actually made 'je' green at lock time, never a narrower
-// re-derivation (final review I-1: the old lockedDrift only re-checked tieOut.balanced, missing
-// the per-JE dimension entirely).
+// Single source of truth (Rule 7) for the 'je' light's green/red predicate, about this month alone (design 1c §4, §8):
+// no event of the month is left unposted, and each of the month's entries balances on accounts the chart knows. Together
+// that is the month's trial balance tie-out; a month with no entries passes it. An earlier or later month's bad entry
+// turns that month red, not this one. Fail-closed like the recon/registry/revaluation lights: a corrupt amount, or an
+// entry anywhere that carries no known month (it could be this month's), is red and never throws.
+// Exported so meta.ts's lockedDrift (LOCKED-period fail-loud re-check, spec ruling 4) recomputes against the EXACT same
+// semantics jeLight uses — a period can only ever drift against what actually made 'je' green at lock time, never a
+// narrower re-derivation (final review I-1).
 export function computeJeGreen(db: Db, entityId: string, periodId: string): boolean {
-  const jes = listJournal(db, entityId);
-  if (jes.length === 0) return false;
-  let perJeOk = true;               // §14 step 5: per-JE balance AND TB tie-out must both hold
-  for (const r of jes) {
-    const je = JSON.parse(r.jeJson) as Je;
-    let d = 0n, c = 0n;
-    for (const l of je.lines) {
-      const amt = BigInt(l.amountMinor);
-      if (l.side === 'DEBIT') d += amt; else c += amt;
+  if (listEventsByPeriod(db, entityId, periodId)
+    .some((e) => e.status === 'INGESTED' || e.status === 'NEEDS_REVIEW' || isUnposted(db, e))) return false;
+  const months = new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
+  if (listJournal(db, entityId).some((r) => !r.periodId || !months.has(r.periodId))) return false;
+  const accounts = new Set((db.prepare('SELECT name FROM accounts WHERE entity_id = ?').all(entityId) as { name: string }[])
+    .map((a) => a.name));
+  return listJournal(db, entityId, periodId).every((r) => {
+    let net = 0n;
+    for (const l of (JSON.parse(r.jeJson) as Je).lines) {
+      if (!/^\d+$/.test(l.amountMinor) || !accounts.has(l.account)) return false;
+      net += l.side === 'DEBIT' ? BigInt(l.amountMinor) : -BigInt(l.amountMinor);
     }
-    if (d !== c) perJeOk = false;
-  }
-  // Fail-closed like recon/registry/revaluation lights. Unparseable JE period_id (column is
-  // nullable — legacy rows) no longer throws: buildTrialBalance records it in tieOut.failures
-  // and returns balanced=false → red via the normal path. The catch below now only guards
-  // corrupt-money throws (malformed amountMinor inside buildTrialBalance). The per-JE loop
-  // above still does a bare BigInt() first and would throw out of buildCockpit (500), same as
-  // the pre-Task-4 jeLight. Widening that guard is a tracked follow-up.
-  let tieOutOk = false;
-  try {
-    tieOutOk = buildTrialBalance(db, entityId, periodId).tieOut.balanced;
-  } catch {
-    tieOutOk = false;
-  }
-  return perJeOk && tieOutOk;
+    return net === 0n;
+  });
 }
 
 function jeLight(db: Db, entityId: string, periodId: string): Light {
@@ -164,6 +158,7 @@ const MOCK = (key: string, label: string): Light => ({ key, status: 'mock', labe
 // "current". Reuses loadRevaluationContext verbatim (same consumed-price-set / lot-set-hash
 // computation orchestrate.ts uses for the run) so the light can never drift from what a run
 // would actually persist.
+//   - nothing held at the month's end → green with the note 'No holdings': there is nothing to value.
 //   - no run yet, OR the current position has a blocking PRICE_MISSING (unpriced/unregistered
 //     held coin) → red.
 //   - a run exists but its priceSetHash/lotSetHash/policySetVersion no longer match the
@@ -175,6 +170,9 @@ const MOCK = (key: string, label: string): Light => ({ key, status: 'mock', labe
 function revaluationLight(db: Db, entityId: string, periodId: string): Light {
   try {
     const ctx = loadRevaluationContext(db, entityId, periodId);
+    if (ctx.lots.length === 0) {
+      return { key: 'revaluation', status: 'green', label: 'Revaluation', real: true, note: 'No holdings' };
+    }
     if (ctx.latest === null || ctx.priceMissing.length > 0) {
       return { key: 'revaluation', status: 'red', label: 'Revaluation', real: true };
     }

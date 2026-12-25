@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../src/store/db.js';
 import { buildTestApp, TEST_ENTITY_ID } from './helpers/app.js';
-import { lockPeriod } from '../src/periodLock/store.js';
+import { lockThrough } from './helpers/periods.js';
 import { insertAssetIfAbsent } from '../src/assets/store.js';
 
 const EID = TEST_ENTITY_ID;
@@ -43,7 +43,7 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
   // WHY: a locked period must surface as a structured 409, not a raw thrown error —
   // callers need periodId/eventTime in `details` to explain the rejection to a human.
   it('409 PERIOD_LOCKED_FOR_DATE when the target period is LOCKED', async () => {
-    lockPeriod(app._db, { entityId: EID, periodId: '2026-07', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+    lockThrough(app._db, EID, '2026-07');
     const r = await app.inject({
       method: 'POST',
       url: `/entities/${EID}/events`,

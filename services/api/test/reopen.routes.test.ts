@@ -171,8 +171,8 @@ describe('request validation: every other field is valid', () => {
 
   it('the limits themselves are accepted: 512-character reason, 64-character estimate, no estimate', async () => {
     lock();
-    lock(P2);
     await file(a, { ...BODY, restatementReason: 'x'.repeat(512), affectedAmountEstimate: '9'.repeat(64) });
+    lock(P2);
     await file(a, { periodId: P2, restatementReason: 'fix', reasonCode: 'OTHER' });
   });
 
@@ -210,8 +210,8 @@ describe('what a client cannot forge or redirect', () => {
 
   it('a signature prepared to request cannot approve', async () => {
     lock();
-    lock(P2);
     const r = await file();
+    lock(P2);
     const body = { ...BODY, periodId: P2 };
     const p = await prepare(a, requestReq(body));
     const out = await submit(a, decideReq(r.id, 'approve', E, body), p);
@@ -222,8 +222,8 @@ describe('what a client cannot forge or redirect', () => {
 
   it('a signature prepared to approve request 1 cannot approve request 2', async () => {
     lock();
-    lock(P2);
     const first = await file();
+    lock(P2);
     const second = await file(a, { ...BODY, periodId: P2 });
     const p = await prepare(a, decideReq(first.id, 'approve'));
     const out = await submit(a, decideReq(second.id, 'approve'), p);

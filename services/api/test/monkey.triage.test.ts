@@ -128,7 +128,7 @@ describe('monkey: triage', () => {
     });
     // lock directly at the store level (cockpit lights would block route-level lock while NEEDS_REVIEW is open)
     const { lockPeriod } = await import('../src/periodLock/store.js');
-    lockPeriod(app._db, { entityId: TEST_ENTITY_ID, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: 1 });
+    lockPeriod(app._db, { entityId: TEST_ENTITY_ID, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: Date.UTC(2026, 7, 1) });
     const run = await app.inject({ method: 'POST', url: `/entities/${encodeURIComponent(TEST_ENTITY_ID)}/triage/run`, payload: { periodId: P } });
     expect(run.json().run.roundSkipped).toBe('PERIOD_LOCKED');
   });

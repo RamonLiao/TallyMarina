@@ -51,7 +51,7 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
-import { withPeriods } from './helpers/periods.js';
+import { lockThrough, withPeriods } from './helpers/periods.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const E = 'e1';
@@ -204,6 +204,7 @@ async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }): Promis
   await postPriceAt(app, SUI, '2026-06-30', '16.00');
   await runReval(app, JUN);
 
+  lockThrough(app._db, E, JUN);
   // ---- JUL: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
   // Bought, not an opening lot: those exist only in the first month. 30 x 10.00 = 30000. The price is stored under the
   // event's own spelling of the coin, which is what posting matches.

@@ -133,7 +133,7 @@ describe('activePeriodId', () => {
     expect(activePeriodId(db, 'a', NOW)).toBe('2026-05');
     lock('a', '2026-05');
     expect(activePeriodId(db, 'a', NOW)).toBe('2026-06');
-    lock('a', '2026-07'); // a later lock does not move it past June
+    expect(thrown(() => lock('a', '2026-07'))).toEqual([409, 'PERIOD_NOT_ACTIVE']); // nothing moves it past June
     expect(activePeriodId(db, 'a', NOW)).toBe('2026-06');
   });
 

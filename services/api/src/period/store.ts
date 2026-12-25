@@ -86,7 +86,7 @@ export function activePeriodId(db: Db, entityId: string, now: number): string {
      LEFT JOIN period_lock l ON l.entity_id = p.entity_id AND l.period_id = p.period_id AND l.status = 'LOCKED'
      WHERE p.entity_id = ? AND l.period_id IS NULL ORDER BY p.period_id LIMIT 1`,
   ).get(entityId) as { id: string } | undefined;
-  // A month cannot be locked before it ends, so the current one is always open.
+  // Unreachable while every lock goes through `lockPeriod`: it refuses a month that has not ended, so the current one is open.
   if (!r) throw new Error(`NO_ACTIVE_PERIOD: entity ${entityId}`);
   return r.id;
 }

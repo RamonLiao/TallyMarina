@@ -30,15 +30,16 @@ it('export light is mock and never green; revaluation is real (no mock pricing l
   expect(exp.status).toBe('mock');
   expect(v.lights.find((l) => l.key === 'pricing')).toBeUndefined();
   expect(revaluation.real).toBe(true);
-  expect(revaluation.status).toBe('red'); // fresh entity: no revaluation run yet
+  expect(revaluation).toMatchObject({ status: 'green', note: 'No holdings' }); // fresh entity: nothing to revalue
 });
 
 // WHY: closeable must ignore mock lights (no signal) but require every real/derived
 // blocking light green — else "all green = closeable" overstates what was verified.
 it('closeable ignores mock lights', () => {
-  // No events => completeness red (presence check fails) => not closeable.
+  // An empty month: every real light is green and only the mock one is not (design 1c §4).
   const v = buildCockpit(db, 'e1', '2026-06', 0.7);
-  expect(v.closeable).toBe(false);
+  expect(v.lights.filter((l) => l.status !== 'green').map((l) => l.key)).toEqual(['export']);
+  expect(v.closeable).toBe(true);
 });
 
 // WHY: JE light bundles per-JE balance AND aggregate trial-balance tie-out;

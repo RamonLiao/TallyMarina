@@ -21,7 +21,7 @@ import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { buildRollForward } from '../src/reports/rollForward.js';
-import { withPeriods } from './helpers/periods.js';
+import { lockThrough, withPeriods } from './helpers/periods.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const SUI = '0x2::sui::SUI';
@@ -98,6 +98,7 @@ async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }, entityI
   await postPriceAt(app, entityId, SUI, '2026-06-30', '16.00');   // rerun: R1 superseded, fresh R3 +30000
   await runReval(app, entityId, JUN);
 
+  lockThrough(app._db, entityId, JUN);
   // Bought, not an opening lot: those exist only in the first month. 30 x 10.00 = 30000. The price is stored under the
   // event's own spelling of the coin, which is what posting matches.
   insertPricePoint(app._db, { entityId: entityId, coinType: SUI, asOf: '2026-07-01', priceMinor: '1000', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2' });
@@ -176,6 +177,7 @@ describe('buildRollForward', () => {
     await postPriceAt(app, E, SUI, '2026-06-30', '12.00');   // period reval up: gains>0
     await runReval(app, E, JUN);
 
+    lockThrough(app._db, E, JUN);
     await postPriceAt(app, E, SUI, '2026-07-31', '9.00');    // period reval down (JUL): losses>0
     await runReval(app, E, JUL);
 

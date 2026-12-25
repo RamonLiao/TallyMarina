@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildTestApp, needsReviewClient, TEST_ENTITY_ID } from '../helpers/app.js';
 import { lockPeriod } from '../../src/periodLock/store.js';
+import { lockThrough, withPeriods } from '../helpers/periods.js';
 import { buildRuleInput } from '../../src/http/buildRuleInput.js';
 import { evaluate } from '../../src/deps/rulesEngine.js';
 import { getEvent } from '../../src/store/eventStore.js';
@@ -21,7 +22,7 @@ const PERIOD = '2026-06';
 function seedLock(db: Parameters<typeof lockPeriod>[0]): void {
   lockPeriod(db, {
     entityId: TEST_ENTITY_ID, periodId: PERIOD,
-    lightsSnapshot: '[]', lockedBy: 'test-controller', now: 1,
+    lightsSnapshot: '[]', lockedBy: 'test-controller', now: Date.UTC(2026, 6, 1),
   });
 }
 
@@ -110,10 +111,8 @@ describe('C2: explicit periodId required on cutoff-critical routes', () => {
     await app.inject({ method: 'POST', url: `/entities/${ENTITY}/ingest`, payload: {} }); // → NEEDS_REVIEW
     const ev = getEvent(app._db, 'evt-001')!;
     expect(ev.periodId).toBe(PERIOD);
-    lockPeriod(app._db, {
-      entityId: TEST_ENTITY_ID, periodId: '2026-07',
-      lightsSnapshot: '[]', lockedBy: 'test-controller', now: 1,
-    });
+    withPeriods(app._db, TEST_ENTITY_ID, { first: '2026-05' });
+    lockThrough(app._db, TEST_ENTITY_ID, '2026-05');
     const r = await app.inject({
       method: 'POST', url: '/reviews/evt-001/decide',
       payload: { finalEventType: 'DIGITAL_ASSET_RECEIPT', finalPurpose: 'X' },

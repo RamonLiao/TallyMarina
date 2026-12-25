@@ -25,7 +25,7 @@ import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { buildCockpit, type Light } from '../src/periodLock/cockpit.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
-import { withPeriods } from './helpers/periods.js';
+import { lockThrough, withPeriods } from './helpers/periods.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const E = 'e1';
@@ -252,11 +252,7 @@ describe('cockpit revaluation light (Task 7)', () => {
     const app = await freshApp();
     const JUL = '2026-07';
 
-    const before = buildCockpit(app._db, E, JUL, 0.7).lights.find((l) => l.key === 'revaluation')!;
-    expect(before.status).toBe('red');
-    expect(before.real).toBe(true);
-    expect(before.label).toBe('Revaluation');
-
+    lockThrough(app._db, E, P);
     // Seed a lot dated inside JUL (not June) so run-rules attributes it to periodId '2026-07'. Bought, not an
     // opening lot: those exist only in the first month. The price is stored under the event's own spelling of the coin,
     // which is what posting matches.
@@ -267,6 +263,11 @@ describe('cockpit revaluation light (Task 7)', () => {
     const rulesR = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: JUL } });
     expect(rulesR.statusCode).toBe(200);
     expect(rulesR.json()).toMatchObject({ posted: 1 }); // there is a holding to revalue
+    const before = buildCockpit(app._db, E, JUL, 0.7).lights.find((l) => l.key === 'revaluation')!;
+    expect(before.status).toBe('red');
+    expect(before.real).toBe(true);
+    expect(before.label).toBe('Revaluation');
+
     await postPriceAt(app, SUI, '2026-07-31', '5000.00'); // JUL cut-off date
     const revalR = await app.inject({ method: 'POST', url: `/entities/${E}/revaluation/run`, payload: { periodId: JUL } });
     expect(revalR.statusCode).toBe(201);

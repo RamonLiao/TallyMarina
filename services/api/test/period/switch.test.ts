@@ -3,7 +3,7 @@ import type { InjectOptions } from 'fastify';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildSessionApp, buildTestApp, needsReviewClient, addTestMember, type TestApp } from '../helpers/app.js';
-import { withPeriods } from '../helpers/periods.js';
+import { lockThrough, withPeriods } from '../helpers/periods.js';
 import { registerTestAsset } from '../helpers/registerTestAsset.js';
 import { insertEntity } from '../../src/store/entityStore.js';
 import { getEvent } from '../../src/store/eventStore.js';
@@ -65,6 +65,7 @@ describe('C1: the month and the price follow the company\'s own calendar', () =>
     const r = await ingest('c', event('c', '2026-06-30T16:30:00Z'));
     expect(r.json()).toMatchObject({ periodId: month });
     await post('/entities/c/ingest', {});
+    if (month === '2026-07') lockThrough(app._db, 'c', '2026-06');
     const run = (await post('/entities/c/run-rules', { periodId: month })).json() as
       { posted: number; journal: { je: { lines: { side: string; amountMinor: string }[] } }[] };
     expect(run.posted).toBe(1);
@@ -87,6 +88,7 @@ describe('C1: the month and the price follow the company\'s own calendar', () =>
     await price('c', '2026-07-01', '2.00');
     await ingest('c', event('c', '2026-06-30T16:30:00Z'));
     await post('/entities/c/ingest', {});
+    lockThrough(app._db, 'c', '2026-06');
     await post('/entities/c/run-rules', { periodId: '2026-07' });
     const lots = (await app.inject({ method: 'GET', url: '/entities/c/lots' })).json() as
       { simulationGaps: string[]; groups: { lots: { drift: unknown }[] }[] };
@@ -192,6 +194,7 @@ describe('an opening lot belongs to the first month', () => {
       (app._db.prepare(`SELECT event_id AS id FROM ${t} WHERE entity_id = 'c' ORDER BY rowid`).all() as { id: string }[]).map((r) => r.id));
 
     moveFirstMonth('2026-05');
+    lockThrough(app._db, 'c', '2026-05');
     expect(await run()).toMatchObject({ posted: 1, skipped: 1 }); // the receipt beside it still posts
     expect(written()).toEqual([[receipt], [receipt]]);
     expect(getEvent(app._db, lot)!.status).toBe('APPROVED');
@@ -224,7 +227,7 @@ describe('triage follows the active month', () => {
 
   it('a round with no period is about the earliest month that is not locked', async () => {
     company('c');
-    lockPeriod(app._db, { entityId: 'c', periodId: '2026-06', lightsSnapshot: '[]', lockedBy: 'x', now: 1 });
+    lockPeriod(app._db, { entityId: 'c', periodId: '2026-06', lightsSnapshot: '[]', lockedBy: 'x', now: Date.UTC(2026, 7, 1) });
     const seen: string[] = [];
     app = buildSessionApp({
       db: app._db,

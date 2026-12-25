@@ -109,7 +109,7 @@ describe('Period Close Cockpit — integration', () => {
     // Task 7: the mock 'pricing' light is gone, replaced by the real 'revaluation' light.
     const r = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-cockpit?periodId=2026-06' });
     expect(r.statusCode).toBe(200);
-    const body = r.json() as { lights: Array<{ key: string; status: string }>; status: string };
+    const body = r.json() as { lights: Array<{ key: string; status: string; note?: string }>; status: string };
     expect(body.status).toBe('OPEN');
     expect(body.lights).toHaveLength(7);
     const keys = body.lights.map((l) => l.key);
@@ -122,7 +122,7 @@ describe('Period Close Cockpit — integration', () => {
     expect(keys).toContain('export');
     expect(keys).not.toContain('pricing');
     const revaluation = body.lights.find((l) => l.key === 'revaluation')!;
-    expect(revaluation.status).toBe('red'); // fresh entity: no revaluation run yet
+    expect(revaluation).toMatchObject({ status: 'green', note: 'No holdings' }); // fresh entity: nothing posted, nothing held
   });
 
   // Test 2
@@ -178,7 +178,7 @@ describe('Period Close Cockpit — integration', () => {
     expect(light.note).toContain('1 classified');
     const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(lockR.statusCode).toBe(409);
-    expect((lockR.json() as { error: { message: string } }).error.message).toBe('blocking lights not green: classification');
+    expect((lockR.json() as { error: { message: string } }).error.message).toBe('blocking lights not green: classification, je');
 
     // Posting it clears the light: nothing is left to strand.
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });

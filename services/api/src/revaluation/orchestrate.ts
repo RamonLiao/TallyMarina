@@ -29,6 +29,7 @@
 import type { Db } from '../store/db.js';
 import { ApiError } from '../http/errors.js';
 import { requirePeriod } from '../period/store.js';
+import { assertActivePeriod } from '../period/active.js';
 import {
   revalueLots, leafHash,
   type PositionLot, type PricePoint, type ValuationBasis, type JournalEntry, type RevalueOutput,
@@ -278,23 +279,24 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
 
 export interface ExecuteRunResult { runId: string; jeIds: string[]; reversedRunId: string | null }
 
-export function executeRun(db: Db, entityId: string, periodId: string): ExecuteRunResult {
-  const ctx = loadRevaluationContext(db, entityId, periodId);
-  if (ctx.priceMissing.length > 0) {
-    // Contract #4: one unpriced (or unregistered) coin fails the WHOLE run — a partially
-    // revalued period is a CPA-rejected artifact, not a partial success.
-    throw new ApiError(400, 'PRICE_MISSING', `no period cut-off price / registered decimals for: ${ctx.priceMissing.join(', ')}`);
-  }
-  if (ctx.latest
-    && ctx.latest.priceSetHash === ctx.priceSetHash
-    && ctx.latest.lotSetHash === ctx.lotSetHash
-    && ctx.latest.policySetVersion === ctx.doc.policySetVersion) {
-    throw new ApiError(409, 'REVAL_ALREADY_CURRENT',
-      `run ${ctx.latest.id} already reflects the current prices, lots, and policy version ${ctx.doc.policySetVersion}`);
-  }
-
+export function executeRun(db: Db, entityId: string, periodId: string, now: number): ExecuteRunResult {
   let result: ExecuteRunResult | null = null;
   const txn = db.transaction(() => {
+    // Everything that can refuse the run is read in the transaction that writes it.
+    assertActivePeriod(db, entityId, periodId, now);
+    const ctx = loadRevaluationContext(db, entityId, periodId);
+    if (ctx.priceMissing.length > 0) {
+      // Contract #4: one unpriced (or unregistered) coin fails the WHOLE run — a partially
+      // revalued period is a CPA-rejected artifact, not a partial success.
+      throw new ApiError(400, 'PRICE_MISSING', `no period cut-off price / registered decimals for: ${ctx.priceMissing.join(', ')}`);
+    }
+    if (ctx.latest
+      && ctx.latest.priceSetHash === ctx.priceSetHash
+      && ctx.latest.lotSetHash === ctx.lotSetHash
+      && ctx.latest.policySetVersion === ctx.doc.policySetVersion) {
+      throw new ApiError(409, 'REVAL_ALREADY_CURRENT',
+        `run ${ctx.latest.id} already reflects the current prices, lots, and policy version ${ctx.doc.policySetVersion}`);
+    }
     const { run, keyBase, reversalJes, groups } = computeRunInTxn(db, ctx);
 
     // FK anchor + audit anchor (contract #8): a system event row this run's JEs hang off.
@@ -332,7 +334,7 @@ export function executeRun(db: Db, entityId: string, periodId: string): ExecuteR
 
     for (const g of groups) {
       if (g.out.exceptions.length > 0) {
-        // The PRICE_MISSING gate ran before this transaction; exceptions here mean the gate
+        // The PRICE_MISSING gate above already passed; exceptions here mean the gate
         // and the engine disagree — fail loud, roll everything back (Rule 12).
         throw new Error(`executeRun: revalueLots reported exceptions after the PRICE_MISSING gate: ${JSON.stringify(g.out.exceptions)}`);
       }
