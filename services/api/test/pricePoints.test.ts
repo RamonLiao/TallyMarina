@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
+import { periodHoldingDate, requirePeriod } from '../src/period/store.js';
+import { withPeriods } from './helpers/periods.js';
 import {
   insertPricePoint, latestPricesAt, listPriceHistory, priceSetHash,
-  periodCutoff, cutoffPeriod,
 } from '../src/store/pricePointStore.js';
 
 const SUI = '0x2::sui::SUI';
@@ -11,6 +12,7 @@ const SUI = '0x2::sui::SUI';
 function mkDb(): Db {
   const db = openDb(':memory:');
   insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(db, 'e1');
   return db;
 }
 
@@ -59,27 +61,23 @@ describe('price_points store', () => {
     expect(priceSetHash([a, b])).toBe(priceSetHash([b, a]));
   });
 
-  it('periodCutoff / cutoffPeriod round-trip for the MVP demo period', () => {
-    expect(periodCutoff('2026-Q2')).toBe('2026-06-30');
-    expect(cutoffPeriod('2026-06-30')).toBe('2026-Q2');
+  it('a month and its cut-off date lead back to each other', () => {
+    expect(requirePeriod(db, 'e1', '2026-06').endDate).toBe('2026-06-30');
+    expect(periodHoldingDate(db, 'e1', '2026-06-30')!.periodId).toBe('2026-06');
   });
 
-  // External review (should-fix): period cutoffs are now a pure quarter computation, not a
-  // hard-coded table — any well-formed "YYYY-Qn" period computes, not just 2026-Q2. Only a
-  // malformed period id (fails the ^YYYY-Qn$ shape) still throws (fail-closed preserved).
-  it('periodCutoff computes for any well-formed period, not just the ones in an old table', () => {
-    expect(periodCutoff('2026-Q3')).toBe('2026-09-30');
-    expect(periodCutoff('2027-Q1')).toBe('2027-03-31');
-    expect(periodCutoff('2027-Q4')).toBe('2027-12-31');
+  it('every month the company has is cut off on its own last day', () => {
+    expect(requirePeriod(db, 'e1', '2026-07').endDate).toBe('2026-07-31');
+    expect(requirePeriod(db, 'e1', '2026-09').endDate).toBe('2026-09-30');
   });
 
-  it('periodCutoff throws for a malformed period id (fail-closed preserved)', () => {
-    expect(() => periodCutoff('2026-Q5')).toThrow();
-    expect(() => periodCutoff('bad')).toThrow();
+  it('a malformed period id has no cut-off (fail-closed preserved)', () => {
+    expect(() => requirePeriod(db, 'e1', '2026-13')).toThrow();
+    expect(() => requirePeriod(db, 'e1', 'bad')).toThrow();
   });
 
-  it('cutoffPeriod throws for a date that is not a known cut-off', () => {
-    expect(() => cutoffPeriod('2026-01-01')).toThrow();
+  it.each([['2026-01-01'], ['2026-06-31'], ['2026-06-3'], ['']])('%j is in none of its months', (date) => {
+    expect(periodHoldingDate(db, 'e1', date)).toBeNull();
   });
 
   it('monkey: a raw-SQL negative price_minor row makes latestPricesAt fail loud', () => {

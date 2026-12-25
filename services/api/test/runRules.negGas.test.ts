@@ -15,9 +15,10 @@ import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const COIN = '0xneg::coin::COIN';
 
 interface RawOver { [k: string]: unknown }
@@ -26,7 +27,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'GAS_FEE', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: COIN,
-    assetDecimals: 0, quantityMinor: '1', eventTime: '2026-04-10T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '1', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'NETWORK_FEE', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -43,10 +44,11 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   // D14: GAS_FEE events require valuation (gasRules.requiresValuation: true); OPENING_LOT
   // doesn't. Seed a price for every event date used below.
-  for (const asOf of ['2026-04-01', '2026-04-05', '2026-04-10']) {
+  for (const asOf of ['2026-06-01', '2026-06-05', '2026-06-10']) {
     insertPricePoint(app._db, {
       entityId: E, coinType: COIN, asOf, priceMinor: '100',
       quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
@@ -57,7 +59,7 @@ async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
 
 /** Seed an event and drive it INGESTED→AUTO deterministically (no LLM) so run-rules picks it up. */
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -75,13 +77,13 @@ describe('§4.4.1 negative-net GAS_FEE — as-of accumulator (D9)', () => {
     const app = await freshApp();
     const db = app._db;
     // buildRuleInput hard-stubs price at unitPriceMinor '100' (assetDecimals 0 here → FV = qty*100).
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
     // Positive gas fee: quantityMinor '1' → FV 100 → Dr GasFeeExpense 100. gasExpenseToDate becomes 100.
-    seedAuto(db, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-04-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
+    seedAuto(db, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-06-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
     // Negative net: quantityMinor '2' → FV 200, gasExpenseToDate at this point = 100 (not-including-self).
     // contra = min(200, 100) = 100; income (GasRebateIncome) = 100.
     seedAuto(db, 'gasNeg', baseEvent({
-      eventId: 'gasNeg', eventTime: '2026-04-10T00:00:00Z', quantityMinor: '2',
+      eventId: 'gasNeg', eventTime: '2026-06-10T00:00:00Z', quantityMinor: '2',
       economicPurpose: 'NETWORK_FEE_REBATE', txDigest: 'DIGNEG',
     }));
 
@@ -110,8 +112,8 @@ describe('§4.4.1 negative-net GAS_FEE — as-of accumulator (D9)', () => {
   it('staggered posting (Task 8 review critical): a positive-gas event posted in an EARLIER run-rules call is still counted when a later run-rules call posts the negative-net event — contra must equal 100/100, never 0/200', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-04-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-06-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
 
     // Batch 1: only the opening lot + positive gas-fee event exist. This posts gasPos and
     // flips it out of AUTO/APPROVED — a naive '0'-seeded accumulator forgets about it here.
@@ -121,7 +123,7 @@ describe('§4.4.1 negative-net GAS_FEE — as-of accumulator (D9)', () => {
 
     // Batch 2: the negative-net event is only approved/ingested AFTER batch 1 posted.
     seedAuto(db, 'gasNeg', baseEvent({
-      eventId: 'gasNeg', eventTime: '2026-04-10T00:00:00Z', quantityMinor: '2',
+      eventId: 'gasNeg', eventTime: '2026-06-10T00:00:00Z', quantityMinor: '2',
       economicPurpose: 'NETWORK_FEE_REBATE', txDigest: 'DIGNEG',
     }));
     const rBatch2 = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
@@ -138,10 +140,10 @@ describe('§4.4.1 negative-net GAS_FEE — as-of accumulator (D9)', () => {
     // (open1, gasPos, gasNeg) in ONE batch must produce the byte-identical split (D9).
     const controlApp = await freshApp();
     const controlDb = controlApp._db;
-    seedAuto(controlDb, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(controlDb, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-04-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
+    seedAuto(controlDb, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(controlDb, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-06-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
     seedAuto(controlDb, 'gasNeg', baseEvent({
-      eventId: 'gasNeg', eventTime: '2026-04-10T00:00:00Z', quantityMinor: '2',
+      eventId: 'gasNeg', eventTime: '2026-06-10T00:00:00Z', quantityMinor: '2',
       economicPurpose: 'NETWORK_FEE_REBATE', txDigest: 'DIGNEG',
     }));
     const rControl = await controlApp.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
@@ -152,8 +154,8 @@ describe('§4.4.1 negative-net GAS_FEE — as-of accumulator (D9)', () => {
   it('regression: positive gas fee event is unaffected by the negative-net accumulator wiring', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-04-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'gasPos', baseEvent({ eventId: 'gasPos', eventTime: '2026-06-05T00:00:00Z', quantityMinor: '1', txDigest: 'DIGPOS' }));
     const r = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     expect(r.statusCode).toBe(200);
     const lines = jeLines(db, 'gasPos');

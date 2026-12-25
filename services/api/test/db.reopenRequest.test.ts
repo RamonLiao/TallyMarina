@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDb, type Db } from '../src/store/db.js';
 
 function seed(db: Db) {
-  db.prepare("INSERT INTO entities (id, display_name) VALUES ('e1', 'E1')").run();
+  db.prepare("INSERT INTO entities (id, display_name, first_period) VALUES ('e1', 'E1', '2026-06')").run();
   db.prepare("INSERT INTO account (id, email, created_at) VALUES ('acc_a', 'a@x.test', '2026-01-01T00:00:00.000Z')").run();
 }
 
@@ -13,7 +13,7 @@ function insertRequest(db: Db, id: string, status: string) {
   db.prepare(
     `INSERT INTO reopen_request (id, entity_id, period_id, status, reason_code, restatement_reason,
        requested_by_account, requested_by, requested_at)
-     VALUES (?, 'e1', '2026-Q2', ?, 'ERROR_CORRECTION', 'fix', 'acc_a', 'a@x.test', 1)`,
+     VALUES (?, 'e1', '2026-06', ?, 'ERROR_CORRECTION', 'fix', 'acc_a', 'a@x.test', 1)`,
   ).run(id, status);
 }
 
@@ -45,11 +45,11 @@ describe('separation columns on an existing database', () => {
       ]) old.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
       old.prepare(
         `INSERT INTO period_lock (entity_id, period_id, status, reopen_count, requested_by, approved_by)
-         VALUES ('e1', '2026-Q2', 'OPEN', 1, 'a@x.test', 'a@x.test')`,
+         VALUES ('e1', '2026-06', 'OPEN', 1, 'a@x.test', 'a@x.test')`,
       ).run();
       old.prepare(
         `INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status)
-         VALUES ('snap_1', 'e1', '2026-Q2', '{}', 'h', 'r', 0, 'FROZEN')`,
+         VALUES ('snap_1', 'e1', '2026-06', '{}', 'h', 'r', 0, 'FROZEN')`,
       ).run();
       old.exec('DROP TABLE reopen_request');
       const before = old.prepare('SELECT * FROM period_lock').get() as Record<string, unknown>;

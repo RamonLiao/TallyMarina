@@ -14,20 +14,18 @@ import {
 } from '../src/store/snapshotStore.js';
 import { SqliteSnapshotRepo } from '../src/store/sqliteSnapshotRepo.js';
 import { deriveAnchorStaleness } from '../src/periodLock/anchorStaleness.js';
-import { runP1Gate } from '../src/store/backfillPeriod.js';
-import { listMigrationOverrides } from '../src/store/migrationOverrideLog.js';
 import { insertJournalRow } from './helpers/journal.js';
-import { seedAnchoredSnapshot } from './helpers/p1.js';
 import { buildTestApp, TEST_ENTITY_ID } from './helpers/app.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { reopenPeriodViaRequest } from './helpers/reopen.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 // ---------------------------------------------------------------------------
 // Shared freeze-route helpers (mirrors freeze.restate.test.ts's pattern).
 // ---------------------------------------------------------------------------
-const PERIOD_ID = '2026-Q2';
+const PERIOD_ID = '2026-06';
 const RECON_BREAKS = [
   '0xacmeTreasury|0x2::sui::SUI',
   '0xacmeTreasury|0xbeef::usdc::USDC',
@@ -118,31 +116,6 @@ describe('MONKEY 1: restate bombardment (5x reopen→edit→freeze)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// MONKEY 2: Env garbage on the P1 migration escape-hatch
-// WHY: C2_MIGRATION_ACCEPT_ROOT_CHANGE is an operator-controlled allow-list of snapshot
-// ids. If the parse doesn't trim/filter blanks, or if a nonexistent id is silently
-// treated as "matched", the gate could either false-accept an unrelated violation or
-// (worse) log a bogus override row for an id that was never actually reviewed.
-// ---------------------------------------------------------------------------
-describe('MONKEY 2: env garbage on P1 escape-hatch', () => {
-  let db: Db;
-  beforeEach(() => { db = openDb(':memory:'); });
-  afterEach(() => { delete process.env.C2_MIGRATION_ACCEPT_ROOT_CHANGE; });
-
-  it('nonexistent id + blanks/whitespace does not accept a real violation and writes zero override rows', () => {
-    const { storedRoot } = seedAnchoredSnapshot(db, { matchesCurrentBooks: false });
-    process.env.C2_MIGRATION_ACCEPT_ROOT_CHANGE = 'nonexistent, , ';
-    expect(() => runP1Gate(db)).toThrow(/MIGRATION_P1_ANCHOR_ROOT_CHANGED/);
-    try {
-      runP1Gate(db);
-    } catch (err) {
-      expect((err as Error).message).toContain(storedRoot); // the real violation surfaces, not swallowed
-    }
-    expect(listMigrationOverrides(db)).toHaveLength(0); // blanks/nonexistent must never be logged as accepted
-  });
-});
-
-// ---------------------------------------------------------------------------
 // MONKEY 3: Concurrent same-period freeze — no double insert
 // WHY: two near-simultaneous POST /snapshot calls (double-click, retry-on-timeout)
 // must collapse to exactly one snapshot, never a crash or a duplicate seq.
@@ -191,11 +164,12 @@ describe('MONKEY 3: concurrent same-period freeze — no double insert', () => {
 // a corrupted manifest.
 // ---------------------------------------------------------------------------
 describe('MONKEY 4: DB forgery', () => {
-  const E = 'ent-forge', P = '2026-Q2';
+  const E = 'ent-forge', P = '2026-06';
   let db: Db;
   beforeEach(() => {
     db = openDb(':memory:');
     insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' });
+    withPeriods(db, E);
   });
 
   it('hand-edited merkle_root: deriveAnchorStaleness reports stale (recompute catches the tamper)', () => {
@@ -239,19 +213,19 @@ describe('MONKEY 4: DB forgery', () => {
 // ---------------------------------------------------------------------------
 // MONKEY 5: Id string craft (opening-equity I1 delimiter-collision lesson)
 // WHY: snap-{entity}-{period}-{seq} is a dash-joined composite key with no escaping.
-// (entityId="acme", periodId="2026-Q2-1", seq=1) and (entityId="acme-2026-Q2",
-// periodId="1", seq=1) both render the IDENTICAL string "snap-acme-2026-Q2-1-1" —
+// (entityId="acme", periodId="2026-06-1", seq=1) and (entityId="acme-2026-06",
+// periodId="1", seq=1) both render the IDENTICAL string "snap-acme-2026-06-1-1" —
 // the same delimiter-collision class that bit idempotencyKey() in the opening-equity
 // round (task-2-report.md). Real lookups must key off the entity_id/period_id COLUMNS,
 // never re-derive from the id string, so two distinct tuples never cross-resolve.
 // ---------------------------------------------------------------------------
 describe('MONKEY 5: id string craft — delimiter collision on snap-{entity}-{period}-{seq}', () => {
-  const E1 = 'acme', P1 = '2026-Q2-1';
-  const E2 = 'acme-2026-Q2', P2 = '1';
+  const E1 = 'acme', P1 = '2026-06-1';
+  const E2 = 'acme-2026-06', P2 = '1';
   const collidingId = `snap-${E1}-${P1}-1`;
 
   let db: Db;
-  beforeEach(() => { db = openDb(':memory:'); insertEntity(db, { id: E1, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' }); insertEntity(db, { id: E2, displayName: 'Y', chainObjectId: '0x4', originalPackageId: '0x6' }); });
+  beforeEach(() => { db = openDb(':memory:'); insertEntity(db, { id: E1, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' }); withPeriods(db, E1); insertEntity(db, { id: E2, displayName: 'Y', chainObjectId: '0x4', originalPackageId: '0x6' }); withPeriods(db, E2); });
 
   it('sanity: the two distinct (entity,period) tuples really do render the same id string', () => {
     expect(`snap-${E2}-${P2}-1`).toBe(collidingId);

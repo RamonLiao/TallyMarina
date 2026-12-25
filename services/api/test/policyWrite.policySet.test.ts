@@ -7,6 +7,7 @@ import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 const cfg = loadConfig({
   SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: '0xpkg',
@@ -27,6 +28,7 @@ let db: Db;
 beforeEach(async () => {
   db = openDb(':memory:');
   insertEntity(db, { id: cfg.entityId, displayName: 'Acme', chainObjectId: '0xchain', originalPackageId: '0xpkg' });
+  withPeriods(db, cfg.entityId);
   ensurePolicySeed(db);
   app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,

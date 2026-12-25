@@ -6,7 +6,7 @@
 // authority (user-ratified 2026-07-13; see memo §4 Deviation 1/2, Finding 2).
 import type { Db } from '../store/db.js';
 import { getActivePolicy } from '../store/policyStore.js';
-import { periodCutoff } from '../store/pricePointStore.js';
+import { listPeriodRows, requirePeriod } from '../period/store.js';
 
 export interface RollForwardRow {
   coinType: string;
@@ -68,14 +68,22 @@ function readCoinRows(db: Db, entityId: string, coinType: string): { movements: 
   return { movements, valsLive };
 }
 
+const knownPeriods = (db: Db, entityId: string): Set<string> =>
+  new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
+
 // memo §2/§5: closingFV(P) = openingFV(P) + additionsCost(P) − disposalsCarrying(P) + (gains − losses)(P)
 // glClosingForCoin is this coin's DigitalAssets GL closing (journal side, computed once in
 // buildRollForward via digitalAssetsClosingForCoins) — identityOk ties the lot-side closingFV to
 // it (per-coin GL tie, spec v1.2). The six roll-forward columns remain the ASU presentation.
 function computeRow(db: Db, entityId: string, periodId: string, coinType: string, glClosingForCoin: bigint): RollForwardRow {
-  const cut = periodCutoff(periodId); // malformed periodId → throws (fail-closed, matches trialBalance)
-  const before = (p: string): boolean => periodCutoff(p) < cut;
-  const upTo = (p: string): boolean => periodCutoff(p) <= cut;
+  const known = knownPeriods(db, entityId);
+  // A row in a month the company does not have cannot be placed, so it throws rather than dropping out of the totals.
+  const placed = (p: string): string => {
+    if (!known.has(p)) throw new Error(`buildRollForward: unknown period ${p}`);
+    return p;
+  };
+  const before = (p: string): boolean => placed(p) < periodId;
+  const upTo = (p: string): boolean => placed(p) <= periodId;
   const inP = (p: string): boolean => p === periodId;
 
   const { movements, valsLive } = readCoinRows(db, entityId, coinType);
@@ -153,29 +161,26 @@ function computeRow(db: Db, entityId: string, periodId: string, coinType: string
 // Returns a PER-COIN DigitalAssets GL closing map (Fix 1: group by origCoinType, so identity①
 // can tie each coin's lot-side closing to its own ledger balance — same skip-VOIDED/skip-future
 // semantics as before, just no longer collapsed to one total). `unparseable` (Fix 3, fail-closed):
-// a legacy JE with a NULL/malformed period_id can no longer be placed relative to the cutoff — the
+// a JE whose period_id is not one of the company's months cannot be placed relative to periodId — the
 // per-coin GL is then not fully determinable, so the caller must red the tie (tbTie.ok=false)
-// rather than 500 out of periodCutoff. Corrupt amountMinor is NOT covered here (BigInt below still
+// rather than 500. Corrupt amountMinor is NOT covered here (BigInt below still
 // throws) — that is money corruption, a real 500, per the trialBalance contract.
 function digitalAssetsClosingForCoins(
   db: Db, entityId: string, periodId: string, coins: string[],
 ): { perCoin: Map<string, bigint>; unparseable: boolean } {
   const perCoin = new Map<string, bigint>();
   if (coins.length === 0) return { perCoin, unparseable: false };
-  const target = periodCutoff(periodId);
+  const known = knownPeriods(db, entityId);
   const coinSet = new Set(coins);
   const rows = db.prepare('SELECT je_json AS j, period_id AS p FROM journal_entries WHERE entity_id = ?')
     .all(entityId) as Array<{ j: string; p: string }>;
   let unparseable = false;
   for (const r of rows) {
-    let cutoff: string;
-    try {
-      cutoff = periodCutoff(r.p);
-    } catch {
-      unparseable = true; // NULL/malformed legacy period_id — can't place this JE; fail-closed
+    if (!known.has(r.p)) {
+      unparseable = true; // can't place this JE; fail-closed
       continue;
     }
-    if (cutoff > target) continue;
+    if (r.p > periodId) continue;
     const je = JSON.parse(r.j) as {
       status?: string;
       lines: Array<{ account: string; side: string; amountMinor: string; origCoinType?: string | null }>;
@@ -191,6 +196,7 @@ function digitalAssetsClosingForCoins(
 }
 
 export function buildRollForward(db: Db, entityId: string, periodId: string): RollForward {
+  requirePeriod(db, entityId, periodId); // before the policy branch: an unknown month is refused on every track
   const { doc } = getActivePolicy(db, entityId);
   if (doc.accountingStandard !== 'US_GAAP') {
     return { notApplicable: true, reason: doc.accountingStandard, rows: [], tbTie: null, identitiesOk: true };

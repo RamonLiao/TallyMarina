@@ -26,7 +26,7 @@ function paymentRaw(over: Record<string, unknown> = {}): string {
   return JSON.stringify({
     schemaVersion: 'v1', eventId: 'evtPay', eventType: 'DIGITAL_ASSET_PAYMENT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: WALLET, counterparty: '0xvendor', coinType: COIN,
-    assetDecimals: 9, quantityMinor: '400000000', eventTime: '2026-04-05T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '400000000', eventTime: '2026-06-05T00:00:00Z',
     economicPurpose: 'VENDOR_PAYMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIGpay', eventIndex: 0, ...over,
@@ -38,32 +38,32 @@ function eventRow(rawJson: string): EventRow {
     id: 'pay1', entityId: E, rawJson,
     aiEventType: null, aiPurpose: null, aiCounterparty: null, aiConfidence: null, aiReasoning: null,
     finalEventType: 'DIGITAL_ASSET_PAYMENT', finalPurpose: 'VENDOR_PAYMENT',
-    status: 'APPROVED', periodId: '2026-Q2',
+    status: 'APPROVED', periodId: '2026-06',
   };
 }
 
 describe('buildRuleInput takes caller-supplied prices, no fabricated demo price (D14)', () => {
   it('opts.prices given → RuleInput.prices uses it verbatim', () => {
     const prices: PricePoint[] = [
-      { id: 'px-1', coinType: COIN, priceCurrency: 'USD', asOfDate: '2026-04-05', unitPriceMinor: '777' },
+      { id: 'px-1', coinType: COIN, priceCurrency: 'USD', asOfDate: '2026-06-05', unitPriceMinor: '777' },
     ];
     const input = buildRuleInput(eventRow(paymentRaw()), {
-      periodId: '2026-Q2', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), prices,
+      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), prices,
     });
     expect(input.prices).toBe(prices);
-    expect(input.prices).not.toEqual([{ id: 'px-1', coinType: COIN, priceCurrency: 'USD', asOfDate: '2026-04-05', unitPriceMinor: '100' }]);
+    expect(input.prices).not.toEqual([{ id: 'px-1', coinType: COIN, priceCurrency: 'USD', asOfDate: '2026-06-05', unitPriceMinor: '100' }]);
   });
 
   it('opts.prices omitted → RuleInput.prices is empty (no fabricated 100)', () => {
     const input = buildRuleInput(eventRow(paymentRaw()), {
-      periodId: '2026-Q2', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(),
+      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(),
     });
     expect(input.prices).toEqual([]);
   });
 
   it('opts.prices === [] → RuleInput.prices is empty, and evaluate() fails closed with PRICE_MISSING', () => {
     const input = buildRuleInput(eventRow(paymentRaw()), {
-      periodId: '2026-Q2', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), prices: [],
+      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), eventDate: '2026-06-05', prices: [],
     });
     expect(input.prices).toEqual([]);
     const out = evaluate(input);
@@ -79,21 +79,21 @@ describe('route-level: run-rules fails closed on an unseeded event date (D14 wir
     // legitimately returns []. Before this task, buildRuleInput's hardcoded 100 would have
     // posted this event regardless.
     const app = await buildTestApp(true);
-    // Same period (2026-Q2) as the fixture's own events, but NOT one of the two dates
+    // Same period (2026-06) as the fixture's own events, but NOT one of the two dates
     // buildTestApp seeded a price for (2026-06-01/-02) — so this is a genuine gap.
-    const raw = paymentRaw({ eventId: 'evtNoPrice', txDigest: 'DIGnoprice', eventTime: '2026-05-15T00:00:00Z' });
-    insertEvent(app._db, { id: 'no-price-1', entityId: TEST_ENTITY_ID, rawJson: raw });
+    const raw = paymentRaw({ eventId: 'evtNoPrice', txDigest: 'DIGnoprice', eventTime: '2026-06-15T00:00:00Z' });
+    insertEvent(app._db, { id: 'no-price-1', entityId: TEST_ENTITY_ID, rawJson: raw }, Date.now());
     setAiSuggestion(app._db, 'no-price-1', {
       aiEventType: 'DIGITAL_ASSET_PAYMENT', aiPurpose: 'VENDOR_PAYMENT', aiCounterparty: null,
       aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
     });
 
-    const r = await app.inject({ method: 'POST', url: `/entities/${TEST_ENTITY_ID}/run-rules`, payload: { periodId: '2026-Q2' } });
+    const r = await app.inject({ method: 'POST', url: `/entities/${TEST_ENTITY_ID}/run-rules`, payload: { periodId: '2026-06' } });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { posted: number; skipped: number };
     expect(body.skipped).toBeGreaterThanOrEqual(1);
 
-    const exR = await app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/exceptions?periodId=2026-Q2` });
+    const exR = await app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/exceptions?periodId=2026-06` });
     expect(exR.statusCode).toBe(200);
     const exBody = exR.json() as { exceptions: Array<{ eventId: string; reason: string }> };
     const mine = exBody.exceptions.find((e) => e.eventId === 'no-price-1');
@@ -101,9 +101,9 @@ describe('route-level: run-rules fails closed on an unseeded event date (D14 wir
   });
 
   it('spec v2.3: posting a price for the exact (non-cut-off) event date via POST /prices unblocks that event', async () => {
-    // Same PRICE_MISSING setup as above (2026-05-15 event, mid-period, no seeded price) — but
+    // Same PRICE_MISSING setup as above (2026-06-15 event, mid-period, no seeded price) — but
     // this time we supply the missing price through the public API using an event-day (not
-    // period-cut-off) as_of, which the relaxed gate (periodOfDate) now accepts. The event must
+    // period-cut-off) as_of, which the relaxed gate (periodHoldingDate) now accepts. The event must
     // post instead of landing in PRICE_MISSING — this is the fix's reason to exist. Uses a
     // RECEIPT (acquire), not a PAYMENT (disposal), so there's no separate INSUFFICIENT_LOT gate
     // to satisfy — the only thing standing between this event and posting is the price.
@@ -114,10 +114,10 @@ describe('route-level: run-rules fails closed on an unseeded event date (D14 wir
     // canonicalizes coinType before persisting).
     const raw = paymentRaw({
       eventId: 'evtNoPrice2', eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'RECEIVABLE_SETTLEMENT',
-      txDigest: 'DIGnoprice2', eventTime: '2026-05-15T00:00:00Z',
+      txDigest: 'DIGnoprice2', eventTime: '2026-06-15T00:00:00Z',
       coinType: canonicalCoinType(COIN),
     });
-    insertEvent(app._db, { id: 'no-price-2', entityId: TEST_ENTITY_ID, rawJson: raw });
+    insertEvent(app._db, { id: 'no-price-2', entityId: TEST_ENTITY_ID, rawJson: raw }, Date.now());
     setAiSuggestion(app._db, 'no-price-2', {
       aiEventType: 'DIGITAL_ASSET_RECEIPT', aiPurpose: 'RECEIVABLE_SETTLEMENT', aiCounterparty: null,
       aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -125,16 +125,16 @@ describe('route-level: run-rules fails closed on an unseeded event date (D14 wir
 
     const priceRes = await app.inject({
       method: 'POST', url: `/entities/${TEST_ENTITY_ID}/prices`,
-      payload: { coinType: COIN, asOf: '2026-05-15', price: '1.00' },
+      payload: { coinType: COIN, asOf: '2026-06-15', price: '1.00' },
     });
     expect(priceRes.statusCode).toBe(201);
 
-    const r = await app.inject({ method: 'POST', url: `/entities/${TEST_ENTITY_ID}/run-rules`, payload: { periodId: '2026-Q2' } });
+    const r = await app.inject({ method: 'POST', url: `/entities/${TEST_ENTITY_ID}/run-rules`, payload: { periodId: '2026-06' } });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { posted: number; skipped: number };
     expect(body.posted).toBeGreaterThanOrEqual(1);
 
-    const exR = await app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/exceptions?periodId=2026-Q2` });
+    const exR = await app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/exceptions?periodId=2026-06` });
     const exBody = exR.json() as { exceptions: Array<{ eventId: string; reason: string }> };
     expect(exBody.exceptions.find((e) => e.eventId === 'no-price-2')).toBeUndefined();
   });

@@ -28,11 +28,12 @@
 //   (a NULL periodId JE never enters the period merkle).
 import type { Db } from '../store/db.js';
 import { ApiError } from '../http/errors.js';
+import { requirePeriod } from '../period/store.js';
 import {
   revalueLots, leafHash,
   type PositionLot, type PricePoint, type ValuationBasis, type JournalEntry, type RevalueOutput,
 } from '../deps/rulesEngine.js';
-import { latestPricesAt, periodCutoff, priceSetHash, type PricePointRow } from '../store/pricePointStore.js';
+import { latestPricesAt, priceSetHash, type PricePointRow } from '../store/pricePointStore.js';
 import {
   insertRun, latestRun, insertValuation, supersedeValuationsOfRun, foldValuationStates, lotSetHash,
   valuedLotIdsOfRun, periodValuationRowsOfRun,
@@ -89,12 +90,7 @@ function dispatchGroups(doc: PolicyDoc, lots: PositionLot[]): BasisGroup[] {
 }
 
 export function loadRevaluationContext(db: Db, entityId: string, periodId: string): RevaluationContext {
-  let asOf: string;
-  try {
-    asOf = periodCutoff(periodId);
-  } catch {
-    throw new ApiError(400, 'VALIDATION', `unknown period ${periodId}`);
-  }
+  const { endDate: asOf } = requirePeriod(db, entityId, periodId);
   const { version: policyVersion, doc } = getActivePolicy(db, entityId);
   const lots = foldAllRemainingLots(db, entityId);
   const heldCoins = [...new Set(lots.map((l) => l.coinType))].sort();

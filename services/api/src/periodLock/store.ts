@@ -1,6 +1,7 @@
 import type { Db } from '../store/db.js';
 import { assertPeriodTransition, type PeriodStatus, type ReopenReasonCode } from './state.js';
 import type { Separation } from './separation.js';
+import { requirePeriod } from '../period/store.js';
 
 export interface PeriodLockRow {
   entityId: string; periodId: string; status: PeriodStatus;
@@ -44,6 +45,7 @@ export function lockPeriod(
 ): PeriodLockRow {
   let out!: PeriodLockRow;
   db.transaction(() => {
+    requirePeriod(db, a.entityId, a.periodId); // only a month the company has can be locked
     const cur = getPeriodLock(db, a.entityId, a.periodId);
     assertPeriodTransition(cur.status, 'lock'); // CAS: throws if not OPEN
     db.prepare(

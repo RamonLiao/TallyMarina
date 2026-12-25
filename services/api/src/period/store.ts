@@ -2,7 +2,7 @@
 // company has: nothing falls back to a default period.
 import type { Db } from '../store/db.js';
 import { ApiError } from '../http/errors.js';
-import { localDate, monthBounds, nextMonth } from './calendar.js';
+import { isDate, localDate, monthBounds, nextMonth } from './calendar.js';
 
 export interface PeriodRow {
   entityId: string; periodId: string;
@@ -60,6 +60,13 @@ export function requirePeriod(db: Db, entityId: string, periodId: unknown): Peri
     .get(entityId, periodId) as PeriodRow | undefined;
   if (!row) throw new ApiError(404, 'PERIOD_NOT_FOUND', `no period ${periodId}`);
   return row;
+}
+
+/** The company's month holding a local date ('YYYY-MM-DD'), or null when it has none or the date does not exist. */
+export function periodHoldingDate(db: Db, entityId: string, date: string): PeriodRow | null {
+  if (!isDate(date)) return null;
+  return (db.prepare(`SELECT ${COLUMNS} FROM accounting_period WHERE entity_id = ? AND ? BETWEEN start_date AND end_date`)
+    .get(entityId, date) as PeriodRow | undefined) ?? null;
 }
 
 /** The month an instant falls in, or null before the company's first month and after its current one. */

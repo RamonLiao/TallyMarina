@@ -21,18 +21,19 @@ import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { buildRollForward } from '../src/reports/rollForward.js';
+import { withPeriods } from './helpers/periods.js';
 
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
-const Q2 = '2026-Q2';
-const Q3 = '2026-Q3';
+const JUN = '2026-06';
+const JUL = '2026-07';
 
 interface RawOver { [k: string]: unknown }
 function opening(entityId: string, over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'open-sui', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '100000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -49,7 +50,7 @@ function swap(entityId: string, over: RawOver = {}): RawOver {
   };
 }
 function seedAuto(db: Db, entityId: string, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, { aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO' });
 }
 async function runRules(app: FastifyInstance, entityId: string, periodId: string): Promise<void> {
@@ -72,37 +73,38 @@ async function adoptAsu(app: FastifyInstance, entityId: string, asu202308Applies
   expect(r.statusCode).toBe(200);
 }
 
-// Full two-period scenario (identical walk to Task 2's derivation test): known closing 80000 (Q2)
-// / 110000 (Q3) for SUI, plus incidental USDC lots from the swaps' consideration leg (exercises
+// Full two-period scenario (identical walk to Task 2's derivation test): known closing 80000 (JUN)
+// / 110000 (JUL) for SUI, plus incidental USDC lots from the swaps' consideration leg (exercises
 // the coin-scoped tie-out / exclusion paths — see rollForward.ts's digitalAssetsClosingForCoins).
 async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }, entityId: string): Promise<void> {
   insertEntity(app._db, { id: entityId, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, entityId);
   addTestMember(app._db, entityId);
   registerTestAsset(app._db, entityId, SUI, 0);
   registerTestAsset(app._db, entityId, USDC, 0);
 
   seedAuto(app._db, entityId, 'open-sui', opening(entityId));
-  await runRules(app, entityId, Q2);
+  await runRules(app, entityId, JUN);
   await adoptAsu(app, entityId, { [SUI]: true, [USDC]: false });
   await postPriceAt(app, entityId, SUI, '2026-06-30', '12.00');   // transition OPENING_FV +20000
-  await runReval(app, entityId, Q2);
+  await runReval(app, entityId, JUN);
   await postPriceAt(app, entityId, SUI, '2026-06-30', '14.00');   // period reval R1 +20000
-  await runReval(app, entityId, Q2);
+  await runReval(app, entityId, JUN);
   await postPriceAt(app, entityId, USDC, '2026-06-15', '0.01');
   seedAuto(app._db, entityId, 'swp1', swap(entityId));
-  await runRules(app, entityId, Q2);
+  await runRules(app, entityId, JUN);
   await postPriceAt(app, entityId, USDC, '2026-06-30', '0.01');
   await postPriceAt(app, entityId, SUI, '2026-06-30', '16.00');   // rerun: R1 superseded, fresh R3 +30000
-  await runReval(app, entityId, Q2);
+  await runReval(app, entityId, JUN);
 
-  seedAuto(app._db, entityId, 'open-sui-2', opening(entityId, { eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-08-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
-  await runRules(app, entityId, Q3);
-  await postPriceAt(app, entityId, SUI, '2026-09-30', '20.00');   // cross-period reval: A +20000, B +30000
-  await postPriceAt(app, entityId, USDC, '2026-09-30', '0.01');
-  await runReval(app, entityId, Q3);
-  await postPriceAt(app, entityId, USDC, '2026-08-15', '0.01');
-  seedAuto(app._db, entityId, 'swp2', swap(entityId, { eventId: 'swp2', quantityMinor: '25', considerationQtyMinor: '40000', eventTime: '2026-08-15T00:00:00Z', txDigest: 'DIGSWP2', rawPayloadHash: 'swphash2' }));
-  await runRules(app, entityId, Q3);
+  seedAuto(app._db, entityId, 'open-sui-2', opening(entityId, { eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
+  await runRules(app, entityId, JUL);
+  await postPriceAt(app, entityId, SUI, '2026-07-31', '20.00');   // cross-period reval: A +20000, B +30000
+  await postPriceAt(app, entityId, USDC, '2026-07-31', '0.01');
+  await runReval(app, entityId, JUL);
+  await postPriceAt(app, entityId, USDC, '2026-07-15', '0.01');
+  seedAuto(app._db, entityId, 'swp2', swap(entityId, { eventId: 'swp2', quantityMinor: '25', considerationQtyMinor: '40000', eventTime: '2026-07-15T00:00:00Z', txDigest: 'DIGSWP2', rawPayloadHash: 'swphash2' }));
+  await runRules(app, entityId, JUL);
 }
 
 describe('buildRollForward', () => {
@@ -110,9 +112,10 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-ifrs';
     insertEntity(app._db, { id: E, displayName: 'IfrsCo', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, E);
     addTestMember(app._db, E);
     // default seeded policy is IFRS (policyStore.SEED_POLICY_DOC) — no PATCH needed.
-    const rf = buildRollForward(app._db, E, Q2);
+    const rf = buildRollForward(app._db, E, JUN);
     expect(rf).toEqual({ notApplicable: true, reason: 'IFRS', rows: [], tbTie: null, identitiesOk: true });
   });
 
@@ -121,8 +124,8 @@ describe('buildRollForward', () => {
     const E = 'e-full';
     await seedTwoPeriodScenario(app, E);
 
-    const q2 = buildRollForward(app._db, E, Q2);
-    const q3 = buildRollForward(app._db, E, Q3);
+    const q2 = buildRollForward(app._db, E, JUN);
+    const q3 = buildRollForward(app._db, E, JUL);
 
     expect(q2.notApplicable).toBe(false);
     const q2Sui = q2.rows.find((r) => r.coinType === SUI);
@@ -146,8 +149,8 @@ describe('buildRollForward', () => {
     const E = 'e-tie';
     await seedTwoPeriodScenario(app, E);
 
-    const q2 = buildRollForward(app._db, E, Q2);
-    const q3 = buildRollForward(app._db, E, Q3);
+    const q2 = buildRollForward(app._db, E, JUN);
+    const q3 = buildRollForward(app._db, E, JUL);
 
     expect(q2.tbTie).toEqual({ digitalAssetsClosingMinor: '80000', closingFvTotalMinor: '80000', ok: true });
     expect(q3.tbTie).toEqual({ digitalAssetsClosingMinor: '110000', closingFvTotalMinor: '110000', ok: true });
@@ -157,22 +160,23 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-signsplit';
     insertEntity(app._db, { id: E, displayName: 'SignCo', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, E);
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
 
     seedAuto(app._db, E, 'open-sui', opening(E));
-    await runRules(app, E, Q2);
+    await runRules(app, E, JUN);
     await adoptAsu(app, E, { [SUI]: true });
     await postPriceAt(app, E, SUI, '2026-06-30', '11.00');   // transition OPENING_FV: +10000 (gain)
-    await runReval(app, E, Q2);
+    await runReval(app, E, JUN);
     await postPriceAt(app, E, SUI, '2026-06-30', '12.00');   // period reval up: gains>0
-    await runReval(app, E, Q2);
+    await runReval(app, E, JUN);
 
-    await postPriceAt(app, E, SUI, '2026-09-30', '9.00');    // period reval down (Q3): losses>0
-    await runReval(app, E, Q3);
+    await postPriceAt(app, E, SUI, '2026-07-31', '9.00');    // period reval down (JUL): losses>0
+    await runReval(app, E, JUL);
 
-    const q2 = buildRollForward(app._db, E, Q2);
-    const q3 = buildRollForward(app._db, E, Q3);
+    const q2 = buildRollForward(app._db, E, JUN);
+    const q3 = buildRollForward(app._db, E, JUL);
     const q2Sui = q2.rows.find((r) => r.coinType === SUI)!;
     const q3Sui = q3.rows.find((r) => r.coinType === SUI)!;
 
@@ -189,7 +193,7 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-excl';
     await seedTwoPeriodScenario(app, E); // adopts { [SUI]: true, [USDC]: false }
-    const rf = buildRollForward(app._db, E, Q2);
+    const rf = buildRollForward(app._db, E, JUN);
     expect(rf.rows.map((r) => r.coinType)).toEqual([SUI]);
     expect(rf.rows.some((r) => r.coinType === USDC)).toBe(false);
   });
@@ -199,9 +203,10 @@ describe('buildRollForward', () => {
     const E = 'e-empty-lot';
     const fullSui = canonicalCoinType(SUI);
     insertEntity(app._db, { id: E, displayName: 'EmptyLotCo', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, E);
     addTestMember(app._db, E);
     await adoptAsu(app, E, { [fullSui]: true }); // flagged ASU-applicable, but zero lot_movement/lot_valuation rows exist
-    const rf = buildRollForward(app._db, E, Q2);
+    const rf = buildRollForward(app._db, E, JUN);
     expect(rf.notApplicable).toBe(false);
     expect(rf.rows).toEqual([{
       coinType: fullSui,
@@ -216,14 +221,15 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-unknown-reason';
     insertEntity(app._db, { id: E, displayName: 'UnknownReasonCo', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, E);
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
 
     seedAuto(app._db, E, 'open-sui', opening(E));
-    await runRules(app, E, Q2);
+    await runRules(app, E, JUN);
     await adoptAsu(app, E, { [SUI]: true });
     await postPriceAt(app, E, SUI, '2026-06-30', '11.00');
-    await runReval(app, E, Q2); // produces at least one live lot_valuation row (reason: OPENING_FV) with a real run_id/lot_id
+    await runReval(app, E, JUN); // produces at least one live lot_valuation row (reason: OPENING_FV) with a real run_id/lot_id
 
     const seed = app._db.prepare(
       `SELECT lot_id, period_id, run_id, basis, qty_minor, prior_carrying_minor, current_value_minor, policy_set_version
@@ -243,13 +249,14 @@ describe('buildRollForward', () => {
     ).run(E, seed.lot_id, seed.period_id, seed.run_id, seed.basis, seed.qty_minor,
       seed.prior_carrying_minor, seed.current_value_minor, seed.policy_set_version, new Date().toISOString());
 
-    expect(() => buildRollForward(app._db, E, Q2)).toThrow(/FUTURE_KIND/);
+    expect(() => buildRollForward(app._db, E, JUN)).toThrow(/FUTURE_KIND/);
   });
 
   it('identity①（per-coin GL tie，dual-review 外部輪）：把某 coin 的一筆 DigitalAssets JE 挪到別 account → 只有該 coin 的 row identityOk=false，另一 coin true（mutation：舊 fold 恆真式對此攻擊必過，故先紅）', async () => {
     const app = await buildTestApp(false);
     const E = 'e-percoin';
     insertEntity(app._db, { id: E, displayName: 'PerCoinCo', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, E);
     addTestMember(app._db, E);
     registerTestAsset(app._db, E, SUI, 0);
     registerTestAsset(app._db, E, USDC, 0);
@@ -259,12 +266,12 @@ describe('buildRollForward', () => {
     seedAuto(app._db, E, 'open-sui', opening(E));
     seedAuto(app._db, E, 'open-usdc', opening(E, {
       eventId: 'open-usdc', coinType: USDC, quantityMinor: '200', openingCostMinor: '50000',
-      eventTime: '2026-04-02T00:00:00Z', txDigest: 'DIGU', rawPayloadHash: 'beefu', eventIndex: 1,
+      eventTime: '2026-06-02T00:00:00Z', txDigest: 'DIGU', rawPayloadHash: 'beefu', eventIndex: 1,
     }));
-    await runRules(app, E, Q2);
+    await runRules(app, E, JUN);
     await adoptAsu(app, E, { [SUI]: true, [USDC]: true });
 
-    const before = buildRollForward(app._db, E, Q2);
+    const before = buildRollForward(app._db, E, JUN);
     expect(before.rows.find((r) => r.coinType === SUI)?.identityOk).toBe(true);
     expect(before.rows.find((r) => r.coinType === USDC)?.identityOk).toBe(true);
     expect(before.identitiesOk).toBe(true);
@@ -282,7 +289,7 @@ describe('buildRollForward', () => {
     expect(moved).toBe(true); // guard: the mutation actually hit a SUI DigitalAssets line
     app._db.prepare('UPDATE journal_entries SET je_json = ? WHERE id = ?').run(JSON.stringify(je), row.id);
 
-    const after = buildRollForward(app._db, E, Q2);
+    const after = buildRollForward(app._db, E, JUN);
     expect(after.rows.find((r) => r.coinType === SUI)?.identityOk).toBe(false);
     expect(after.rows.find((r) => r.coinType === USDC)?.identityOk).toBe(true);
     expect(after.identitiesOk).toBe(false);
@@ -292,9 +299,10 @@ describe('buildRollForward', () => {
     const app = await buildTestApp(false);
     const E = 'e-empty';
     insertEntity(app._db, { id: E, displayName: 'EmptyCo', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, E);
     addTestMember(app._db, E);
     await adoptAsu(app, E, {}); // US_GAAP, but no coin flagged ASU-applicable
-    const rf = buildRollForward(app._db, E, Q2);
+    const rf = buildRollForward(app._db, E, JUN);
     expect(rf.notApplicable).toBe(false);
     expect(rf.rows).toEqual([]);
     expect(rf.tbTie).toEqual({ digitalAssetsClosingMinor: '0', closingFvTotalMinor: '0', ok: true });

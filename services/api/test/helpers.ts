@@ -4,6 +4,7 @@
  */
 export { buildTestApp, TEST_ENTITY_ID, addTestMember, testDeps } from './helpers/app.js';
 import { addTestMember } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 import { insertEntity, type EntityRow } from '../src/store/entityStore.js';
 import { insertSnapshot, type SnapshotRow } from '../src/store/snapshotStore.js';
 import { insertAnchor, type AnchorRow } from '../src/store/anchorStore.js';
@@ -23,6 +24,7 @@ export function seedEntity(
     chainObjectId: overrides?.chainObjectId ?? '0xchain',
     originalPackageId: overrides?.originalPackageId ?? '0xpkg',
   });
+  withPeriods(db, id);
   addTestMember(db, id);
 }
 

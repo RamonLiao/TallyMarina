@@ -6,7 +6,7 @@ import { ensurePolicySeed } from '../src/store/policyStore.js';
 import type { Db } from '../src/store/db.js';
 import type { MemoryClient, MemoryRecord } from '../src/triage/memory/types.js';
 
-const P = '2026-Q2';
+const P = '2026-06';
 
 function recordingMemory(sink: MemoryRecord[]): MemoryClient {
   return {

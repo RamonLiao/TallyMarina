@@ -7,7 +7,7 @@ import { getEntity } from '../../src/store/entityStore.js';
 import { makeHarness, type Harness, type Person } from './chainHarness.js';
 
 export const E = 'co-1';
-export const P = '2026-Q2';
+export const P = '2026-06';
 export const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export async function fails(p: Promise<unknown>): Promise<{ status: number; code: string }> {

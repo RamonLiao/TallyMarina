@@ -13,9 +13,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { foldRemainingLots } from '../src/store/lotMovementStore.js';
 import { simulateLots } from '../src/lots/simulate.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 
 interface RawOver { [k: string]: unknown }
 
@@ -23,7 +24,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: '0x2::sui::SUI',
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-10T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -42,11 +43,12 @@ function payment(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   return app;
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -57,8 +59,8 @@ describe('simulateLots — replay POSTED events through current rules (C4 Task 5
   it('reproduces the persisted fold exactly when nothing has drifted', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
 
     const { lots, simulationGaps } = simulateLots(db, E);
@@ -79,7 +81,7 @@ describe('simulateLots — replay POSTED events through current rules (C4 Task 5
     const db = app._db;
     // A lone payment with no opening lot: evaluate returns INSUFFICIENT_LOT (not POSTABLE).
     // Force it to POSTED directly (run-rules would never post it) so replay must confront it.
-    insertEvent(db, { id: 'orphan', entityId: E, rawJson: JSON.stringify(payment({ eventId: 'orphan', eventTime: '2026-04-02T00:00:00Z' })) });
+    insertEvent(db, { id: 'orphan', entityId: E, rawJson: JSON.stringify(payment({ eventId: 'orphan', eventTime: '2026-06-02T00:00:00Z' })) }, Date.now());
     db.prepare(`UPDATE events SET status = 'POSTED' WHERE id = ?`).run('orphan');
 
     const { lots, simulationGaps } = simulateLots(db, E);
@@ -87,11 +89,21 @@ describe('simulateLots — replay POSTED events through current rules (C4 Task 5
     expect(lots.size).toBe(0); // no fabricated lot for the unsimulatable event
   });
 
+  // The replay used to make up a period from the year. A posted event without one is corrupt data, not a gap.
+  it('refuses a posted event that has no period', async () => {
+    const app = await freshApp();
+    const db = app._db;
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
+    db.prepare("UPDATE events SET period_id = NULL WHERE id = 'open1'").run();
+    expect(() => simulateLots(db, E)).toThrow(/open1 has no period/);
+  });
+
   it('is read-only: replay mutates no rows', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
 
     const before = db.prepare('SELECT id, delta_qty_minor, delta_cost_minor FROM lot_movement ORDER BY id').all();

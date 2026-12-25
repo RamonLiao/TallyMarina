@@ -69,9 +69,9 @@ let db: Db;
  *  OPENING_LOT → APPROVED so no event is left stuck at INGESTED) → run-rules → dismiss recon. */
 async function makeAllGreen() {
   await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
-  await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
-  dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-  await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2'); // Task 7: revaluation light precondition
+  await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });
+  dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+  await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06'); // Task 7: revaluation light precondition
 }
 
 beforeEach(async () => {
@@ -107,7 +107,7 @@ describe('Period Close Cockpit — integration', () => {
     // must show OPEN with all 7 light keys present so the UI can render complete status.
     // 'registry' joined the set when unregistered assets became a close-blocking control gap.
     // Task 7: the mock 'pricing' light is gone, replaced by the real 'revaluation' light.
-    const r = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-cockpit?periodId=2026-Q2' });
+    const r = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-cockpit?periodId=2026-06' });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { lights: Array<{ key: string; status: string }>; status: string };
     expect(body.status).toBe('OPEN');
@@ -129,7 +129,7 @@ describe('Period Close Cockpit — integration', () => {
   it('POST /period/lock with a red blocking light → 409 LIGHTS_NOT_GREEN', async () => {
     // WHY: locking while lights are red would close a period with unresolved errors —
     // the server must recompute and reject, never trust client-sent lights.
-    const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(r.statusCode).toBe(409);
     expect((r.json() as { error: { code: string } }).error.code).toBe('LIGHTS_NOT_GREEN');
   });
@@ -139,17 +139,17 @@ describe('Period Close Cockpit — integration', () => {
     // WHY: lock must recompute server-side and transition state; the subsequent
     // cockpit read must reflect the new LOCKED status, proving state persistence.
     await makeAllGreen();
-    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(lockR.statusCode).toBe(200);
     const lockBody = lockR.json() as { lock: { status: string } };
     expect(lockBody.lock.status).toBe('LOCKED');
 
-    const cockpitR = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-cockpit?periodId=2026-Q2' });
+    const cockpitR = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-cockpit?periodId=2026-06' });
     const cockpitBody = cockpitR.json() as { status: string };
     expect(cockpitBody.status).toBe('LOCKED');
   });
 
-  /** One more receipt for 2026-Q2, classified (AUTO) but never posted — the state a pasted batch is left in
+  /** One more receipt for 2026-06, classified (AUTO) but never posted — the state a pasted batch is left in
    *  when the Journal step is skipped. It is postable on its own, so nothing flags it while the period is open. */
   async function addClassifiedUnpostedReceipt(): Promise<string> {
     const src = db.prepare(`SELECT raw_json FROM events WHERE entity_id = ? AND raw_json LIKE '%DIGITAL_ASSET_RECEIPT%' LIMIT 1`)
@@ -162,7 +162,7 @@ describe('Period Close Cockpit — integration', () => {
     expect((db.prepare('SELECT status FROM events WHERE id = ?').get(id) as { status: string }).status).toBe('AUTO');
     return id;
   }
-  const classification = async (periodId = '2026-Q2') => ((await app.inject({ method: 'GET', url: `/entities/acme:pilot-001/close-cockpit?periodId=${periodId}` }))
+  const classification = async (periodId = '2026-06') => ((await app.inject({ method: 'GET', url: `/entities/acme:pilot-001/close-cockpit?periodId=${periodId}` }))
     .json() as { lights: Array<{ key: string; status: string; note?: string }> }).lights.find((l) => l.key === 'classification')!;
 
   // Test 3b
@@ -176,12 +176,12 @@ describe('Period Close Cockpit — integration', () => {
     const light = await classification();
     expect(light.status).toBe('red');
     expect(light.note).toContain('1 classified');
-    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(lockR.statusCode).toBe(409);
     expect((lockR.json() as { error: { message: string } }).error.message).toBe('blocking lights not green: classification');
 
     // Posting it clears the light: nothing is left to strand.
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });
     const cleared = await classification();
     expect([cleared.status, cleared.note]).toEqual(['green', undefined]);
   });
@@ -200,7 +200,7 @@ describe('Period Close Cockpit — integration', () => {
 
     db.prepare(`DELETE FROM exception_disposition WHERE event_id = ?`).run(id);
     expect((await classification()).status).toBe('red');
-    db.prepare(`UPDATE events SET period_id = '2026-Q3' WHERE id = ?`).run(id);
+    db.prepare(`UPDATE events SET period_id = '2026-07' WHERE id = ?`).run(id);
     expect((await classification()).status).toBe('green');
   });
 
@@ -212,7 +212,7 @@ describe('Period Close Cockpit — integration', () => {
     // Do NOT lock — snapshot should be blocked.
     const snapR = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/snapshot',
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     expect(snapR.statusCode).toBe(409);
     expect((snapR.json() as { error: { code: string } }).error.code).toBe('PERIOD_NOT_LOCKED');
@@ -223,8 +223,8 @@ describe('Period Close Cockpit — integration', () => {
     // WHY: LOCKED→lock is not a legal transition; allowing it would corrupt the
     // audit trail by overwriting the lights snapshot and lockedAt timestamp.
     await makeAllGreen();
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
-    const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
+    const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(r.statusCode).toBe(409);
     expect((r.json() as { error: { code: string } }).error.code).toBe('ILLEGAL_TRANSITION');
   });
@@ -234,10 +234,10 @@ describe('Period Close Cockpit — integration', () => {
     // WHY: every reopen must record a material explanation for the audit trail.
     // Accepting empty reasons would undermine ASC 250 / IAS 8 disclosure requirements.
     await makeAllGreen();
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     const r = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
-      payload: { periodId: '2026-Q2', restatementReason: '', reasonCode: 'ERROR_CORRECTION' },
+      payload: { periodId: '2026-06', restatementReason: '', reasonCode: 'ERROR_CORRECTION' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
@@ -248,10 +248,10 @@ describe('Period Close Cockpit — integration', () => {
     // WHY: unknown reason codes cannot be mapped to disclosure treatment;
     // accepting them silently would produce unclassified restatements.
     await makeAllGreen();
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     const r = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
-      payload: { periodId: '2026-Q2', restatementReason: 'Fix something', reasonCode: 'TOTALLY_UNKNOWN' },
+      payload: { periodId: '2026-06', restatementReason: 'Fix something', reasonCode: 'TOTALLY_UNKNOWN' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
@@ -262,8 +262,8 @@ describe('Period Close Cockpit — integration', () => {
     // WHY: a valid reopen must decrement the status back to OPEN and increment
     // reopenCount, so the audit trail shows exactly how many times the period was unwound.
     await makeAllGreen();
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
-    const r = await reopenPeriodViaRequest(app, 'acme:pilot-001', { periodId: '2026-Q2', restatementReason: 'Found a late-arriving txn', reasonCode: 'LATE_ARRIVING_TXN' });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
+    const r = await reopenPeriodViaRequest(app, 'acme:pilot-001', { periodId: '2026-06', restatementReason: 'Found a late-arriving txn', reasonCode: 'LATE_ARRIVING_TXN' });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { lock: { status: string; reopenCount: number } };
     expect(body.lock.status).toBe('OPEN');

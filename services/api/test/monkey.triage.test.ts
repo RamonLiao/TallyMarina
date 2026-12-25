@@ -8,8 +8,9 @@ import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import type { Db } from '../src/store/db.js';
+import { withPeriods } from './helpers/periods.js';
 
-const P = '2026-Q2';
+const P = '2026-06';
 
 // The recon fixture (src/fixtures/acme-pilot-001.recon.json) is static and keyed by
 // TEST_ENTITY_ID regardless of what's seeded in the test DB — dismiss its 4 rows so the
@@ -30,6 +31,7 @@ function seedReviewEvent(db: Db, id: string, amount = '100') {
   db.prepare(
     "INSERT OR IGNORE INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES (?, 'd', '0xchain', '0xcap', '0xpkg')",
   ).run(TEST_ENTITY_ID);
+  withPeriods(db, TEST_ENTITY_ID);
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
@@ -147,6 +149,7 @@ describe('monkey: triage', () => {
     app._db.prepare(
       "INSERT OR IGNORE INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES (?, 'd', '0xchain', '0xcap', '0xpkg')",
     ).run(TEST_ENTITY_ID);
+    withPeriods(app._db, TEST_ENTITY_ID);
     ensurePolicySeed(app._db);
     addTestMember(app._db, TEST_ENTITY_ID);
     // APPROVED with an entityId mismatch → rules engine cannot post → RULES_FAILED (not gated by

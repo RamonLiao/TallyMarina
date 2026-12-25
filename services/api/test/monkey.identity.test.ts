@@ -520,7 +520,7 @@ describe('monkey: credential bind and delete', () => {
     const addr = app.session.signer.address;
     expect((await app.rawInject({ method: 'DELETE', url: `/auth/credentials/${addr}`, headers: { cookie: app.session.cookie } })).statusCode).toBe(204);
     expect(((await me(app.session.cookie)).json() as { credentials: unknown[] }).credentials).toEqual([]);
-    const url = `/entities/${eid}/period/reopen-requests`; const payload = { periodId: '2026-Q2', restatementReason: 'x', reasonCode: 'ERROR_CORRECTION' };
+    const url = `/entities/${eid}/period/reopen-requests`; const payload = { periodId: '2026-12', restatementReason: 'x', reasonCode: 'ERROR_CORRECTION' };
     const prep = await app.rawInject({ method: 'POST', url, headers: { cookie: app.session.cookie, 'x-action-prepare': '1' }, payload });
     expect(prep.statusCode).toBe(200);
     const { nonce, statement } = prep.json() as { nonce: string; statement: string };

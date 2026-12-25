@@ -6,7 +6,7 @@ import { seedDemoAddresses } from './store/addressStore.js';
 import { seedDemoMembers } from './store/invitationStore.js';
 import { openDb } from './store/db.js';
 import { seed } from './store/seed.js';
-import { DEFAULT_PERIOD } from './http/routes.js';
+import { activePeriodId } from './period/store.js';
 import { buildApp } from './app.js';
 import { makeGeminiClient } from './ai/geminiClient.js';
 import { makeEntityMutex } from '@subledger/anchor-svc';
@@ -52,7 +52,7 @@ const ai = makeGeminiClient(cfg.geminiApiKey);
 const mutex = makeEntityMutex();
 const memory = createMemoryClient(cfg, db);
 const triageRunner = makeTriageRunner({ db, cfg, client: ai, memory });
-startTriageScheduler(triageRunner, cfg.triageIntervalMs, cfg.entityId, DEFAULT_PERIOD);
+startTriageScheduler(triageRunner, cfg.triageIntervalMs, cfg.entityId, () => activePeriodId(db, cfg.entityId, auth.now()));
 
 // No key -> the app still boots; chain writes answer 503 SPONSOR_UNAVAILABLE (there is no other way to pay gas).
 const sponsor = cfg.enokiSponsorKey

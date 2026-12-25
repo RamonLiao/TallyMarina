@@ -1,8 +1,10 @@
 import type { Db } from '../store/db.js';
 import { randomUUID } from 'node:crypto';
-import { deriveEventPeriod, insertEvent } from '../store/eventStore.js';
+import { insertEvent, localMonth, noPeriodForEvent, normalizeEventTime } from '../store/eventStore.js';
 import { appendRejectedEvent } from '../store/rejectedEventLog.js';
 import { getPeriodLock } from '../periodLock/store.js';
+import { getPeriodSettings, periodOfInstant } from '../period/store.js';
+import { ApiError } from './errors.js';
 import { getAssetDecimals } from '../assets/registry.js';
 
 export class PeriodLockedError extends Error {
@@ -17,6 +19,12 @@ export class AssetGateError extends Error {
     super(`${reason}: ${message}`);
     this.name = 'AssetGateError';
   }
+}
+
+/** Opening lots are the company's holdings before its first month, so they can only be dated in it (design 1c §4). */
+export function openingLotNotInFirstPeriod(db: Db, entityId: string, periodId: string): ApiError {
+  return new ApiError(409, 'OPENING_LOT_NOT_IN_FIRST_PERIOD',
+    `an opening lot must be dated in the first month ${getPeriodSettings(db, entityId).firstPeriod}, not ${periodId}`);
 }
 
 /**
@@ -105,7 +113,8 @@ function findSameEvent(db: Db, entityId: string, parsed: Record<string, unknown>
 }
 
 /**
- * Atomic ingest gate: derive period, refuse+log if LOCKED, else insert (spec §5.2).
+ * Atomic ingest gate: find the event's month, refuse+log if the company has no such month, if it is LOCKED, or if an
+ * opening lot is not in the first month; else insert (spec §5.2, design 1c §4 and §6).
  * An event that is already stored (see findSameEvent) is answered with the stored one and `duplicate: true`;
  * nothing is written, so the period lock has nothing to refuse.
  *
@@ -114,10 +123,10 @@ function findSameEvent(db: Db, entityId: string, parsed: Record<string, unknown>
  * caller must let the gate mint one. A caller-supplied id that collides violates
  * events.id's PRIMARY KEY and throws — that is the intended behaviour, not a bug to smooth over.
  */
-export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: string): { eventId: string; periodId: string; duplicate?: true } {
-  const periodId = deriveEventPeriod(rawJson); // throws INVALID_EVENT_TIME
-  const parsed = JSON.parse(rawJson) as { eventTime: string } & Record<string, unknown>;
-  const eventTime = parsed.eventTime;
+export function ingestEvent(db: Db, entityId: string, rawJson: string, now: number, id?: string): { eventId: string; periodId: string; duplicate?: true } {
+  const { eventTime: utc, original: eventTime } = normalizeEventTime(rawJson); // throws on a bad time
+  const month = localMonth(db, entityId, utc);
+  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
   const eventId = id ?? `evt-${randomUUID()}`;
 
   // Registry gate runs BEFORE the period-lock transaction. It is a pure read, so logging the
@@ -126,7 +135,7 @@ export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: stri
     assetGate(db, entityId, parsed);
   } catch (err) {
     if (err instanceof AssetGateError) {
-      appendRejectedEvent(db, { entityId, periodId, eventTime, rawJson, reason: err.reason });
+      appendRejectedEvent(db, { entityId, periodId: month, eventTime, rawJson, reason: err.reason });
     }
     throw err;
   }
@@ -135,23 +144,33 @@ export function ingestEvent(db: Db, entityId: string, rawJson: string, id?: stri
   // including a reject-log insert (TOCTOU trap: log would vanish along with the aborted
   // insert). So the transaction only ever does the success-path check+insert — it never
   // throws — and the reject-log append + throw happen AFTER it commits, off the txn.
-  let rejected = false;
+  let rejected: PeriodLockedError | ApiError | null = null;
   let same: { eventId: string; periodId: string } | null = null;
   db.transaction(() => {
     // A caller-supplied id (the seeder) keeps its loud primary-key collision instead.
     same = id === undefined ? findSameEvent(db, entityId, parsed) : null;
     if (same) return;
-    if (getPeriodLock(db, entityId, periodId).status === 'LOCKED') {
-      rejected = true;
+    if (!periodOfInstant(db, entityId, utc, now)) {
+      rejected = noPeriodForEvent(db, entityId, utc);
       return;
     }
-    insertEvent(db, { id: eventId, entityId, rawJson });
+    if (getPeriodLock(db, entityId, month).status === 'LOCKED') {
+      rejected = new PeriodLockedError(month, eventTime);
+      return;
+    }
+    if (parsed.eventType === 'OPENING_LOT' && month !== getPeriodSettings(db, entityId).firstPeriod) {
+      rejected = openingLotNotInFirstPeriod(db, entityId, month);
+      return;
+    }
+    insertEvent(db, { id: eventId, entityId, rawJson }, now);
   })();
 
   if (same) return { ...(same as { eventId: string; periodId: string }), duplicate: true };
   if (rejected) {
-    appendRejectedEvent(db, { entityId, periodId, eventTime, rawJson, reason: 'PERIOD_LOCKED_FOR_DATE' });
-    throw new PeriodLockedError(periodId, eventTime);
+    const err = rejected as PeriodLockedError | ApiError;
+    const reason = err instanceof PeriodLockedError ? 'PERIOD_LOCKED_FOR_DATE' : err.code;
+    appendRejectedEvent(db, { entityId, periodId: month, eventTime, rawJson, reason });
+    throw err;
   }
-  return { eventId, periodId };
+  return { eventId, periodId: month };
 }

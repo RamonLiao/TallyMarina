@@ -8,15 +8,8 @@ import { buildMerkle, type JournalEntry } from '../../src/deps/rulesEngine.js';
 
 let counter = 0;
 
-// Maps a 'YYYY-Qn' periodId to an eventTime ISO string inside that quarter, so that
-// insertEvent's derived period_id matches the periodId the caller asked for.
-function eventTimeFor(periodId: string): string {
-  const m = /^(\d{4})-Q([1-4])$/.exec(periodId);
-  if (!m) throw new Error(`insertJournalRow: unsupported periodId format ${periodId}`);
-  const year = m[1];
-  const month = String((Number(m[2]) - 1) * 3 + 1).padStart(2, '0');
-  return `${year}-${month}-15T00:00:00Z`;
-}
+// An eventTime inside the month, so that insertEvent's derived period_id matches the periodId the caller asked for.
+const eventTimeFor = (periodId: string): string => `${periodId}-15T00:00:00Z`;
 
 export function insertJournalRow(
   db: Db,
@@ -27,7 +20,7 @@ export function insertJournalRow(
   counter += 1;
   const amount = opts?.amount ?? '100';
   const eventId = `evt-${entityId}-${periodId}-${counter}`;
-  insertEvent(db, { id: eventId, entityId, rawJson: JSON.stringify({ eventTime: eventTimeFor(periodId) }) });
+  insertEvent(db, { id: eventId, entityId, rawJson: JSON.stringify({ eventTime: eventTimeFor(periodId) }) }, Date.now());
   const lines = [
     { account: '1000', side: 'DEBIT' as const, amountMinor: amount, origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'MAIN' },
     { account: '4000', side: 'CREDIT' as const, amountMinor: amount, origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'MAIN' },

@@ -97,32 +97,32 @@ describe('buildTrialBalance', () => {
     insertAccount(db, 'TPlug', 'asset');
 
     // asset 100 Dr → closing +100（借餘）
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TAsset', side: 'DEBIT', amountMinor: '100' },
       { account: 'TPlug', side: 'CREDIT', amountMinor: '100' },
     ] });
     // income 100 Cr → closing +100（貸餘，呈現為正）
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TPlug', side: 'DEBIT', amountMinor: '100' },
       { account: 'TIncome', side: 'CREDIT', amountMinor: '100' },
     ] });
     // liability 100 Cr → closing +100
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TPlug', side: 'DEBIT', amountMinor: '100' },
       { account: 'TLiability', side: 'CREDIT', amountMinor: '100' },
     ] });
     // equity 100 Cr → closing +100
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TPlug', side: 'DEBIT', amountMinor: '100' },
       { account: 'TEquity', side: 'CREDIT', amountMinor: '100' },
     ] });
     // expense 100 Dr → closing +100
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TExpense', side: 'DEBIT', amountMinor: '100' },
       { account: 'TPlug', side: 'CREDIT', amountMinor: '100' },
     ] });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q2');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     const byAccount = new Map(tb.rows.map((r) => [r.account, r]));
 
     expect(byAccount.get('TAsset')?.closingMinor).toBe('100');
@@ -141,12 +141,12 @@ describe('buildTrialBalance', () => {
   it('tie-out：平衡 JE 集 → balanced=true，sumSignedClosingMinor="0"', () => {
     insertAccount(db, 'TAsset', 'asset');
     insertAccount(db, 'TIncome', 'income');
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TAsset', side: 'DEBIT', amountMinor: '250' },
       { account: 'TIncome', side: 'CREDIT', amountMinor: '250' },
     ] });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q2');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     expect(tb.tieOut.balanced).toBe(true);
     expect(tb.tieOut.sumSignedClosingMinor).toBe('0');
     expect(tb.tieOut.sumDebitMinor).toBe('250');
@@ -154,15 +154,15 @@ describe('buildTrialBalance', () => {
     expect(tb.tieOut.failures).toEqual([]);
   });
 
-  it('跨期 opening：Q2 的 JE 折入 Q3 的 openingMinor，不入 Q3 movement', () => {
+  it('跨期 opening：六月的 JE 折入七月的 openingMinor，不入七月 movement', () => {
     insertAccount(db, 'TAsset', 'asset');
     insertAccount(db, 'TPlug', 'asset');
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'TAsset', side: 'DEBIT', amountMinor: '100' },
       { account: 'TPlug', side: 'CREDIT', amountMinor: '100' },
     ] });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q3');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-07');
     const row = tb.rows.find((r) => r.account === 'TAsset')!;
     expect(row.openingMinor).toBe('100');
     expect(row.debitMinor).toBe('0');
@@ -174,7 +174,7 @@ describe('buildTrialBalance', () => {
     insertAccount(db, 'TAsset', 'asset');
     insertAccount(db, 'TPlug', 'asset');
     insertJe(db, {
-      periodId: '2026-Q3',
+      periodId: '2026-07',
       eventType: 'OPENING_LOT',
       lines: [
         { account: 'TAsset', side: 'DEBIT', amountMinor: '75' },
@@ -182,7 +182,7 @@ describe('buildTrialBalance', () => {
       ],
     });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q3');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-07');
     const row = tb.rows.find((r) => r.account === 'TAsset')!;
     expect(row.openingMinor).toBe('75');
     expect(row.debitMinor).toBe('0');
@@ -194,7 +194,7 @@ describe('buildTrialBalance', () => {
     insertAccount(db, 'TAsset', 'asset');
     insertAccount(db, 'TPlug', 'asset');
     insertJe(db, {
-      periodId: '2026-Q4',
+      periodId: '2026-08',
       eventType: 'OPENING_LOT',
       lines: [
         { account: 'TAsset', side: 'DEBIT', amountMinor: '50' },
@@ -202,7 +202,7 @@ describe('buildTrialBalance', () => {
       ],
     });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q3');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-07');
     expect(tb.rows).toEqual([]);
     expect(tb.tieOut.balanced).toBe(true);
   });
@@ -211,7 +211,7 @@ describe('buildTrialBalance', () => {
     insertAccount(db, 'TAsset', 'asset');
     insertAccount(db, 'TPlug', 'asset');
     insertJe(db, {
-      periodId: '2026-Q1',
+      periodId: '2026-06',
       eventType: 'OPENING_LOT',
       lines: [
         { account: 'TAsset', side: 'DEBIT', amountMinor: '40' },
@@ -219,7 +219,7 @@ describe('buildTrialBalance', () => {
       ],
     });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q1');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     expect(tb.rows.map((r) => r.account).sort()).toEqual(['TAsset', 'TPlug']);
     const row = tb.rows.find((r) => r.account === 'TAsset')!;
     expect(row.openingMinor).toBe('40');
@@ -229,7 +229,7 @@ describe('buildTrialBalance', () => {
   });
 
   it('空期：無 JE → rows=[]、balanced=true、sums="0"', () => {
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q2');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     expect(tb.rows).toEqual([]);
     expect(tb.tieOut.balanced).toBe(true);
     expect(tb.tieOut.sumDebitMinor).toBe('0');
@@ -239,12 +239,12 @@ describe('buildTrialBalance', () => {
 
   it('unknown-class fail-closed：account 不在 accounts 表 → 該列 accountClass=null、closingMinor=null、balanced=false、failures 含 account 名（spec 裁決 5）', () => {
     insertAccount(db, 'TPlug', 'asset');
-    insertJe(db, { periodId: '2026-Q2', lines: [
+    insertJe(db, { periodId: '2026-06', lines: [
       { account: 'GhostAccount', side: 'DEBIT', amountMinor: '100' },
       { account: 'TPlug', side: 'CREDIT', amountMinor: '100' },
     ] });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q2');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     const row = tb.rows.find((r) => r.account === 'GhostAccount')!;
     expect(row.accountClass).toBeNull();
     expect(row.closingMinor).toBeNull();
@@ -256,7 +256,7 @@ describe('buildTrialBalance', () => {
     insertAccount(db, 'TAsset', 'asset');
     insertAccount(db, 'TPlug', 'asset');
     insertJe(db, {
-      periodId: '2026-Q2',
+      periodId: '2026-06',
       status: 'VOIDED',
       lines: [
         { account: 'TAsset', side: 'DEBIT', amountMinor: '100' },
@@ -264,7 +264,7 @@ describe('buildTrialBalance', () => {
       ],
     });
 
-    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q2');
+    const tb = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     expect(tb.rows).toEqual([]);
     expect(tb.tieOut.balanced).toBe(true);
   });
@@ -275,11 +275,11 @@ describe('buildTrialBalance', () => {
       const isolatedDb = isolatedApp._db;
       insertAccount(isolatedDb, 'TAsset', 'asset');
       insertAccount(isolatedDb, 'TPlug', 'asset');
-      insertJe(isolatedDb, { periodId: '2026-Q2', lines: [
+      insertJe(isolatedDb, { periodId: '2026-06', lines: [
         { account: 'TAsset', side: 'DEBIT', amountMinor: bad },
         { account: 'TPlug', side: 'CREDIT', amountMinor: '0' },
       ] });
-      expect(() => buildTrialBalance(isolatedDb, TEST_ENTITY_ID, '2026-Q2')).toThrow(
+      expect(() => buildTrialBalance(isolatedDb, TEST_ENTITY_ID, '2026-06')).toThrow(
         `invalid amountMinor ${JSON.stringify(bad)}`,
       );
     }
@@ -289,13 +289,13 @@ describe('buildTrialBalance', () => {
     const rngK = mulberry32(0xc0ffee02);
     const k = Math.floor(rngK() * 30);
 
-    genScenario(db, '2026-Q2');
-    const tb1 = buildTrialBalance(db, TEST_ENTITY_ID, '2026-Q2');
+    genScenario(db, '2026-06');
+    const tb1 = buildTrialBalance(db, TEST_ENTITY_ID, '2026-06');
     expect(tb1.tieOut.balanced).toBe(true);
 
     const app2 = await buildTestApp();
-    genScenario(app2._db, '2026-Q2', k);
-    const tb2 = buildTrialBalance(app2._db, TEST_ENTITY_ID, '2026-Q2');
+    genScenario(app2._db, '2026-06', k);
+    const tb2 = buildTrialBalance(app2._db, TEST_ENTITY_ID, '2026-06');
     expect(tb2.tieOut.balanced).toBe(false);
   });
 });

@@ -26,9 +26,9 @@ export interface ReconBreak {
   control: { debitMinor: string; creditMinor: string; legs: number };
 }
 
-function loadReconFixtureTolerant(entityId: string): import('./types.js').ReconFixtureRow[] {
+function loadReconFixtureTolerant(entityId: string, periodId: string): import('./types.js').ReconFixtureRow[] {
   try {
-    return loadReconFixture(entityId);
+    return loadReconFixture(entityId, periodId);
   } catch (e) {
     if (e instanceof Error && e.message === `no recon fixture for entity ${entityId}`) {
       return []; // missing = not configured; treat as empty (vacuously satisfied)
@@ -37,9 +37,9 @@ function loadReconFixtureTolerant(entityId: string): import('./types.js').ReconF
   }
 }
 
-export function collectBreaks(db: Db, entityId: string, _periodId: string): ReconBreak[] {
-  const fixture = loadReconFixtureTolerant(entityId); // missing → empty; malformed → throws
-  // TODO(multi-period): _periodId is currently ignored — all entity JEs count toward the single demo period. Apply a date/period cutoff filter here when multi-period lands (spec §8).
+export function collectBreaks(db: Db, entityId: string, periodId: string): ReconBreak[] {
+  const fixture = loadReconFixtureTolerant(entityId, periodId); // missing → empty; malformed → throws
+  // TODO(multi-period): the statement is this month's, but the movements are still the whole company's — every JE counts. Filter them by month (design 1c §8).
   const { byKey, control } = walletAssetMovements(db, entityId);
 
   // Row keys = union of fixture keys and book-movement keys (two-directional).

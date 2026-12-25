@@ -5,6 +5,7 @@ import { recomputeMovements } from '../../../web/src/lib/reconMovements.js';
 import { openDb, type Db } from '../src/store/db.js';
 import { insertEvent, getEvent } from '../src/store/eventStore.js';
 import { insertJournalEntry, listJournal } from '../src/store/journalStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 // JE fixtures spanning the edges: multi-coin, null legs, debit/credit netting, large BigInt.
 const FIXTURES = [
@@ -51,10 +52,11 @@ describe('walletAssetMovements parity with web recomputeMovements (fold level)',
   beforeEach(() => {
     db = openDb(':memory:');
     db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('acme:pilot-001','Acme','0x1','0x2','0x3')").run();
+    withPeriods(db, 'acme:pilot-001');
   });
 
   function seed(eventId: string, rawType: string, qty: string, finalType?: string | null, finalPurpose?: string) {
-    insertEvent(db, { id: eventId, entityId: ENTITY, rawJson: JSON.stringify({ wallet: WALLET, coinType: SUI, eventType: rawType, eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: eventId, entityId: ENTITY, rawJson: JSON.stringify({ wallet: WALLET, coinType: SUI, eventType: rawType, eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     if (finalType !== undefined || finalPurpose !== undefined) {
       db.prepare('UPDATE events SET final_event_type=?, final_purpose=? WHERE id=?')
         .run(finalType ?? null, finalPurpose ?? 'OPENING_BALANCE', eventId);

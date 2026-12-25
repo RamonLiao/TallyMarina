@@ -102,7 +102,7 @@ describe('companies without an on-chain chain', () => {
 
   const mk = async (name: string) => ((await live.inject({ method: 'POST', url: '/entities', payload: { displayName: name } })).json() as { entity: { id: string } }).entity.id;
   const snap = (id: string, entityId: string) => live._db.prepare(
-    "INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq) VALUES (?, ?, '2026-Q2', '{}', 'mh', 'mr', 0, 'FROZEN', 1)",
+    "INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq) VALUES (?, ?, '2026-06', '{}', 'mh', 'mr', 0, 'FROZEN', 1)",
   ).run(id, entityId);
 
   // 1b: anchoring is a proposeAnchor intent on /chain/tx (the old anchor/prepare and confirm routes are gone).
@@ -137,6 +137,7 @@ describe('companies without an on-chain chain', () => {
 describe('empty-company reads (C14)', () => {
   // Query string each registered GET route needs to answer for an empty company. A GET route missing here FAILS the test below,
   // so a route added later cannot silently escape this check.
+  // The company below is created on the injected clock, in December 2026: that is its only month.
   const QUERY: Record<string, string> = {
     '/auth/me': '',
     '/entities': '',
@@ -145,20 +146,20 @@ describe('empty-company reads (C14)', () => {
     '/onboarding/:id': '',
     '/entities/:id/assets': '',
     '/entities/:id/prices': '',
-    '/entities/:id/revaluation/preview': '?periodId=2026-Q2',
+    '/entities/:id/revaluation/preview': '?periodId=2026-12',
     '/entities/:id/events': '',
     '/entities/:id/periods': '',
     '/entities/:id/review-queue': '',
     '/entities/:id/journal': '',
     '/entities/:id/lots': '',
-    '/entities/:id/exceptions': '?periodId=2026-Q2',
-    '/entities/:id/close-readiness': '?periodId=2026-Q2',
-    '/entities/:id/trial-balance': '?periodId=2026-Q2',
-    '/entities/:id/roll-forward': '?periodId=2026-Q2',
-    '/entities/:id/close-cockpit': '?periodId=2026-Q2',
-    '/entities/:id/period/reopen-requests': '?periodId=2026-Q2',
+    '/entities/:id/exceptions': '?periodId=2026-12',
+    '/entities/:id/close-readiness': '?periodId=2026-12',
+    '/entities/:id/trial-balance': '?periodId=2026-12',
+    '/entities/:id/roll-forward': '?periodId=2026-12',
+    '/entities/:id/close-cockpit': '?periodId=2026-12',
+    '/entities/:id/period/reopen-requests': '?periodId=2026-12',
     '/entities/:id/triage/proposals': '',
-    '/entities/:id/reconciliation': '?periodId=2026-Q2',
+    '/entities/:id/reconciliation': '?periodId=2026-12',
     '/entities/:id/anchors': '',
     '/entities/:id/members': '',
     '/entities/:id/addresses': '',

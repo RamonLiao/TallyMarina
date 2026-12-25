@@ -15,7 +15,7 @@ const coa: CoaMapping = {
 
 function buildBase(): RuleInput {
   return {
-    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z' },
+    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01' },
     event: {
       schemaVersion: '1', eventId: 'ev1', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
       entityId: 'ent', bookId: 'bk', wallet: '0xA', counterparty: '0xCUST',

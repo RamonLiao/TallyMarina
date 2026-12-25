@@ -27,10 +27,12 @@ export function makeTriageRunner(deps: { db: Db; cfg: ApiConfig; client: GeminiC
   };
 }
 
-export function startTriageScheduler(runner: TriageRunner, intervalMs: number, entityId: string, periodId: string): () => void {
+/** `periodId` is asked on every tick: the month to triage moves on while the server runs. */
+export function startTriageScheduler(runner: TriageRunner, intervalMs: number, entityId: string, periodId: () => string): () => void {
   if (intervalMs <= 0) return () => {};
   const timer = setInterval(() => {
-    runner.runOnce(entityId, periodId).catch((err: Error) => {
+    // Inside the chain, so a failing lookup is logged like a failing run instead of ending the process.
+    Promise.resolve().then(() => runner.runOnce(entityId, periodId())).catch((err: Error) => {
       if (err.message !== 'TRIAGE_BUSY') console.error(`triage scheduler: ${err.message}`);
     });
   }, intervalMs);

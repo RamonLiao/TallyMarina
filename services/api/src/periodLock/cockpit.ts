@@ -123,12 +123,12 @@ function registryLight(db: Db, entityId: string, periodId: string): Light {
 //     `note` explaining why (ruling 6: N/A must be auditable, not a silent/indistinguishable
 //     green — an auditor must be able to tell "checked, doesn't apply" from "not checked").
 //   - US_GAAP → identitiesOk drives green/red.
-// Fail-closed like recon/registry/revaluation/je: buildRollForward can throw (malformed
-// periodId — periodCutoff throws, same convention Task 4 established for jeLight) → red, never
+// Fail-closed like recon/registry/revaluation/je: buildRollForward can throw (unknown
+// periodId — requirePeriod throws, same convention Task 4 established for jeLight) → red, never
 // a 500 out of the whole cockpit.
 // Single source of truth (Rule 7) for the 'completeness' light's green/red predicate, mirroring
 // computeJeGreen: notApplicable (IFRS / no ASU track) → green (N/A is still "checked"), else
-// identitiesOk drives it; fail-closed (buildRollForward throws on a malformed periodId) → red.
+// identitiesOk drives it; fail-closed (buildRollForward throws on an unknown periodId) → red.
 // Exported so meta.ts's lockedDrift re-checks completeness against the EXACT predicate that made
 // the frozen snapshot green — a period can only ever drift against what actually locked green.
 export function computeCompletenessGreen(db: Db, entityId: string, periodId: string): boolean {
@@ -170,7 +170,7 @@ const MOCK = (key: string, label: string): Light => ({ key, status: 'mock', labe
 //     current position/prices/policy → stale (same predicate executeRun uses for the
 //     REVAL_ALREADY_CURRENT replay gate, inverted).
 //   - otherwise → green.
-// Wrapped fail-closed like reconLight/registryLight: an unknown periodId (periodCutoff throws)
+// Wrapped fail-closed like reconLight/registryLight: an unknown periodId (requirePeriod throws)
 // or any other unexpected error must red the light, never 500 the whole cockpit.
 function revaluationLight(db: Db, entityId: string, periodId: string): Light {
   try {

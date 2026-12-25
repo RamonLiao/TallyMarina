@@ -13,7 +13,7 @@ const coa: CoaMapping = {
 export function makeReceiptInput(variant: Variant): RuleInput {
   // GF-RCV: 客戶以 100 SUI(decimals 0) 清償 AR；approved transaction-date FV 300 (functional USD)。
   const base: RuleInput = {
-    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z' },
+    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01' },
     event: {
       schemaVersion: '1', eventId: 'ev1', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
       entityId: 'ent', bookId: 'bk', wallet: '0xA', counterparty: '0xCUST',

@@ -46,7 +46,7 @@
         "schemaVersion": "v1", "eventId": "evt-000-opening", "eventType": "OPENING_LOT", "eventGroupId": null,
         "entityId": "acme:pilot-001", "bookId": "main", "wallet": "0xacmeTreasury", "counterparty": null,
         "coinType": "0x2::sui::SUI", "assetDecimals": 9, "quantityMinor": "1000000000000",
-        "eventTime": "2026-04-01T00:00:00Z", "economicPurpose": "OPENING_BALANCE",
+        "eventTime": "2026-06-01T00:00:00Z", "economicPurpose": "OPENING_BALANCE",
         "ownershipChange": false, "considerationAsset": null, "considerationQtyMinor": null, "considerationDecimals": null,
         "openingCostMinor": "1000000"
       }

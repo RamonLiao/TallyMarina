@@ -1,15 +1,49 @@
 import Database from 'better-sqlite3';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { backfillPeriodIds } from './backfillPeriod';
 import { ensurePolicySeed } from './policyStore';
 
 export type Db = Database.Database;
 
 const SCHEMA = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'schema.sql'), 'utf8');
 
+/** Why a database cannot be used with monthly periods, or null. */
+function legacyPeriodReason(db: Db): string | null {
+  const columns = db.prepare(
+    `SELECT m.name AS tbl, c.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table'`,
+  ).all() as { tbl: string; col: string }[];
+  const has = (tbl: string, col: string) => columns.some((c) => c.tbl === tbl && c.col === col);
+  const any = (tbl: string, where = '1') => db.prepare(`SELECT 1 FROM "${tbl}" WHERE ${where} LIMIT 1`).get() !== undefined;
+  for (const { tbl } of columns.filter((c) => c.col === 'period_id')) {
+    if (any(tbl, "period_id GLOB '[0-9][0-9][0-9][0-9]-Q[1-4]'")) return `${tbl} holds quarters`;
+  }
+  if (has('events', 'id') && any('events', has('events', 'period_id') ? "COALESCE(period_id, '') = ''" : '1')) {
+    return 'some events have no period';
+  }
+  if (has('entities', 'id') && any('entities', has('entities', 'first_period') ? 'first_period IS NULL' : '1')) {
+    return 'some companies have no first month';
+  }
+  return null;
+}
+
+/**
+ * A database from before monthly periods is replaced, not converted (1c §5). This runs on its own read-only
+ * connection before anything else opens the file: even switching the journal mode would change it.
+ */
+function refuseLegacyPeriods(path: string): void {
+  if (!existsSync(path)) return; // ':memory:' or a new file
+  const db = new Database(path, { readonly: true, fileMustExist: true });
+  let reason: string | null;
+  try { reason = legacyPeriodReason(db); } finally { db.close(); }
+  if (reason !== null) {
+    throw new Error(`LEGACY_PERIODS: ${path} is from before monthly periods (${reason}). `
+      + 'It was left unchanged. Set DB_PATH to a new file to start with an empty database.');
+  }
+}
+
 export function openDb(path: string): Db {
+  refuseLegacyPeriods(path);
   const db = new Database(path);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
@@ -52,6 +86,7 @@ export function openDb(path: string): Db {
     'ALTER TABLE snapshots ADD COLUMN restatement_request_id TEXT',
     // Rows approved before joins were checked stay NULL (never back-filled).
     'ALTER TABLE reopen_request ADD COLUMN members_joined_json TEXT',
+    'ALTER TABLE events ADD COLUMN event_time_original TEXT',
   ];
   for (const m of MIGRATIONS) {
     try { db.exec(m); } catch (err) {
@@ -60,12 +95,11 @@ export function openDb(path: string): Db {
       if (!/duplicate column/i.test((err as Error).message)) throw err;
     }
   }
+  ensureEntityPeriodSettings(db);
   ensureEntitiesChainNullable(db);
   ensureEntityChainEnablement(db);
-  ensureEntityPeriodSettings(db);
   ensureAnchorsPackage(db);
   ensureSnapshotSeqUnique(db);
-  backfillPeriodIds(db);
   ensurePolicySeed(db);
   return db;
 }
@@ -102,7 +136,7 @@ function ensureSnapshotSeqUnique(db: Db): void {
 }
 
 // Who enabled a company's own chain, when, and by which transaction (1b). Runs AFTER ensureEntitiesChainNullable on purpose:
-// that rebuild recreates `entities` with only the original columns and would drop these.
+// that rebuild recreates `entities` without these columns and would drop them.
 // "One chain per company" is enforced by the write itself (entityStore.enableEntityChain: UPDATE ... WHERE chain_object_id IS NULL).
 function ensureEntityChainEnablement(db: Db): void {
   for (const col of ['chain_enabled_by', 'chain_enabled_at', 'chain_enabled_digest']) {
@@ -112,7 +146,8 @@ function ensureEntityChainEnablement(db: Db): void {
   }
 }
 
-// Period settings (1c §6). After ensureEntitiesChainNullable for the same reason as the chain-enablement columns.
+// Period settings (1c §6). Before ensureEntitiesChainNullable, which carries them over: a company that lost its first
+// month in the rebuild would be refused as legacy on the next start.
 function ensureEntityPeriodSettings(db: Db): void {
   for (const col of [
     "timezone TEXT NOT NULL DEFAULT 'Asia/Taipei'",
@@ -171,10 +206,13 @@ function ensureEntitiesChainNullable(db: Db): void {
         display_name TEXT NOT NULL,
         chain_object_id TEXT,
         cap_object_id TEXT,
-        original_package_id TEXT
+        original_package_id TEXT,
+        timezone TEXT NOT NULL DEFAULT 'Asia/Taipei',
+        first_period TEXT,
+        fiscal_year_start_month INTEGER NOT NULL DEFAULT 1 CHECK (fiscal_year_start_month BETWEEN 1 AND 12)
       )`);
-      db.exec(`INSERT INTO entities_new (id, display_name, chain_object_id, cap_object_id, original_package_id)
-               SELECT id, display_name, chain_object_id, cap_object_id, original_package_id FROM entities`);
+      const kept = 'id, display_name, chain_object_id, cap_object_id, original_package_id, timezone, first_period, fiscal_year_start_month';
+      db.exec(`INSERT INTO entities_new (${kept}) SELECT ${kept} FROM entities`);
       db.exec('DROP TABLE entities');
       db.exec('ALTER TABLE entities_new RENAME TO entities');
       const bad = db.pragma('foreign_key_check') as unknown[];

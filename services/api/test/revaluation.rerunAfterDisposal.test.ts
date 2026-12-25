@@ -28,9 +28,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const ASOF = '2026-06-30'; // period cut-off for P
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
@@ -41,7 +42,7 @@ function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'open-sui', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '100000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -60,13 +61,14 @@ function swap(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 0);
   registerTestAsset(app._db, E, USDC, 0);
   return app;
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, { aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO' });
 }
 async function runRules(app: FastifyInstance): Promise<{ posted: number; skipped: number }> {
@@ -253,7 +255,7 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
   // (FIFO consumes the earliest lot). Rerun @ corrected $16 with lot B surviving.
   async function seedTwoLotsDisposeOneThenRerun(app: FastifyInstance & { _db: Db }): Promise<{ run2: string; run3: string }> {
     seedAuto(app._db, 'open-sui', opening());
-    seedAuto(app._db, 'open-sui-b', opening({ eventId: 'open-sui-b', quantityMinor: '100', openingCostMinor: '100000', eventTime: '2026-04-02T00:00:00Z', txDigest: 'DIGB', rawPayloadHash: 'beefb', eventIndex: 1 }));
+    seedAuto(app._db, 'open-sui-b', opening({ eventId: 'open-sui-b', quantityMinor: '100', openingCostMinor: '100000', eventTime: '2026-06-02T00:00:00Z', txDigest: 'DIGB', rawPayloadHash: 'beefb', eventIndex: 1 }));
     await runRules(app);
     await patchToGaap(app);
     await postPriceAt(app, SUI, ASOF, '12.00');

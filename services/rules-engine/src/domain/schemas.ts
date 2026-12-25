@@ -48,4 +48,5 @@ export const runContextSchema = z.object({
   periodId: z.string().min(1),
   mode: z.enum(['PREVIEW', 'POST', 'REPLAY']),
   asOf: z.string().min(1),
+  eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });

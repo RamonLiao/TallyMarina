@@ -69,6 +69,16 @@ describe('localDate', () => {
   it.each([['2026-06-30T16:00:00'], ['2026-06-30'], ['not a date'], ['']])('refuses %j, which names no instant', (s) => {
     expect(() => localDate(s, 'UTC')).toThrow(/INVALID_INSTANT/);
   });
+
+  // Date.parse rolls these over into the next month, which would book them in a month nobody wrote down.
+  it.each([
+    ['2026-02-30T00:00:00Z'], ['2026-04-31T12:00:00+08:00'], ['2027-02-29T00:00:00Z'], ['2026-06-31T00:00:00+0800'],
+  ])('refuses %j, a day that does not exist', (s) => {
+    expect(() => localDate(s, 'UTC')).toThrow(/INVALID_INSTANT/);
+  });
+  it('accepts a leap day that does', () => {
+    expect(localDate('2028-02-29T12:00:00Z', 'UTC')).toBe('2028-02-29');
+  });
 });
 
 describe('nextMonth / prevMonth', () => {

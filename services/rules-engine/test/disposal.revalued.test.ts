@@ -18,7 +18,7 @@ const coa: CoaMapping = {
 
 function makeInput(lot: PositionLot, considerationQtyMinor: string, quantityMinor: string): RuleInput {
   return {
-    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-30T00:00:00Z' },
+    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-30T00:00:00Z', eventDate: '2026-06-30' },
     event: {
       schemaVersion: '1', eventId: 'swp-reval', eventType: 'SPOT_TRADE_SWAP', eventGroupId: null,
       entityId: 'ent', bookId: 'bk', wallet: '0xA', counterparty: null,

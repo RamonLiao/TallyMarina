@@ -7,13 +7,15 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from '../src/store/db.js';
 
-// The entities table as it was before chain columns became nullable.
+// The entities table as it was before chain columns became nullable, except that its companies have a first month:
+// without one the file is refused before any of this runs (test/period/legacyDb.test.ts).
 const LEGACY_ENTITIES = `CREATE TABLE IF NOT EXISTS entities (
   id TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
   chain_object_id TEXT NOT NULL,
   cap_object_id TEXT NOT NULL,
-  original_package_id TEXT NOT NULL
+  original_package_id TEXT NOT NULL,
+  first_period TEXT
 );`;
 
 const schema = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../src/store/schema.sql'), 'utf8');
@@ -23,7 +25,7 @@ function tableNames(db: Database.Database): string[] {
     .map((r) => r.name);
 }
 // `entities` gained chain_enabled_* columns after this rebuild (1b); the legacy rows are compared on the columns they had.
-const LEGACY_COLUMNS = 'id, display_name, chain_object_id, cap_object_id, original_package_id';
+const LEGACY_COLUMNS = 'id, display_name, chain_object_id, cap_object_id, original_package_id, first_period';
 function tableHash(db: Database.Database, table: string): string {
   const rows = db.prepare(`SELECT ${table === 'entities' ? LEGACY_COLUMNS : '*'} FROM "${table}" ORDER BY rowid`).all();
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
@@ -38,8 +40,8 @@ function buildLegacyDb(path: string): void {
   const replaced = schema.replace(/CREATE TABLE IF NOT EXISTS entities \([\s\S]*?\);/, LEGACY_ENTITIES);
   db.exec(replaced);
   expect((db.prepare('PRAGMA table_info(entities)').all() as { notnull: number }[]).filter((c) => c.notnull === 1)).toHaveLength(4);
-  db.prepare('INSERT INTO entities VALUES (?, ?, ?, ?, ?)').run('legacy:1', 'Legacy One', '0xchain1', '0xcap1', '0xpkg1');
-  db.prepare('INSERT INTO entities VALUES (?, ?, ?, ?, ?)').run('legacy:2', 'Legacy Two', '0xchain2', '0xcap2', '0xpkg2');
+  db.prepare('INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)').run('legacy:1', 'Legacy One', '0xchain1', '0xcap1', '0xpkg1', '2026-05');
+  db.prepare('INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)').run('legacy:2', 'Legacy Two', '0xchain2', '0xcap2', '0xpkg2', '2026-06');
   db.prepare("INSERT INTO account (id, email, created_at) VALUES ('acc_l', 'l@x.test', '2026-01-01T00:00:00.000Z')").run();
   db.prepare("INSERT INTO membership (entity_id, account_id, joined_at) VALUES ('legacy:1', 'acc_l', '2026-01-01T00:00:00.000Z')").run();
   db.prepare("INSERT INTO events (id, entity_id, raw_json, status, period_id) VALUES ('ev1', 'legacy:1', '{\"a\":1}', 'INGESTED', '2026-06')").run();
@@ -103,16 +105,17 @@ describe('ensureEntitiesChainNullable', () => {
   });
 });
 
-// The rebuild recreates `entities` with its original columns only, so the settings must be added after it.
+// The rebuild recreates `entities`, so it must carry the settings over: a company that lost its first month there
+// would be refused as legacy on the next start.
 describe('period settings columns on a legacy database', () => {
-  it('survive the entities rebuild, with defaults and no first month', () => {
+  it('survive the entities rebuild, with defaults and the first month they had', () => {
     const dir = mkdtempSync(join(tmpdir(), 'period-cols-'));
     try {
       const path = join(dir, 'legacy.db');
       buildLegacyDb(path);
       const db = openDb(path);
       expect(db.prepare("SELECT timezone, first_period, fiscal_year_start_month AS m FROM entities WHERE id = 'legacy:1'").get())
-        .toEqual({ timezone: 'Asia/Taipei', first_period: null, m: 1 });
+        .toEqual({ timezone: 'Asia/Taipei', first_period: '2026-05', m: 1 });
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

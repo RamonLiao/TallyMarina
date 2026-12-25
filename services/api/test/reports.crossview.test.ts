@@ -24,7 +24,7 @@
  * services/rules-engine/src/rules/swapRules.ts + policyConstants.ts DEMO_COA_RULES — coaMapping
  * resolves by {eventType, leg} only, never coinType). Since USDC is never disposed of in this
  * scenario, its accumulated fv-cost balance sits in 'DigitalAssets' forever and contaminates the
- * aggregate: TB DigitalAssets closing = 155000 (Q2) / 225000 (Q3), NOT 80000 / 110000. This is
+ * aggregate: TB DigitalAssets closing = 155000 (JUN) / 225000 (JUL), NOT 80000 / 110000. This is
  * exactly why rollForward.ts's own tbTie does a coin-scoped JE scan
  * (digitalAssetsClosingForCoins, restricted to ASU-applicable coins) instead of calling
  * buildTrialBalance — see that function's comment. The identity this test pins is therefore:
@@ -51,16 +51,16 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
-import { periodCutoff } from '../src/store/pricePointStore.js';
 import { buildTrialBalance } from '../src/reports/trialBalance.js';
 import { buildRollForward } from '../src/reports/rollForward.js';
 import { collectBreaks } from '../src/reconciliation/collect.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
-const Q2 = '2026-Q2';
-const Q3 = '2026-Q3';
+const JUN = '2026-06';
+const JUL = '2026-07';
 
 // ---- seed (verbatim copy of reports.rollforward.derivation.test.ts's scenario builders —
 // that file does not export them, so they are duplicated here rather than imported) ----
@@ -69,7 +69,7 @@ function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'open-sui', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '100000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -86,7 +86,7 @@ function swap(over: RawOver = {}): RawOver {
   };
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, { aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO' });
 }
 async function runRules(app: FastifyInstance, periodId: string): Promise<void> {
@@ -104,38 +104,39 @@ async function postPriceAt(app: FastifyInstance, coinType: string, asOf: string,
 
 async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }): Promise<void> {
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 0);
   registerTestAsset(app._db, E, USDC, 0);
 
-  // ---- Q2: opening lot A (100 SUI, cost 100000) ----
+  // ---- JUN: opening lot A (100 SUI, cost 100000) ----
   seedAuto(app._db, 'open-sui', opening());
-  await runRules(app, Q2);
+  await runRules(app, JUN);
   const pol = await app.inject({ method: 'PATCH', url: '/policy/policy-set', payload: { entity: E, actor: 'cpa', reason: 'adopt ASU 2023-08', changes: { accountingStandard: 'US_GAAP', asu202308Applies: { [SUI]: true } } } });
   expect(pol.statusCode).toBe(200);
   await postPriceAt(app, SUI, '2026-06-30', '12.00');   // transition: OPENING_FV +20000 (equity, seq-0)
-  await runReval(app, Q2);
+  await runReval(app, JUN);
   await postPriceAt(app, SUI, '2026-06-30', '14.00');   // period reval R1 +20000 (P&L)
-  await runReval(app, Q2);
+  await runReval(app, JUN);
   // Partial disposal #1 (50 of 100 SUI) → release −20000 (pnl −10000).
   await postPriceAt(app, USDC, '2026-06-15', '0.01');
   seedAuto(app._db, 'swp1', swap());
-  await runRules(app, Q2);
-  // Rerun @ corrected 16.00 → R1 superseded + reversed, fresh R3 +30000. Q2 closing = 80000.
+  await runRules(app, JUN);
+  // Rerun @ corrected 16.00 → R1 superseded + reversed, fresh R3 +30000. JUN closing = 80000.
   await postPriceAt(app, USDC, '2026-06-30', '0.01');
   await postPriceAt(app, SUI, '2026-06-30', '16.00');
-  await runReval(app, Q2);
+  await runReval(app, JUN);
 
-  // ---- Q3: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
-  seedAuto(app._db, 'open-sui-2', opening({ eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-08-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
-  await runRules(app, Q3);
-  await postPriceAt(app, SUI, '2026-09-30', '20.00');   // reval both lots @ Q3 cutoff: A +20000, B +30000
-  await postPriceAt(app, USDC, '2026-09-30', '0.01');
-  await runReval(app, Q3);
+  // ---- JUL: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
+  seedAuto(app._db, 'open-sui-2', opening({ eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
+  await runRules(app, JUL);
+  await postPriceAt(app, SUI, '2026-07-31', '20.00');   // reval both lots @ JUL cutoff: A +20000, B +30000
+  await postPriceAt(app, USDC, '2026-07-31', '0.01');
+  await runReval(app, JUL);
   // Second disposal (25 of remaining 50 SUI, lot A via FIFO) → release −25000 (pnl −20000).
-  await postPriceAt(app, USDC, '2026-08-15', '0.01');
-  seedAuto(app._db, 'swp2', swap({ eventId: 'swp2', quantityMinor: '25', considerationQtyMinor: '40000', eventTime: '2026-08-15T00:00:00Z', txDigest: 'DIGSWP2', rawPayloadHash: 'swphash2' }));
-  await runRules(app, Q3);
+  await postPriceAt(app, USDC, '2026-07-15', '0.01');
+  seedAuto(app._db, 'swp2', swap({ eventId: 'swp2', quantityMinor: '25', considerationQtyMinor: '40000', eventTime: '2026-07-15T00:00:00Z', txDigest: 'DIGSWP2', rawPayloadHash: 'swphash2' }));
+  await runRules(app, JUL);
 }
 
 // Independent quantity-side fold over lot_movement (SAME physical unit as recon's movementMinor:
@@ -164,14 +165,14 @@ function suiQtyMovementExOpening(db: Db, entityId: string, openingEventIds: stri
 // scoped to SUI's own lots and cut off at period P's boundary via periodCutoff (imported from the
 // store layer, not from reports/).
 function suiCarryingClosingMinor(db: Db, entityId: string, coinType: string, period: string): bigint {
-  const cutoff = periodCutoff(period);
+  const cutoff = period;
   const lotIds = (db.prepare('SELECT DISTINCT lot_id FROM lot_movement WHERE entity_id = ? AND coin_type = ?')
     .all(entityId, coinType) as Array<{ lot_id: string }>).map((r) => r.lot_id);
   const movementRows = db.prepare(
     `SELECT period_id AS p, delta_cost_minor AS c FROM lot_movement WHERE entity_id = ? AND coin_type = ?`,
   ).all(entityId, coinType) as Array<{ p: string; c: string }>;
   const movementTotal = movementRows
-    .filter((r) => periodCutoff(r.p) <= cutoff)
+    .filter((r) => r.p <= cutoff)
     .reduce((s, r) => s + BigInt(r.c), 0n);
   if (lotIds.length === 0) return movementTotal;
   const placeholders = lotIds.map(() => '?').join(',');
@@ -180,7 +181,7 @@ function suiCarryingClosingMinor(db: Db, entityId: string, coinType: string, per
       WHERE entity_id = ? AND superseded_by IS NULL AND lot_id IN (${placeholders})`,
   ).all(entityId, ...lotIds) as Array<{ p: string; d: string }>;
   const valuationTotal = valuationRows
-    .filter((r) => periodCutoff(r.p) <= cutoff)
+    .filter((r) => r.p <= cutoff)
     .reduce((s, r) => s + BigInt(r.d), 0n);
   return movementTotal + valuationTotal;
 }
@@ -192,8 +193,8 @@ describe('three-view consistency (TB / roll-forward / recon), same seed as Task 
 
     // ---- (a) TB / roll-forward FV tie — via roll-forward's OWN coin-scoped tbTie, not a naive
     //      buildTrialBalance() row comparison (see PITFALL #1 above) ----
-    const rfQ2 = buildRollForward(app._db, E, Q2);
-    const rfQ3 = buildRollForward(app._db, E, Q3);
+    const rfQ2 = buildRollForward(app._db, E, JUN);
+    const rfQ3 = buildRollForward(app._db, E, JUL);
     expect(rfQ2.tbTie).not.toBeNull();
     expect(rfQ3.tbTie).not.toBeNull();
     // Fixed anchors (independent of the tie itself — non-vacuity guard, same anchors the
@@ -220,8 +221,8 @@ describe('three-view consistency (TB / roll-forward / recon), same seed as Task 
     // without importing anything from services/api/src/reports/. Ties both the fixed anchors and
     // RF's own tbTie so a coherence break between RF's computation and the persisted lot rows
     // would show up here even if RF's internal arithmetic were self-consistently wrong. ----
-    const carryingQ2 = suiCarryingClosingMinor(app._db, E, SUI, Q2);
-    const carryingQ3 = suiCarryingClosingMinor(app._db, E, SUI, Q3);
+    const carryingQ2 = suiCarryingClosingMinor(app._db, E, SUI, JUN);
+    const carryingQ3 = suiCarryingClosingMinor(app._db, E, SUI, JUL);
     expect(carryingQ2).toBe(80000n);
     expect(carryingQ3).toBe(110000n);
     expect(carryingQ2).toBe(BigInt(rfQ2.tbTie!.closingFvTotalMinor));
@@ -233,8 +234,8 @@ describe('three-view consistency (TB / roll-forward / recon), same seed as Task 
     //      consideration, never disposed in this scenario) into one account, so it does NOT equal
     //      closingFvTotalMinor. Anchored (not just "!=") so a future accidental fix to TB's
     //      coin-splitting doesn't silently make this assertion meaningless. ----
-    const tbQ2 = buildTrialBalance(app._db, E, Q2);
-    const tbQ3 = buildTrialBalance(app._db, E, Q3);
+    const tbQ2 = buildTrialBalance(app._db, E, JUN);
+    const tbQ3 = buildTrialBalance(app._db, E, JUL);
     const daQ2 = tbQ2.rows.find((r) => r.account === 'DigitalAssets');
     const daQ3 = tbQ3.rows.find((r) => r.account === 'DigitalAssets');
     expect(daQ2?.closingMinor).toBe('155000'); // 80000 (SUI, ties RF) + 75000 (USDC swap1 leg, contamination)
@@ -246,7 +247,7 @@ describe('three-view consistency (TB / roll-forward / recon), same seed as Task 
     //      unit is coin minor (SUI registered at 0 decimals here, so "minor" == whole SUI), NOT
     //      the fiat minor used in (a). See PITFALL #2 above: this is deliberately never compared
     //      to the fiat-side anchors 80000/110000. ----
-    const breaks = collectBreaks(app._db, E, Q3);
+    const breaks = collectBreaks(app._db, E, JUL);
     const suiBreak = breaks.find((b) => b.wallet === '0xacme' && b.coinType === SUI)!;
     expect(suiBreak).toBeDefined();
     // Fixed anchor: net 75 SUI disposed (50 + 25 across the two swaps), signed negative

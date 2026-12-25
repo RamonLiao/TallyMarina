@@ -16,7 +16,7 @@ import { getEvent } from '../../src/store/eventStore.js';
 import { DEMO_POLICY_SET, buildCoaMapping } from '../../src/http/policyConstants.js';
 
 const ENTITY = encodeURIComponent(TEST_ENTITY_ID);
-const PERIOD = '2026-Q2';
+const PERIOD = '2026-06';
 
 function seedLock(db: Parameters<typeof lockPeriod>[0]): void {
   lockPeriod(db, {
@@ -64,7 +64,7 @@ describe('locked period rejects postings (C1)', () => {
 
 /**
  * C2 (Task 9, trimmed scope): cockpit/lock require an explicit periodId (no silent
- * DEFAULT_PERIOD fallback), and decide derives its lock scope from the target event's
+ * default), and decide derives its lock scope from the target event's
  * OWN attributed period rather than a caller-supplied or default periodId.
  */
 describe('C2: explicit periodId required on cutoff-critical routes', () => {
@@ -87,13 +87,13 @@ describe('C2: explicit periodId required on cutoff-critical routes', () => {
   });
 
   it('decide derives its lock scope from the event\'s own period: locking the EVENT\'s period → 409 PERIOD_LOCKED', async () => {
-    // WHY: re-confirms (on top of the pre-existing DEFAULT_PERIOD-based test above) that
+    // WHY: re-confirms (on top of the pre-existing test above) that
     // the guard is keyed off ev.periodId, not a hardcoded constant — locking exactly the
     // event's own attributed period must block the decision.
     const app = await buildTestApp(true, needsReviewClient);
     await app.inject({ method: 'POST', url: `/entities/${ENTITY}/ingest`, payload: {} }); // → NEEDS_REVIEW
     const ev = getEvent(app._db, 'evt-001')!;
-    expect(ev.periodId).toBe(PERIOD); // fixture's eventTime attributes to 2026-Q2
+    expect(ev.periodId).toBe(PERIOD); // fixture's eventTime attributes to 2026-06
     seedLock(app._db);
     const r = await app.inject({
       method: 'POST', url: '/reviews/evt-001/decide',
@@ -111,7 +111,7 @@ describe('C2: explicit periodId required on cutoff-critical routes', () => {
     const ev = getEvent(app._db, 'evt-001')!;
     expect(ev.periodId).toBe(PERIOD);
     lockPeriod(app._db, {
-      entityId: TEST_ENTITY_ID, periodId: '2099-Q1',
+      entityId: TEST_ENTITY_ID, periodId: '2026-07',
       lightsSnapshot: '[]', lockedBy: 'test-controller', now: 1,
     });
     const r = await app.inject({

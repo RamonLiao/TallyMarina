@@ -40,15 +40,15 @@ describe('snapshot build is period-scoped (C2 Task 8)', () => {
   it('leafCount matches only the target period JE count, not the all-history total', () => {
     const db = openDb(':memory:');
     db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES (?, 'Acme', '0x1', '0x2', '0x3')").run(ENTITY);
-    // 2 JEs in Q1, 1 JE in Q2 — an all-history build would wrongly yield leafCount 3.
-    seedJe(db, 'j1', '2026-Q1');
-    seedJe(db, 'j2', '2026-Q1');
-    seedJe(db, 'j3', '2026-Q2');
+    // 2 JEs in May, 1 JE in June — an all-history build would wrongly yield leafCount 3.
+    seedJe(db, 'j1', '2026-05');
+    seedJe(db, 'j2', '2026-05');
+    seedJe(db, 'j3', '2026-06');
 
-    const q1 = buildForPeriod(db, '2026-Q1');
+    const q1 = buildForPeriod(db, '2026-05');
     expect(q1.auditSnapshot.leafCount).toBe(2);
 
-    const q2 = buildForPeriod(db, '2026-Q2');
+    const q2 = buildForPeriod(db, '2026-06');
     expect(q2.auditSnapshot.leafCount).toBe(1);
 
     // Sanity: confirms the fixture actually spans periods (guards against a

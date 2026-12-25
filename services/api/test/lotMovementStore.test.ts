@@ -3,19 +3,21 @@ import { openDb, type Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent } from '../src/store/eventStore.js';
 import { insertLotMovement, listLotMovements, foldRemainingLots, acquireLotSeq } from '../src/store/lotMovementStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 function mkDb(): Db {
   const db = openDb(':memory:');
   insertEntity(db, { id: 'e1', displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
-  insertEvent(db, { id: 'ev1', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-01-01T00:00:00Z' }) });
-  insertEvent(db, { id: 'ev2', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-02-01T00:00:00Z' }) });
-  insertEvent(db, { id: 'ev3', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-03-01T00:00:00Z' }) });
+  withPeriods(db, 'e1', { first: '2026-01' });
+  insertEvent(db, { id: 'ev1', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-01-01T00:00:00Z' }) }, Date.now());
+  insertEvent(db, { id: 'ev2', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-02-01T00:00:00Z' }) }, Date.now());
+  insertEvent(db, { id: 'ev3', entityId: 'e1', rawJson: JSON.stringify({ eventTime: '2026-03-01T00:00:00Z' }) }, Date.now());
   return db;
 }
 
 const row = (over: Partial<Parameters<typeof insertLotMovement>[1]> = {}) => ({
   id: 'lm-1', entityId: 'e1', eventId: 'ev1', jeId: null,
-  lotId: 'OPEN-ev1', lotSeq: '2026-01-01T00:00:00Z|ev1', periodId: '2026-Q1',
+  lotId: 'OPEN-ev1', lotSeq: '2026-01-01T00:00:00Z|ev1', periodId: '2026-01',
   coinType: '0x2::sui::SUI', wallet: '0xw1',
   deltaQtyMinor: '1000', deltaCostMinor: '500',
   costBasisMethod: 'FIFO', policySetVersion: 'demo-ps-1', idempotencyKey: 'k1', ...over,

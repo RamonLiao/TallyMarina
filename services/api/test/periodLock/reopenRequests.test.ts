@@ -7,6 +7,7 @@ import {
   approveReopenRequest, closeReopenRequest, countMembers, createReopenRequest, listReopenRequests,
 } from '../../src/periodLock/reopenRequests.js';
 import { ApiError, entityNotFound } from '../../src/http/errors.js';
+import { withPeriods } from '../helpers/periods.js';
 
 const A = { accountId: 'acc_a', email: 'a@x.test' };
 const B = { accountId: 'acc_b', email: 'b@x.test' };
@@ -16,6 +17,8 @@ let db: Db;
 beforeEach(() => {
   db = openDb(':memory:');
   db.prepare("INSERT INTO entities (id, display_name) VALUES ('e1', 'E1'), ('e2', 'E2')").run();
+  withPeriods(db, 'e1');
+  withPeriods(db, 'e2');
   for (const a of [A, B, C]) {
     db.prepare("INSERT INTO account (id, email, created_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')").run(a.accountId, a.email);
   }
@@ -29,15 +32,15 @@ const accept = (who: typeof A, now: number, entityId = 'e1') => {
   acceptInvitationsForEmail(db, who.accountId, who.email, now);
 };
 const lock = (now = 1000, entityId = 'e1') =>
-  lockPeriod(db, { entityId, periodId: 'P1', lightsSnapshot: '{}', lockedBy: A.email, now });
+  lockPeriod(db, { entityId, periodId: '2026-06', lightsSnapshot: '{}', lockedBy: A.email, now });
 const request = (actor = A, now = 2000, entityId = 'e1') => createReopenRequest(db, {
-  entityId, periodId: 'P1', reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot',
+  entityId, periodId: '2026-06', reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot',
   affectedAmountEstimate: '150000', actor, now,
 });
 const approve = (requestId: string, actor = B, now = 3000) => approveReopenRequest(db, { entityId: 'e1', requestId, actor, now });
 const close = (requestId: string, actor = A, now = 3000) => closeReopenRequest(db, { entityId: 'e1', requestId, actor, now });
-const period = () => getPeriodLock(db, 'e1', 'P1');
-const stored = () => listReopenRequests(db, 'e1', 'P1');
+const period = () => getPeriodLock(db, 'e1', '2026-06');
+const stored = () => listReopenRequests(db, 'e1', '2026-06');
 
 function refused(fn: () => unknown): { statusCode: number; code: string; message: string } {
   try { fn(); } catch (e) {
@@ -200,8 +203,8 @@ describe('reopen requests', () => {
       expect(refused(() => approve(id, A))).toEqual(notFound(id));
       expect(refused(() => close(id, A))).toEqual(notFound(id));
     }
-    expect(listReopenRequests(db, 'e2', 'P1')).toEqual([foreign]);
-    expect(getPeriodLock(db, 'e2', 'P1').status).toBe('LOCKED');
+    expect(listReopenRequests(db, 'e2', '2026-06')).toEqual([foreign]);
+    expect(getPeriodLock(db, 'e2', '2026-06').status).toBe('LOCKED');
   });
 
   // WHY: a period that is no longer locked must not leave the request marked APPROVED.
@@ -209,7 +212,7 @@ describe('reopen requests', () => {
     join(); lock();
     const r = request();
     reopenPeriod(db, {
-      entityId: 'e1', periodId: 'P1', restatementReason: 'x', reasonCode: 'OTHER', affectedAmountEstimate: null,
+      entityId: 'e1', periodId: '2026-06', restatementReason: 'x', reasonCode: 'OTHER', affectedAmountEstimate: null,
       requestedBy: A.email, approvedBy: B.email, separation: 'SEPARATED', reopenRequestId: 'ror_other', now: 2500,
     });
     expect(refused(() => approve(r.id))).toMatchObject({ statusCode: 409, code: 'ILLEGAL_TRANSITION' });

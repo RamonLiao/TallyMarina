@@ -20,7 +20,7 @@ function makeNegGasInput(args: { netQtyMinor: string; gasExpenseToDateMinor?: st
   return {
     runContext: {
       runId: 'run-neg-gas', entityId: 'ent', bookId: 'bk', periodId: '2026-06',
-      mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z',
+      mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01',
       gasExpenseToDateMinor: args.gasExpenseToDateMinor,
     },
     event: {

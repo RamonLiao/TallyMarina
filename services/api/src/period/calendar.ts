@@ -75,9 +75,23 @@ export function monthBounds(id: string, timezone: string): { startDate: string; 
   };
 }
 
+/** 'YYYY-MM-DD' naming a day that exists. Date rolls 02-30 over into March, so the day must read back as written. */
+export function isDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const ms = Date.parse(`${v}T00:00:00Z`);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === v;
+}
+
+/** Epoch ms of an ISO time that carries an offset and names a day that exists; anything else throws. */
+export function parseInstant(iso: string): number {
+  const ms = INSTANT.test(iso) && isDate(iso.slice(0, 10)) ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) throw new Error(`INVALID_INSTANT: ${iso}`);
+  return ms;
+}
+
 /** 'YYYY-MM-DD' in `timezone` at the instant (epoch ms, or an ISO string that carries an offset). */
 export function localDate(instant: string | number, timezone: string): string {
-  const ms = typeof instant === 'number' ? instant : INSTANT.test(instant) ? Date.parse(instant) : NaN;
+  const ms = typeof instant === 'number' ? instant : parseInstant(instant);
   if (!Number.isFinite(ms)) throw new Error(`INVALID_INSTANT: ${instant}`);
   return new Date(wallClock(ms, timezone)).toISOString().slice(0, 10);
 }

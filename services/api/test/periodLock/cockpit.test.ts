@@ -9,11 +9,13 @@ import { insertEntity } from '../../src/store/entityStore.js';
 import { registerTestAsset } from '../helpers/registerTestAsset.js';
 import { insertEvent, setAiSuggestion } from '../../src/store/eventStore.js';
 import { insertRun, insertValuation } from '../../src/store/revaluationStore.js';
+import { withPeriods } from '../helpers/periods.js';
 
 let db: Db;
 beforeEach(() => {
   db = openDb(':memory:');
   db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('e1','E1','0x1','0x2','0x3')").run();
+  withPeriods(db, 'e1');
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
@@ -22,7 +24,7 @@ beforeEach(() => {
 // WHY: Task 7 replaced the mock 'pricing' light with the real 'revaluation' light — the
 // mock light set shrinks to just 'export'. Confirms the swap didn't leave both around.
 it('export light is mock and never green; revaluation is real (no mock pricing light)', () => {
-  const v = buildCockpit(db, 'e1', '2026-Q2', 0.7);
+  const v = buildCockpit(db, 'e1', '2026-06', 0.7);
   const exp = v.lights.find((l) => l.key === 'export')!;
   const revaluation = v.lights.find((l) => l.key === 'revaluation')!;
   expect(exp.status).toBe('mock');
@@ -35,7 +37,7 @@ it('export light is mock and never green; revaluation is real (no mock pricing l
 // blocking light green — else "all green = closeable" overstates what was verified.
 it('closeable ignores mock lights', () => {
   // No events => completeness red (presence check fails) => not closeable.
-  const v = buildCockpit(db, 'e1', '2026-Q2', 0.7);
+  const v = buildCockpit(db, 'e1', '2026-06', 0.7);
   expect(v.closeable).toBe(false);
 });
 
@@ -53,9 +55,9 @@ it('JE light is red when trial balance does not net to zero', () => {
     { account: 'DigitalAssets', side: 'DEBIT', amountMinor: '50' },
     { account: 'StakingIncome', side: 'CREDIT', amountMinor: '50' },
     { account: 'DigitalAssets', side: 'DEBIT', amountMinor: '7' }] });
-  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j1','e1','ev1',?, 'k1','h1','2026-Q2')").run(balanced);
-  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j2','e1','ev1',?, 'k2','h2','2026-Q2')").run(skew);
-  const je = buildCockpit(db, 'e1', '2026-Q2', 0.7).lights.find((l) => l.key === 'je')!;
+  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j1','e1','ev1',?, 'k1','h1','2026-06')").run(balanced);
+  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j2','e1','ev1',?, 'k2','h2','2026-06')").run(skew);
+  const je = buildCockpit(db, 'e1', '2026-06', 0.7).lights.find((l) => l.key === 'je')!;
   expect(je.status).toBe('red');
 });
 
@@ -69,8 +71,8 @@ it('JE light is red for a balanced JE posted to an unknown-class account', () =>
   const je = JSON.stringify({ lines: [
     { account: 'NotInChartOfAccounts', side: 'DEBIT', amountMinor: '100' },
     { account: 'DigitalAssets', side: 'CREDIT', amountMinor: '100' }] });
-  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j-uc','e1','ev-uc',?, 'k-uc','h-uc','2026-Q2')").run(je);
-  const light = buildCockpit(db, 'e1', '2026-Q2', 0.7).lights.find((l) => l.key === 'je')!;
+  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j-uc','e1','ev-uc',?, 'k-uc','h-uc','2026-06')").run(je);
+  const light = buildCockpit(db, 'e1', '2026-06', 0.7).lights.find((l) => l.key === 'je')!;
   expect(light.status).toBe('red');
 });
 
@@ -81,8 +83,8 @@ it('JE light is green for balanced JEs on known-class accounts', () => {
   const je = JSON.stringify({ lines: [
     { account: 'DigitalAssets', side: 'DEBIT', amountMinor: '100' },
     { account: 'StakingIncome', side: 'CREDIT', amountMinor: '100' }] });
-  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j-ok','e1','ev-ok',?, 'k-ok','h-ok','2026-Q2')").run(je);
-  const light = buildCockpit(db, 'e1', '2026-Q2', 0.7).lights.find((l) => l.key === 'je')!;
+  db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash, period_id) VALUES ('j-ok','e1','ev-ok',?, 'k-ok','h-ok','2026-06')").run(je);
+  const light = buildCockpit(db, 'e1', '2026-06', 0.7).lights.find((l) => l.key === 'je')!;
   expect(light.status).toBe('green');
 });
 
@@ -96,7 +98,7 @@ it('JE light degrades to red (fail-closed), not a throw, when a JE has NULL peri
     { account: 'StakingIncome', side: 'CREDIT', amountMinor: '100' }] });
   db.prepare("INSERT INTO journal_entries (id, entity_id, event_id, je_json, idempotency_key, leaf_hash) VALUES ('j-np','e1','ev-np',?, 'k-np','h-np')").run(je);
   let cockpit: ReturnType<typeof buildCockpit>;
-  expect(() => { cockpit = buildCockpit(db, 'e1', '2026-Q2', 0.7); }).not.toThrow();
+  expect(() => { cockpit = buildCockpit(db, 'e1', '2026-06', 0.7); }).not.toThrow();
   expect(cockpit!.lights.find((l) => l.key === 'je')!.status).toBe('red');
 });
 
@@ -112,16 +114,16 @@ it('reconLight degrades to red (fail-closed) when an event has no wallet field',
 
   // Must not throw.
   let cockpit: ReturnType<typeof buildCockpit>;
-  expect(() => { cockpit = buildCockpit(db, 'e1', '2026-Q2', 0.7); }).not.toThrow();
+  expect(() => { cockpit = buildCockpit(db, 'e1', '2026-06', 0.7); }).not.toThrow();
   const recon = cockpit!.lights.find((l) => l.key === 'recon')!;
   expect(recon.status).toBe('red');
   expect(recon.real).toBe(true);
 });
 
 it('hasAnchoredSnapshotForPeriod is false for a different period', () => {
-  db.prepare("INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, supersedes_seq, status) VALUES ('s1','e1','2026-Q1','{}','h','r',1,NULL,'ANCHORED')").run();
-  expect(hasAnchoredSnapshotForPeriod(db, 'e1', '2026-Q1')).toBe(true);
-  expect(hasAnchoredSnapshotForPeriod(db, 'e1', '2026-Q2')).toBe(false);
+  db.prepare("INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, supersedes_seq, status) VALUES ('s1','e1','2026-05','{}','h','r',1,NULL,'ANCHORED')").run();
+  expect(hasAnchoredSnapshotForPeriod(db, 'e1', '2026-05')).toBe(true);
+  expect(hasAnchoredSnapshotForPeriod(db, 'e1', '2026-06')).toBe(false);
 });
 
 // Task 5 (spec §14 step 6, ruling 6): completeness light real化 — consumes buildRollForward's
@@ -130,11 +132,12 @@ it('hasAnchoredSnapshotForPeriod is false for a different period', () => {
 // ASU 2023-08 flags goes through the policy-set PATCH route.
 describe('completeness light (Task 5): real via buildRollForward', () => {
   const SUI = '0x2::sui::SUI';
-  const Q2 = '2026-Q2';
+  const JUN = '2026-06';
 
   async function freshApp(entityId: string): Promise<FastifyInstance & { _db: Db }> {
     const app = await buildTestApp(false);
     insertEntity(app._db, { id: entityId, displayName: 'X', chainObjectId: '0xc', originalPackageId: '0xp' });
+    withPeriods(app._db, entityId);
     addTestMember(app._db, entityId);
     registerTestAsset(app._db, entityId, SUI, 0);
     return app;
@@ -145,12 +148,12 @@ describe('completeness light (Task 5): real via buildRollForward', () => {
       id: 'open-sui', entityId, rawJson: JSON.stringify({
         schemaVersion: 'v1', eventId: 'open-sui', eventType: 'OPENING_LOT', eventGroupId: null,
         entityId, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-        assetDecimals: 0, quantityMinor: '100', eventTime: '2026-04-01T00:00:00Z',
+        assetDecimals: 0, quantityMinor: '100', eventTime: '2026-06-01T00:00:00Z',
         economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '100000',
         considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
         rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0,
       }),
-    });
+    }, Date.now());
     setAiSuggestion(db, 'open-sui', {
       aiEventType: 'OPENING_LOT', aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
     });
@@ -178,24 +181,24 @@ describe('completeness light (Task 5): real via buildRollForward', () => {
     const E = 'e-completeness-red';
     const app = await freshApp(E);
     seedOpeningLot(app._db, E);
-    await runRules(app, E, Q2);
+    await runRules(app, E, JUN);
     await adoptAsu(app, E);
 
     const lotRow = app._db.prepare('SELECT lot_id FROM lot_movement WHERE entity_id = ? AND coin_type = ?')
       .get(E, SUI) as { lot_id: string };
     const run = insertRun(app._db, {
-      entityId: E, periodId: Q2, priceSetHash: 'ph', lotSetHash: 'lh', policySetVersion: '1',
+      entityId: E, periodId: JUN, priceSetHash: 'ph', lotSetHash: 'lh', policySetVersion: '1',
       accountingStandard: 'US_GAAP', reversalOfRunId: null,
     });
     // je_id: null — the revaluation delta is recorded in lot_valuation but was NEVER posted as
     // a journal entry (the failure mode the brief calls "该期無 posted 重估 JE").
     insertValuation(app._db, {
-      entityId: E, lotId: lotRow.lot_id, periodId: Q2, runId: run.id, seq: 1, basis: 'GAAP_FV',
+      entityId: E, lotId: lotRow.lot_id, periodId: JUN, runId: run.id, seq: 1, basis: 'GAAP_FV',
       qtyMinor: '100', priorCarryingMinor: '100000', currentValueMinor: '120000', deltaMinor: '20000',
       pricePointId: null, jeId: null, reason: 'REVALUE', policySetVersion: '1', supersededBy: null,
     });
 
-    const completeness = buildCockpit(app._db, E, Q2, 0.7).lights.find((l) => l.key === 'completeness')!;
+    const completeness = buildCockpit(app._db, E, JUN, 0.7).lights.find((l) => l.key === 'completeness')!;
     expect(completeness.status).toBe('red');
     expect(completeness.real).toBe(true);
   });
@@ -208,10 +211,10 @@ describe('completeness light (Task 5): real via buildRollForward', () => {
     const E = 'e-completeness-ifrs';
     const app = await freshApp(E);
     seedOpeningLot(app._db, E);
-    await runRules(app, E, Q2);
+    await runRules(app, E, JUN);
     // default seeded policy is IFRS — no PATCH needed.
 
-    const completeness = buildCockpit(app._db, E, Q2, 0.7).lights.find((l) => l.key === 'completeness')!;
+    const completeness = buildCockpit(app._db, E, JUN, 0.7).lights.find((l) => l.key === 'completeness')!;
     expect(completeness.status).toBe('green');
     expect(completeness.real).toBe(true);
     expect(completeness.note).toBe('N/A — ASU 2023-08 roll-forward does not apply under IFRS');
@@ -224,15 +227,15 @@ describe('completeness light (Task 5): real via buildRollForward', () => {
     const E = 'e-completeness-green';
     const app = await freshApp(E);
     seedOpeningLot(app._db, E);
-    await runRules(app, E, Q2);
+    await runRules(app, E, JUN);
     await adoptAsu(app, E);
 
     const priceR = await app.inject({ method: 'POST', url: `/entities/${E}/prices`, payload: { coinType: SUI, asOf: '2026-06-30', price: '12.00' } });
     expect(priceR.statusCode).toBe(201);
-    const revalR = await app.inject({ method: 'POST', url: `/entities/${E}/revaluation/run`, payload: { periodId: Q2 } });
+    const revalR = await app.inject({ method: 'POST', url: `/entities/${E}/revaluation/run`, payload: { periodId: JUN } });
     expect(revalR.statusCode).toBe(201);
 
-    const completeness = buildCockpit(app._db, E, Q2, 0.7).lights.find((l) => l.key === 'completeness')!;
+    const completeness = buildCockpit(app._db, E, JUN, 0.7).lights.find((l) => l.key === 'completeness')!;
     expect(completeness.status).toBe('green');
     expect(completeness.real).toBe(true);
   });

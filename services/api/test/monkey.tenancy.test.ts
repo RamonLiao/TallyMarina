@@ -579,12 +579,12 @@ describe('monkey: hostile ids in entity-scoped paths', () => {
     ['GET', `/entities/${id}/members`], ['POST', `/entities/${id}/invitations`, { email: 'z@x.test' }], ['DELETE', `/entities/${id}/invitations/x`],
     ['DELETE', `/entities/${id}/members/x`], ['GET', `/entities/${id}/addresses`], ['POST', `/entities/${id}/addresses`, { address: '0x1' }],
     ['DELETE', `/entities/${id}/addresses/x`], ['GET', `/entities/${id}/journal`], ['GET', `/onboarding/${id}`], ['POST', `/entities/${id}/ingest`, {}],
-    ['POST', `/entities/${id}/period/lock`, { periodId: '2026-Q2' }], ['GET', `/entities/${id}/period/reopen-requests?periodId=2026-Q2`],
-    ['POST', `/entities/${id}/period/reopen-requests`, { periodId: '2026-Q2', restatementReason: 'x', reasonCode: 'ERROR_CORRECTION' }],
+    ['POST', `/entities/${id}/period/lock`, { periodId: '2026-06' }], ['GET', `/entities/${id}/period/reopen-requests?periodId=2026-06`],
+    ['POST', `/entities/${id}/period/reopen-requests`, { periodId: '2026-06', restatementReason: 'x', reasonCode: 'ERROR_CORRECTION' }],
     ['POST', `/entities/${id}/period/reopen-requests/${id}/approve`], ['POST', `/entities/${id}/period/reopen-requests/${id}/close`],
     ['POST', `/events/${id}/classify`, {}], ['POST', `/reviews/${id}/decide`, { finalEventType: 'X', finalPurpose: 'Y' }], ['POST', `/triage/proposals/${id}/accept`, {}],
     ['POST', `/triage/proposals/${id}/reject`, {}], ['POST', `/exceptions/${id}/disposition`, { state: 'resolved', reasonCode: 'RECLASSIFIED' }],
-    ['POST', `/entities/${id}/recon-breaks/${id}/disposition`, { state: 'resolved', reasonCode: 'error' }], ['GET', `/entities/${id}/trial-balance?periodId=2026-Q2`],
+    ['POST', `/entities/${id}/recon-breaks/${id}/disposition`, { state: 'resolved', reasonCode: 'error' }], ['GET', `/entities/${id}/trial-balance?periodId=2026-06`],
   ];
 
   it.each(HOSTILE)('%s as the company id: every entity-scoped route (also as a signed prepare) answers 400 or 404, never 5xx, and changes nothing', async (_n, id) => {
@@ -616,10 +616,10 @@ describe('monkey: hostile ids in entity-scoped paths', () => {
 
   it("another company's real event and proposal ids are answered exactly like ids that do not exist; nothing of theirs changes", async () => {
     app._db.prepare(
-      "INSERT INTO events (id, entity_id, raw_json, ai_event_type, ai_confidence, ai_reasoning, status, period_id) VALUES ('ev-theirs', ?, ?, 'DIGITAL_ASSET_RECEIPT', 0.4, 'unsure', 'NEEDS_REVIEW', '2026-Q2')",
+      "INSERT INTO events (id, entity_id, raw_json, ai_event_type, ai_confidence, ai_reasoning, status, period_id) VALUES ('ev-theirs', ?, ?, 'DIGITAL_ASSET_RECEIPT', 0.4, 'unsure', 'NEEDS_REVIEW', '2026-06')",
     ).run(theirs.id, JSON.stringify({ eventType: 'DIGITAL_ASSET_RECEIPT', amount: '100', entityId: theirs.id }));
     const prop = insertProposal(app._db, {
-      exceptionId: 'CLASSIFY_REVIEW:ev-theirs', eventId: 'ev-theirs', entityId: theirs.id, periodId: '2026-Q2', action: 'deferred', reasonCode: 'PENDING_DOC',
+      exceptionId: 'CLASSIFY_REVIEW:ev-theirs', eventId: 'ev-theirs', entityId: theirs.id, periodId: '2026-06', action: 'deferred', reasonCode: 'PENDING_DOC',
       reasonNote: null, rationale: 'r', confidence: 0.8, model: 'm', createdAt: 1,
     }).id;
     const before = dump(app._db); const ch = n('SELECT COUNT(*) AS n FROM auth_challenge');

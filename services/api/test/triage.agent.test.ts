@@ -11,7 +11,7 @@ import { validateProposal, runTriageOnce } from '../src/triage/agent.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 
 // NEEDS_REVIEW event → CLASSIFY_REVIEW exception in collectExceptions.
 function seedReviewEvent(db: Db, id: string, amount = '100') {

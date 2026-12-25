@@ -6,6 +6,7 @@ import { openDb } from '../src/store/db.js';
 import { insertAssetIfAbsent } from '../src/assets/store.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { ingestEvent, AssetGateError } from '../src/http/ingestEvent.js';
+import { withPeriods } from './helpers/periods.js';
 
 const tmpDirs: string[] = [];
 function freshDb() {
@@ -13,13 +14,14 @@ function freshDb() {
   const db = openDb(join(dir, 'test.db'));
   db.prepare(`INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id)
               VALUES ('e1','E1','0xc','0xcap','0xpkg')`).run();
+  withPeriods(db, 'e1');
   return db;
 }
 afterEach(() => { while (tmpDirs.length) rmSync(tmpDirs.pop()!, { recursive: true, force: true }); });
 
 const SUI_LONG = '0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI';
 const evt = (over: Record<string, unknown> = {}) => JSON.stringify({
-  eventTime: '2026-04-10T00:00:00Z', coinType: '0x2::sui::SUI', assetDecimals: 9, quantityMinor: '1000000000', ...over,
+  eventTime: '2026-06-10T00:00:00Z', coinType: '0x2::sui::SUI', assetDecimals: 9, quantityMinor: '1000000000', ...over,
 });
 
 function register(db: ReturnType<typeof freshDb>, decimals: number) {
@@ -49,17 +51,17 @@ function rejectReasons(db: ReturnType<typeof freshDb>): string[] {
 describe('ingest asset gate', () => {
   it('accepts an event whose assetDecimals matches the registry', () => {
     const db = freshDb(); register(db, 9);
-    expect(() => ingestEvent(db, 'e1', evt())).not.toThrow();
+    expect(() => ingestEvent(db, 'e1', evt(), Date.now())).not.toThrow();
   });
 
   it('matches across the short and long coinType forms', () => {
     const db = freshDb(); register(db, 9);
-    expect(() => ingestEvent(db, 'e1', evt({ coinType: SUI_LONG }))).not.toThrow();
+    expect(() => ingestEvent(db, 'e1', evt({ coinType: SUI_LONG }), Date.now())).not.toThrow();
   });
 
   it('rejects an unregistered asset and logs the rejection', () => {
     const db = freshDb();
-    expect(() => ingestEvent(db, 'e1', evt())).toThrow(AssetGateError);
+    expect(() => ingestEvent(db, 'e1', evt(), Date.now())).toThrow(AssetGateError);
     expect(rejectReasons(db)).toContain('ASSET_NOT_REGISTERED');
   });
 
@@ -67,26 +69,26 @@ describe('ingest asset gate', () => {
     // WHY: this value feeds mulUnitPrice -> cost basis -> JE -> leaf -> merkle root -> chain.
     // Two events for one coinType with different scales would anchor an incoherent ledger.
     const db = freshDb(); register(db, 9);
-    expect(() => ingestEvent(db, 'e1', evt({ assetDecimals: 6 }))).toThrow(/ASSET_DECIMALS_MISMATCH/);
+    expect(() => ingestEvent(db, 'e1', evt({ assetDecimals: 6 }), Date.now())).toThrow(/ASSET_DECIMALS_MISMATCH/);
     expect(rejectReasons(db)).toContain('ASSET_DECIMALS_MISMATCH');
   });
 
   it('rejects assetDecimals without a coinType as structurally incoherent', () => {
     const db = freshDb();
-    const raw = JSON.stringify({ eventTime: '2026-04-10T00:00:00Z', assetDecimals: 9 });
-    expect(() => ingestEvent(db, 'e1', raw)).toThrow(/ASSET_DECIMALS_WITHOUT_COIN_TYPE/);
+    const raw = JSON.stringify({ eventTime: '2026-06-10T00:00:00Z', assetDecimals: 9 });
+    expect(() => ingestEvent(db, 'e1', raw, Date.now())).toThrow(/ASSET_DECIMALS_WITHOUT_COIN_TYPE/);
   });
 
   it('lets a coinType-free event through untouched', () => {
     // WHY: fiat and gas events have no asset scale to check.
     const db = freshDb();
-    const raw = JSON.stringify({ eventTime: '2026-04-10T00:00:00Z', amountMinor: '100' });
-    expect(() => ingestEvent(db, 'e1', raw)).not.toThrow();
+    const raw = JSON.stringify({ eventTime: '2026-06-10T00:00:00Z', amountMinor: '100' });
+    expect(() => ingestEvent(db, 'e1', raw, Date.now())).not.toThrow();
   });
 
   it('does not insert the event when the gate rejects it', () => {
     const db = freshDb();
-    try { ingestEvent(db, 'e1', evt()); } catch { /* expected */ }
+    try { ingestEvent(db, 'e1', evt(), Date.now()); } catch { /* expected */ }
     expect((db.prepare(`SELECT COUNT(*) n FROM events`).get() as { n: number }).n).toBe(0);
   });
 });
@@ -101,7 +103,7 @@ describe('ingest asset gate — consideration (buy) leg', () => {
     // WHY: an unregistered buy-leg coinType has no known scale; posting it anchors an
     // arbitrary cost basis. Sold leg is legal here, so nothing but the buy-leg check stops it.
     const db = freshDb(); register(db, 9); // SUI@9 registered; USDC deliberately NOT registered
-    expect(() => ingestEvent(db, 'e1', swap())).toThrow(AssetGateError);
+    expect(() => ingestEvent(db, 'e1', swap(), Date.now())).toThrow(AssetGateError);
     expect(rejectReasons(db)).toContain('CONSIDERATION_ASSET_NOT_REGISTERED');
   });
 
@@ -109,7 +111,7 @@ describe('ingest asset gate — consideration (buy) leg', () => {
     // WHY: considerationDecimals divides fair value; a claimed 2 against a registered 6 rescales
     // the anchored cost basis by 10^4. This is defect A applied to the buy leg.
     const db = freshDb(); register(db, 9); registerCoin(db, USDC, 6, 'USDC');
-    expect(() => ingestEvent(db, 'e1', swap({ considerationDecimals: 2 }))).toThrow(/CONSIDERATION_DECIMALS_MISMATCH/);
+    expect(() => ingestEvent(db, 'e1', swap({ considerationDecimals: 2 }), Date.now())).toThrow(/CONSIDERATION_DECIMALS_MISMATCH/);
     expect(rejectReasons(db)).toContain('CONSIDERATION_DECIMALS_MISMATCH');
   });
 
@@ -117,14 +119,14 @@ describe('ingest asset gate — consideration (buy) leg', () => {
     // WHY: a buy-leg scale with no buy-leg coinType is meaningless — symmetric to the sold leg's
     // ASSET_DECIMALS_WITHOUT_COIN_TYPE. Never let a dangling scale reach valuation.
     const db = freshDb(); register(db, 9);
-    expect(() => ingestEvent(db, 'e1', swap({ considerationAsset: null, considerationDecimals: 6 })))
+    expect(() => ingestEvent(db, 'e1', swap({ considerationAsset: null, considerationDecimals: 6 }), Date.now()))
       .toThrow(/CONSIDERATION_DECIMALS_WITHOUT_COIN_TYPE/);
   });
 
   it('accepts a swap whose consideration asset is registered at the matching scale', () => {
     // WHY: the positive control — a correct buy leg must pass, or the gate is just a wall.
     const db = freshDb(); register(db, 9); registerCoin(db, USDC, 6, 'USDC');
-    expect(() => ingestEvent(db, 'e1', swap())).not.toThrow();
+    expect(() => ingestEvent(db, 'e1', swap(), Date.now())).not.toThrow();
   });
 
   it('lets a non-swap event with null consideration fields through untouched', () => {
@@ -133,7 +135,7 @@ describe('ingest asset gate — consideration (buy) leg', () => {
     // real leg and reject legitimate traffic.
     const db = freshDb(); register(db, 9);
     const raw = evt({ considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null });
-    expect(() => ingestEvent(db, 'e1', raw)).not.toThrow();
+    expect(() => ingestEvent(db, 'e1', raw, Date.now())).not.toThrow();
   });
 
   // The two cases a controller ran by hand and watched POST when they should have been REJECTed.
@@ -141,12 +143,12 @@ describe('ingest asset gate — consideration (buy) leg', () => {
   describe('controller-reproduced bypasses (must now REJECT)', () => {
     it('blocks: sold SUI@9 legal, consideration decimals 2 vs registered 6', () => {
       const db = freshDb(); register(db, 9); registerCoin(db, USDC, 6, 'USDC');
-      expect(() => ingestEvent(db, 'e1', swap({ considerationDecimals: 2 }))).toThrow(/CONSIDERATION_DECIMALS_MISMATCH/);
+      expect(() => ingestEvent(db, 'e1', swap({ considerationDecimals: 2 }), Date.now())).toThrow(/CONSIDERATION_DECIMALS_MISMATCH/);
     });
 
     it('blocks: consideration = unregistered 0xdead::x::X fake coin', () => {
       const db = freshDb(); register(db, 9);
-      expect(() => ingestEvent(db, 'e1', swap({ considerationAsset: '0xdead::x::X', considerationDecimals: 6 })))
+      expect(() => ingestEvent(db, 'e1', swap({ considerationAsset: '0xdead::x::X', considerationDecimals: 6 }), Date.now()))
         .toThrow(/CONSIDERATION_ASSET_NOT_REGISTERED/);
     });
   });

@@ -5,9 +5,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertSnapshot, setSnapshotStatus } from '../src/store/snapshotStore.js';
 import { deriveAnchorStaleness } from '../src/periodLock/anchorStaleness.js';
 import { insertJournalRow } from './helpers/journal.js'; // thin helper: insert a JE row for (entity,period)
+import { withPeriods } from './helpers/periods.js';
 
-const E = 'ent-1', P = '2026-Q2';
-function seed(db: Db) { insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' }); }
+const E = 'ent-1', P = '2026-06';
+function seed(db: Db) { insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' }); withPeriods(db, E); }
 // snapRoot: compute the buildMerkle root of the current journal so tests match reality.
 
 describe('deriveAnchorStaleness', () => {

@@ -31,8 +31,8 @@
  * (§11.2's fixed six columns have no reclass column; folding releaseRemoved into disposals, i.e.
  * carrying-based disposals, is the least-distorting choice — dumping it into losses would
  * mischaracterize an already-recognized valuation transfer as a fresh loss). Candidate
- * A-missing-reclass (the strawman) over-states by a period-specific residual (Q2 +10000,
- * Q3 +45000) because it subtracts disposals at cost while ALSO adding the realized reclass as a
+ * A-missing-reclass (the strawman) over-states by a period-specific residual (JUN +10000,
+ * JUL +45000) because it subtracts disposals at cost while ALSO adding the realized reclass as a
  * gain, counting the released valuation twice. B is the formula Task 3 must implement.
  *
  * The identities B==closing and A-with-reclass==closing are, by construction, ALGEBRAIC
@@ -51,20 +51,20 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
-import { periodCutoff } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
-const Q2 = '2026-Q2';
-const Q3 = '2026-Q3';
+const JUN = '2026-06';
+const JUL = '2026-07';
 
 interface RawOver { [k: string]: unknown }
 function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'open-sui', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '100000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -81,7 +81,7 @@ function swap(over: RawOver = {}): RawOver {
   };
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, { aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO' });
 }
 async function runRules(app: FastifyInstance, periodId: string): Promise<void> {
@@ -104,12 +104,12 @@ interface Lv { period: string; reason: string; delta: bigint; pnl: bigint | null
 // DigitalAssets GL balance for one coin, restricted to JEs whose period is at/ before P
 // (identity ②: closingFV must tie the SUI-scoped DigitalAssets closing balance).
 function daBalanceThrough(db: Db, coin: string, targetPeriod: string): bigint {
-  const target = periodCutoff(targetPeriod);
+  const target = targetPeriod;
   const rows = db.prepare('SELECT je_json AS j, period_id AS p FROM journal_entries WHERE entity_id = ?')
     .all(E) as Array<{ j: string; p: string }>;
   let bal = 0n;
   for (const r of rows) {
-    if (periodCutoff(r.p) > target) continue;
+    if (r.p > target) continue;
     const je = JSON.parse(r.j) as { status?: string; lines: Array<{ account: string; side: string; amountMinor: string; origCoinType?: string | null }> };
     if (je.status === 'VOIDED') continue;
     for (const l of je.lines) {
@@ -136,9 +136,9 @@ interface RollTerms {
 // (continuity) and OPENING_LOT is an ADDITION in its own period (it must be, or the adoption
 // period's identity leaks the opening cost — see memo §Finding 2).
 function rollTerms(P: string, movements: Mv[], valsLive: Lv[]): RollTerms {
-  const cut = periodCutoff(P);
-  const upTo = (per: string): boolean => periodCutoff(per) <= cut;
-  const before = (per: string): boolean => periodCutoff(per) < cut;
+  const cut = P;
+  const upTo = (per: string): boolean => per <= cut;
+  const before = (per: string): boolean => per < cut;
   const inP = (per: string): boolean => per === P;
 
   const openingFV = sum(movements.filter((m) => before(m.period)), (m) => m.deltaCost)
@@ -180,38 +180,39 @@ function rollTerms(P: string, movements: Mv[], valsLive: Lv[]): RollTerms {
 
 async function seedTwoPeriodScenario(app: FastifyInstance & { _db: Db }): Promise<void> {
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 0);
   registerTestAsset(app._db, E, USDC, 0);
 
-  // ---- Q2: opening lot A (100 SUI, cost 100000) ----
+  // ---- JUN: opening lot A (100 SUI, cost 100000) ----
   seedAuto(app._db, 'open-sui', opening());
-  await runRules(app, Q2);
+  await runRules(app, JUN);
   const pol = await app.inject({ method: 'PATCH', url: '/policy/policy-set', payload: { entity: E, actor: 'cpa', reason: 'adopt ASU 2023-08', changes: { accountingStandard: 'US_GAAP', asu202308Applies: { [SUI]: true } } } });
   expect(pol.statusCode).toBe(200);
   await postPriceAt(app, SUI, '2026-06-30', '12.00');   // transition: OPENING_FV +20000 (equity, seq-0)
-  await runReval(app, Q2);
+  await runReval(app, JUN);
   await postPriceAt(app, SUI, '2026-06-30', '14.00');   // period reval R1 +20000 (P&L)
-  await runReval(app, Q2);
+  await runReval(app, JUN);
   // Partial disposal #1 (50 of 100 SUI) → release −20000 (pnl −10000).
   await postPriceAt(app, USDC, '2026-06-15', '0.01');
   seedAuto(app._db, 'swp1', swap());
-  await runRules(app, Q2);
-  // Rerun @ corrected 16.00 → R1 superseded + reversed, fresh R3 +30000. Q2 closing = 80000.
+  await runRules(app, JUN);
+  // Rerun @ corrected 16.00 → R1 superseded + reversed, fresh R3 +30000. JUN closing = 80000.
   await postPriceAt(app, USDC, '2026-06-30', '0.01');
   await postPriceAt(app, SUI, '2026-06-30', '16.00');
-  await runReval(app, Q2);
+  await runReval(app, JUN);
 
-  // ---- Q3: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
-  seedAuto(app._db, 'open-sui-2', opening({ eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-08-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
-  await runRules(app, Q3);
-  await postPriceAt(app, SUI, '2026-09-30', '20.00');   // reval both lots @ Q3 cutoff: A +20000, B +30000
-  await postPriceAt(app, USDC, '2026-09-30', '0.01');
-  await runReval(app, Q3);
+  // ---- JUL: acquire lot B (30 SUI, cost 30000), cross-period reval, second disposal ----
+  seedAuto(app._db, 'open-sui-2', opening({ eventId: 'open-sui-2', quantityMinor: '30', openingCostMinor: '30000', eventTime: '2026-07-01T00:00:00Z', txDigest: 'DIG2', rawPayloadHash: 'beef2', eventIndex: 1 }));
+  await runRules(app, JUL);
+  await postPriceAt(app, SUI, '2026-07-31', '20.00');   // reval both lots @ JUL cutoff: A +20000, B +30000
+  await postPriceAt(app, USDC, '2026-07-31', '0.01');
+  await runReval(app, JUL);
   // Second disposal (25 of remaining 50 SUI, lot A via FIFO) → release −25000 (pnl −20000).
-  await postPriceAt(app, USDC, '2026-08-15', '0.01');
-  seedAuto(app._db, 'swp2', swap({ eventId: 'swp2', quantityMinor: '25', considerationQtyMinor: '40000', eventTime: '2026-08-15T00:00:00Z', txDigest: 'DIGSWP2', rawPayloadHash: 'swphash2' }));
-  await runRules(app, Q3);
+  await postPriceAt(app, USDC, '2026-07-15', '0.01');
+  seedAuto(app._db, 'swp2', swap({ eventId: 'swp2', quantityMinor: '25', considerationQtyMinor: '40000', eventTime: '2026-07-15T00:00:00Z', txDigest: 'DIGSWP2', rawPayloadHash: 'swphash2' }));
+  await runRules(app, JUL);
 }
 
 // Read SUI-scoped movements and LIVE valuations (superseded_by IS NULL) straight from the stores.
@@ -236,14 +237,14 @@ describe('roll-forward identity derivation (real revaluation scenario, pins Task
     await seedTwoPeriodScenario(app);
     const { movements, valsLive } = readSuiRows(app._db);
 
-    const q2 = rollTerms(Q2, movements, valsLive);
-    const q3 = rollTerms(Q3, movements, valsLive);
+    const q2 = rollTerms(JUN, movements, valsLive);
+    const q3 = rollTerms(JUL, movements, valsLive);
 
     // --- FIXED anchors: break if any scenario amount changes (non-vacuity guard) ---
     expect(q2.closingFV).toBe(80000n);
     expect(q3.closingFV).toBe(110000n);
     expect(q2.openingFV).toBe(0n);                 // adoption period starts at zero
-    expect(q3.openingFV).toBe(80000n);             // == Q2 closing (roll-forward continuity)
+    expect(q3.openingFV).toBe(80000n);             // == JUN closing (roll-forward continuity)
 
     // --- Candidate B: EXACT zero residual, both periods (this is the pinned identity) ---
     expect(q2.candidateB).toBe(q2.closingFV);
@@ -273,7 +274,7 @@ describe('roll-forward identity derivation (real revaluation scenario, pins Task
     expect(q3).toMatchObject({ additionsCost: 30000n, disposalsCost: 25000n, disposalsCarrying: 50000n, gainsB: 50000n, unrealizedA: 50000n, realizedReclass: 20000n });
 
     // --- Identity ②: closingFV ties the SUI-scoped DigitalAssets GL balance at each period ---
-    expect(q2.closingFV).toBe(daBalanceThrough(app._db, SUI, Q2));
-    expect(q3.closingFV).toBe(daBalanceThrough(app._db, SUI, Q3));
+    expect(q2.closingFV).toBe(daBalanceThrough(app._db, SUI, JUN));
+    expect(q3.closingFV).toBe(daBalanceThrough(app._db, SUI, JUL));
   });
 });

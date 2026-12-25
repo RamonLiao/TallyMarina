@@ -37,9 +37,10 @@ import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const ASOF = '2026-06-30';
 const SUI = '0x2::sui::SUI';
 const USDC = '0xbeef::usdc::USDC';
@@ -49,7 +50,7 @@ function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '500000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -59,6 +60,7 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 9);
   registerTestAsset(app._db, E, USDC, 6);
@@ -66,7 +68,7 @@ async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
 }
 
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -83,7 +85,7 @@ async function seedTwoCoinLots(app: FastifyInstance & { _db: Db }): Promise<void
   seedAuto(app._db, 'open-sui', opening({ eventId: 'open-sui' }));
   seedAuto(app._db, 'open-usdc', opening({
     eventId: 'open-usdc', coinType: USDC, assetDecimals: 6, quantityMinor: '2000000',
-    openingCostMinor: '200', txDigest: 'DIGUSDC', eventTime: '2026-04-02T00:00:00Z',
+    openingCostMinor: '200', txDigest: 'DIGUSDC', eventTime: '2026-06-02T00:00:00Z',
   }));
   const r = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
   expect(r.statusCode).toBe(200);

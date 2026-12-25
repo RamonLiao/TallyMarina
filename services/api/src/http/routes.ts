@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../store/db.js';
 import type { ApiConfig } from '../config.js';
@@ -27,6 +27,7 @@ import {
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
 import { insertLotMovement, acquireLotSeq } from '../store/lotMovementStore.js';
 import { listPeriods } from '../store/periodQuery.js';
+import { activePeriodId, ensurePeriods, getPeriodSettings, periodHoldingDate, requirePeriod } from '../period/store.js';
 import { getSnapshot, hasAnchoredSnapshot, getLatestSnapshot, getLatestSnapshotSeq } from '../store/snapshotStore.js';
 import { collectExceptions } from '../exceptions/collect.js';
 import { applyDisposition, blocksClose } from '../exceptions/disposition.js';
@@ -47,7 +48,7 @@ import { classifyEvent } from '../ai/classify.js';
 import { reviewCopilot } from '../ai/copilot.js';
 import { buildRuleInput } from './buildRuleInput.js';
 import { lotsForEvent } from './lotsForEvent.js';
-import { pricesForEvent } from './pricesForEvent.js';
+import { eventDateOf, pricesForEvent } from './pricesForEvent.js';
 import type { PricePoint } from '../deps/rulesEngine.js';
 import { buildLotsDTO } from '../lots/dto.js';
 import { evaluate, buildMerkle, leafHash, inclusionProof, eventTypeSchema, type JournalEntry } from '../deps/rulesEngine.js';
@@ -70,15 +71,13 @@ import { getProposal, listProposals, decideProposal, revertAcceptedToStale, mark
 import { makeTriageRunner, type TriageRunner } from '../triage/scheduler.js';
 import type { MemoryClient, MemoryRecord } from '../triage/memory/types.js';
 import { amountBand } from '../triage/memory/format.js';
-import { ingestEvent, PeriodLockedError, AssetGateError } from './ingestEvent.js';
+import { ingestEvent, openingLotNotInFirstPeriod, PeriodLockedError, AssetGateError } from './ingestEvent.js';
 import type { SuiGrpcClient } from '@mysten/sui/grpc';
 import { registerAsset, correctAsset, RegisterError, makeGrpcCoinInfoFetcher } from '../assets/register.js';
 import { listAssets } from '../assets/store.js';
 import { getAssetDecimals } from '../assets/registry.js';
 import { canonicalCoinType, CoinTypeError } from '../assets/normalize.js';
-import {
-  insertPricePoint, latestPricesAt, listPriceHistory, periodOfDate, periodCutoff,
-} from '../store/pricePointStore.js';
+import { insertPricePoint, latestPricesAt, listPriceHistory } from '../store/pricePointStore.js';
 import { previewRun, executeRun, basisOf } from '../revaluation/orchestrate.js';
 import { RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis } from '../store/revaluationStore.js';
 
@@ -121,14 +120,6 @@ function eventDTO(e: EventRow) {
   };
 }
 
-export const DEFAULT_PERIOD = '2026-Q2';
-
-// Target of the period lock approval: the body's periodId. The handler refuses an absent one, so the default only shapes its prepare.
-const periodTarget = (r: { body?: unknown }): string => {
-  const id = (r.body as { periodId?: unknown } | null | undefined)?.periodId;
-  return `period:${typeof id === 'string' && id.length > 0 ? id : DEFAULT_PERIOD}`;
-};
-
 // Key-canonicalized deep-equal stringify for the policy-set NO_CHANGE guard: a client resending
 // the same asu202308Applies map with reordered keys must compare equal (spec: no-effective-change
 // -> 409, never an empty version). Only sorts object keys, never touches array order — Task 5's
@@ -141,8 +132,8 @@ function canonical(v: unknown): string {
   ));
 }
 
-// Events have no eventTime column — it lives in rawJson (same source deriveEventPeriod
-// parses). insertEvent already gated it as a valid time, so absence here is corruption.
+// Events have no eventTime column — it lives in rawJson. insertEvent already
+// stored it as a valid UTC time, so absence here is corruption.
 function eventTimeOf(ev: EventRow): string {
   const t = (JSON.parse(ev.rawJson) as { eventTime?: unknown }).eventTime;
   if (typeof t !== 'string' || t.length === 0) {
@@ -272,6 +263,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     throw new Error('registerRoutes requires installAccessControl(app, ...) to run first (use buildApp)');
   }
   const { db, cfg, memory } = deps;
+  // The signed target of a period lock. It runs before the challenge is written, so a period the company does not have
+  // never gets a statement to sign.
+  const periodInBody = (r: FastifyRequest): string =>
+    requirePeriod(db, r.entityId!, optStr((r.body as { periodId?: unknown } | null | undefined)?.periodId, 'periodId')).periodId;
+  const periodTarget = (r: FastifyRequest): string => `period:${periodInBody(r)}`;
   const triage = deps.triageRunner ?? makeTriageRunner({ db, cfg, client: deps.copilotClient, memory });
 
   function buildRecordFromLive(
@@ -338,7 +334,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     return {
       policySet: toResolvedPolicySet(doc, true),          // legacy DTO shape (periodOpen was always true here)
       coaMapping: { rules, defaultAccount: null, version: coaVersion, ruleVersion },
-      periodId: DEFAULT_PERIOD,
+      periodId: activePeriodId(db, entityId, deps.auth.now()),
       policyDoc: doc, policyVersion, coaVersion,            // additive: full §9.1 doc + table versions
     };
   });
@@ -625,9 +621,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (getAssetDecimals(db, req.params.id, coinType) === null) {
       throw new ApiError(400, 'ASSET_NOT_REGISTERED', `coinType ${coinType} is not registered for entity ${req.params.id}`);
     }
-    try {
-      periodOfDate(asOf);
-    } catch {
+    if (!periodHoldingDate(db, req.params.id, asOf)) {
       throw new ApiError(400, 'VALIDATION', `asOf ${asOf} is not within any known period`);
     }
 
@@ -665,16 +659,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>(
     '/entities/:id/revaluation/preview', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
       requireEntity(db, req.params.id);
-      const periodId = req.query.periodId;
-      if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId query param is required');
+      const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
       return previewRun(db, req.params.id, periodId);
     });
 
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>(
     '/entities/:id/revaluation/run', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
       requireEntity(db, req.params.id);
-      const periodId = req.body?.periodId;
-      if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
+      const { periodId } = requirePeriod(db, req.params.id, req.body?.periodId);
       // Spec §6 (v2.1): aligned with run-rules' 409 PERIOD_LOCKED — a locked period is a
       // state conflict, not a malformed request (was 400 PERIOD_CLOSED pre-v2.1).
       if (getPeriodLock(db, req.params.id, periodId).status === 'LOCKED') {
@@ -766,6 +758,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // 3a. GET /entities/:id/periods — list periods with lock status (frontend period selector)
   app.get<{ Params: { id: string } }>('/entities/:id/periods', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
+    ensurePeriods(db, req.params.id, deps.auth.now());
     return listPeriods(db, req.params.id);
   });
 
@@ -777,7 +770,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }
     try {
       const rawJson = JSON.stringify(req.body.event);
-      const { eventId, periodId, duplicate } = ingestEvent(db, req.params.id, rawJson);
+      const { eventId, periodId, duplicate } = ingestEvent(db, req.params.id, rawJson, deps.auth.now());
       // The same event sent again: answered with the one already stored, 200 rather than 201 — nothing was created.
       if (duplicate) return reply.code(200).send({ eventId, periodId, duplicate: true });
       return reply.code(201).send({ eventId, periodId });
@@ -868,6 +861,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           : 'NETWORK_FEE_REBATE encodes a normalization-derived negative net amount and cannot be assigned by a human decision');
     }
     db.transaction(() => {
+      if (b.finalEventType === 'OPENING_LOT' && ev.periodId !== getPeriodSettings(db, ev.entityId).firstPeriod) {
+        throw openingLotNotInFirstPeriod(db, ev.entityId, ev.periodId!);
+      }
       setDecision(db, ev.id, { finalEventType: b.finalEventType!, finalPurpose: b.finalPurpose! });
       commitActionSignature(db, req);
     })();
@@ -877,8 +873,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // 8. POST /entities/:id/run-rules
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/run-rules', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.body?.periodId;
-    if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
+    const { periodId } = requirePeriod(db, req.params.id, req.body?.periodId);
     // Review C1: a locked period MUST reject new postings — otherwise the on-chain
     // anchor and the books diverge after close. Route guard + engine gate (periodOpen).
     const lock = getPeriodLock(db, req.params.id, periodId);
@@ -957,7 +952,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         gasExpenseToDateMinor = (BigInt(gasExpenseToDateMinor) + next.delta).toString();
         postedGasPtr++;
       }
-      const asOf = evTime.slice(0, 10);
+      const asOf = eventDateOf(db, ev);
       let prices = priceCache.get(asOf);
       if (!prices) { prices = pricesForEvent(db, ev); priceCache.set(asOf, prices); }
       // §4.5 (Task 10): keep the PRE-consumption lots around — buildRuleInput/evaluate only
@@ -965,7 +960,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       // The DISPOSAL_RELEASE write below re-derives the attributed delta from these.
       const preLots = lotsForEvent(db, ev, activePolicy.doc);
       const output = evaluate(buildRuleInput(ev, {
-        periodId, periodOpen, lots: preLots, policySet: enginePolicy, coaMapping: engineCoa,
+        periodId, periodOpen, eventDate: asOf, lots: preLots, policySet: enginePolicy, coaMapping: engineCoa,
         gasExpenseToDateMinor, prices,
       }));
       // JE-less POSTABLE outputs still carry lot movements that must persist — the old
@@ -1109,7 +1104,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // Exception Queue (Phase 1 A-1)
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/exceptions', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.query.periodId ?? DEFAULT_PERIOD;
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
     const list = exceptionDTO(db, req.params.id, periodId, cfg.exceptionLowConfidence);
     const blocking = list.filter((e) => BLOCKING_CATEGORIES.includes(e.category) && blocksClose(e.disposition)).length;
     const byCategory: Record<string, number> = {};
@@ -1119,7 +1114,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-readiness', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.query.periodId ?? DEFAULT_PERIOD;
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
     // Must use the same predicate as the snapshot gate below (routes.ts, POST /snapshot). A
     // readiness endpoint that reports closeable:true where the gate 409s is worse than no
     // endpoint at all.
@@ -1136,21 +1131,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // Trial Balance / Roll-Forward read endpoints (Task 6): read-only reports + audit meta +
-  // LOCKED-period drift fail-loud (spec ruling 4). periodCutoff throws a bare Error on malformed
-  // periodId (e.g. "2026-13", "garbage") — caught here and re-thrown as a proper 400 ApiError so
-  // the route never 500s on bad client input (monkey-test requirement). Only periodCutoff is
-  // caught — buildTrialBalance/buildRollForward run outside the try so PolicyPersistenceError
-  // (503, global handler) and data-corruption throws (500) keep their real contract instead of
-  // being flattened into 400 INVALID_PERIOD (review Important finding).
+  // LOCKED-period drift fail-loud (spec ruling 4). PolicyPersistenceError (503, global handler) and
+  // data-corruption throws (500) keep their real contract.
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/trial-balance', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.query.periodId;
-    if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
-    try {
-      periodCutoff(periodId);
-    } catch (err) {
-      throw new ApiError(400, 'INVALID_PERIOD', (err as Error).message);
-    }
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
     const tb = buildTrialBalance(db, req.params.id, periodId);
     const meta = buildReportMeta(db, req.params.id, periodId);
     const drift = lockedDrift(db, req.params.id, periodId);
@@ -1159,19 +1144,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/roll-forward', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.query.periodId;
-    if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
-    try {
-      // buildRollForward reads the policy (accountingStandard) before periodCutoff — on the
-      // IFRS track it early-returns notApplicable without ever validating periodId (known edge,
-      // Task 5 note). Validate the periodId ourselves so a garbage periodId still 400s here,
-      // regardless of accounting track. Only this check is caught — buildRollForward itself runs
-      // outside the try so PolicyPersistenceError (503, global handler) and data-corruption throws
-      // (500) keep their own contract instead of being flattened into 400 INVALID_PERIOD.
-      periodCutoff(periodId);
-    } catch (err) {
-      throw new ApiError(400, 'INVALID_PERIOD', (err as Error).message);
-    }
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
     const rf = buildRollForward(db, req.params.id, periodId);
     const meta = buildReportMeta(db, req.params.id, periodId);
     // Fix 2: same LOCKED-period drift object the TB endpoint returns (null when OPEN). Surfaces
@@ -1184,16 +1157,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // Period Close Cockpit (Phase 2 B1)
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/close-cockpit', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.query.periodId;
-    if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
     return buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
   });
 
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/period/lock', { config: { access: entityAccess(fromParam('id')), signed: { action: 'period.lock', target: periodTarget } } }, async (req) => {
     requireEntity(db, req.params.id);
     // The signed target is built from the same value: a periodId that is not a string must not reach the handler.
-    const periodId = optStr((req.body as { periodId?: unknown } | undefined)?.periodId, 'periodId');
-    if (!periodId) throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId is required');
+    const periodId = periodInBody(req);
     // Recompute server-side — NEVER trust client-sent lights.
     const view = buildCockpit(db, req.params.id, periodId, cfg.exceptionLowConfidence);
     if (!view.closeable) {
@@ -1233,7 +1204,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // Re-validate against live exceptions — reject forged / stale ids.
     const ev = getEvent(db, eventId);
     if (!ev) throw exceptionNotFound(eventId);
-    const live = collectExceptions(db, ev.entityId, givenPeriodId ?? DEFAULT_PERIOD, cfg.exceptionLowConfidence)
+    const { periodId } = requirePeriod(db, ev.entityId, givenPeriodId);
+    const live = collectExceptions(db, ev.entityId, periodId, cfg.exceptionLowConfidence)
       .find((e) => e.category === category && e.eventId === eventId);
     if (!live) throw new ApiError(404, 'EXCEPTION_NOT_FOUND', `no current exception ${decoded}`);
 
@@ -1269,13 +1241,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (rawPeriodId !== undefined && typeof rawPeriodId !== 'string') {
       throw new ApiError(400, 'VALIDATION', 'periodId must be a string');
     }
-    // F1a: the demo is single-period (events carry no period; review C2 deferred), so the
-    // lock/anchor sweep only ever runs against DEFAULT_PERIOD. Accepting an arbitrary
-    // periodId lets a caller probe an unlocked "FAKE" period lock row while the real
-    // period is LOCKED — the agent would then propose against live exceptions and the
-    // period-scoped stale-sweep (markEntityProposalsStale) would never touch them.
-    const periodId = rawPeriodId ?? DEFAULT_PERIOD;
-    if (periodId !== DEFAULT_PERIOD) {
+    // F1a: a round is only ever about the active month. Accepting an arbitrary periodId lets a
+    // caller probe an unlocked "FAKE" period lock row while the real period is LOCKED — the
+    // agent would then propose against live exceptions and the period-scoped stale-sweep
+    // (markEntityProposalsStale) would never touch them. A locked month is let through: the
+    // round itself answers PERIOD_LOCKED and proposes nothing.
+    const activeId = activePeriodId(db, req.params.id, deps.auth.now());
+    const periodId = rawPeriodId ?? activeId;
+    if (periodId !== activeId && getPeriodLock(db, req.params.id, periodId).status !== 'LOCKED') {
       throw new ApiError(400, 'VALIDATION', `unknown periodId ${periodId}`);
     }
     try {
@@ -1403,8 +1376,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // 10. POST /entities/:id/snapshot
   app.post<{ Params: { id: string }; Body: { periodId?: string } }>('/entities/:id/snapshot', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.body?.periodId;
-    if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
+    const { periodId } = requirePeriod(db, req.params.id, req.body?.periodId);
     // Wrap in mutex (architect I3) so the LOCKED-gate read is consistent with the insert.
     return deps.mutex.run(req.params.id, async () => {
       // PERIOD_NOT_LOCKED must be the FIRST guard (before exceptions/recon gates):
@@ -1504,7 +1476,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   // Reconciliation Workspace (Phase 1 A-3)
   app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/reconciliation', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const periodId = req.query.periodId ?? DEFAULT_PERIOD;
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
     return reconDTO(db, req.params.id, periodId, cfg.reconLiveWallet);
   });
 
@@ -1524,9 +1496,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     if (!RECON_REASON_CODES.includes(b.reasonCode as ReconReasonCode)) throw new ApiError(400, 'VALIDATION', `unknown reasonCode ${b.reasonCode}`);
     const reasonNote = optStr(b.reasonNote, 'reasonNote') ?? null;
     if (b.reasonCode === 'OTHER' && !reasonNote) throw new ApiError(400, 'VALIDATION', 'reasonNote required when reasonCode is OTHER');
-    const periodId = optStr(b.periodId, 'periodId') ?? DEFAULT_PERIOD;
-
     const entityId = req.params.id;
+    const { periodId } = requirePeriod(db, entityId, optStr(b.periodId, 'periodId'));
     const liveBreaks = collectBreaks(db, entityId, periodId);
     if (!liveBreaks.find((x) => x.wallet === wallet && x.coinType === coinType)) {
       throw new ApiError(404, 'RECON_BREAK_NOT_FOUND', `no current break ${decoded}`);

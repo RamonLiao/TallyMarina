@@ -32,7 +32,7 @@ const add = (cookie: string, eid: string, body: unknown) => call(cookie, 'POST',
 const A = '0x' + 'a'.repeat(64);
 const B = '0x' + 'b'.repeat(64);
 const addEvent = (eid: string, id: string, wallet: string) =>
-  insertEvent(app._db, { id, entityId: eid, rawJson: JSON.stringify({ wallet, eventTime: '2026-05-01T00:00:00Z' }) });
+  insertEvent(app._db, { id, entityId: eid, rawJson: JSON.stringify({ wallet, eventTime: '2026-12-01T00:00:00Z' }) }, Date.now());
 const rows = (eid: string) => app._db.prepare('SELECT address, added_by AS addedBy, removed_at AS removedAt FROM entity_address WHERE entity_id = ? ORDER BY address, id').all(eid);
 async function attest(cookie: string, eid: string, kp: Ed25519Keypair) {
   const wallet = kp.toSuiAddress();
@@ -145,7 +145,7 @@ describe('the address list and GET /onboarding/:id', () => {
   it('counts events per bound address, and marks the demo wallet', async () => {
     addEvent(EA, 'ev1', A); addEvent(EA, 'ev2', A); addEvent(EA, 'ev3', B);
     addEvent(EA, 'ev4', 'not-a-wallet');
-    insertEvent(app._db, { id: 'ev5', entityId: EA, rawJson: '{"eventTime":"2026-05-01T00:00:00Z"}' });
+    insertEvent(app._db, { id: 'ev5', entityId: EA, rawJson: '{"eventTime":"2026-12-01T00:00:00Z"}' }, Date.now());
     await add(app.session.cookie, EA, { address: A });
     await add(app.session.cookie, EA, { address: DEMO_OWNED_WALLET });
     const body = (await call(app.session.cookie, 'GET', `/onboarding/${EA}`)).json() as { sources: { wallet: string; eventCount: number; isDemoOwned: boolean }[] };
@@ -229,7 +229,7 @@ describe('seedDemoAddresses', () => {
   it('binds the demo wallet and every distinct wallet seen in the company\'s events, once, as seed', async () => {
     addEvent(EA, 'ev1', '0xDEF'); addEvent(EA, 'ev2', '0xdef'); addEvent(EA, 'ev3', B);
     addEvent(EA, 'ev4', 'not-a-wallet');
-    insertEvent(app._db, { id: 'ev5', entityId: EA, rawJson: '{"eventTime":"2026-05-01T00:00:00Z"}' });
+    insertEvent(app._db, { id: 'ev5', entityId: EA, rawJson: '{"eventTime":"2026-12-01T00:00:00Z"}' }, Date.now());
     const first = seedDemoAddresses(app._db, EA, now());
     expect(seedDemoAddresses(app._db, EA, now())).toEqual({ bound: [], nonCanonical: [] });
     expect(first.nonCanonical).toEqual(['not-a-wallet']);

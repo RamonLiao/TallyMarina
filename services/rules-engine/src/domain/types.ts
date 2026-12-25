@@ -133,6 +133,9 @@ export interface DisclosureFact { kind: string; detail: Record<string, unknown>;
 export interface RunContext {
   runId: string; entityId: string; bookId: string; periodId: string;
   mode: RunMode; asOf: string;
+  // The event's date (YYYY-MM-DD) in the company's timezone: the day whose price and fx rate apply. Set by the
+  // caller, which knows the timezone; the engine never derives it from eventTime.
+  eventDate: string;
   // §4.4.1 (D9): as-of-this-event cumulative GasFeeExpense recognized this period, in
   // event-time order, NOT including the current event. Caller (api run-rules loop)
   // maintains this per-event as an accumulator so a full replay of the same event set

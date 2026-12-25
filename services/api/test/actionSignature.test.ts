@@ -32,7 +32,7 @@ import { OffMemory } from '../src/triage/memory/offMemory.js';
 const require = createRequire(import.meta.url);
 const fixture = require('../src/fixtures/acme-pilot-001.events.json') as unknown;
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 
 async function mkApp(): Promise<TestApp> {
   const db = openDb(':memory:');
@@ -101,7 +101,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
   ['period.lock', () => ({
     action: 'period.lock', target: `period:${P}`,
     req: { method: 'POST', url: `/entities/${E}/period/lock`, payload: { periodId: P } },
-    otherTarget: { method: 'POST', url: `/entities/${E}/period/lock`, payload: { periodId: '2026-Q3' } },
+    otherTarget: { method: 'POST', url: `/entities/${E}/period/lock`, payload: { periodId: '2026-07' } },
     applied: (d) => count(d, `SELECT COUNT(*) AS n FROM period_lock WHERE period_id = '${P}' AND status = 'LOCKED'`) === 1,
     setup: async (app) => {
       await app.inject({ method: 'POST', url: `/entities/${E}/ingest`, payload: {} });
@@ -120,12 +120,12 @@ const cases: Array<[string, (db: Db) => Case]> = [
     return {
       action: 'period.reopen.request', target: `period:${P}`,
       req: { method: 'POST', url, payload: { periodId: P, ...body } },
-      otherTarget: { method: 'POST', url, payload: { periodId: '2026-Q3', ...body } },
+      otherTarget: { method: 'POST', url, payload: { periodId: '2026-07', ...body } },
       applied: (d) => count(d, `SELECT COUNT(*) AS n FROM reopen_request WHERE period_id = '${P}' AND status = 'OPEN'`) === 1,
     };
   }],
   ['period.reopen.approve', (db) => {
-    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-Q3');
+    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-07');
     const url = (r: string) => `/entities/${E}/period/reopen-requests/${r}/approve`;
     return {
       action: 'period.reopen.approve', target: `reopen_request:${id}`,
@@ -135,7 +135,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
     };
   }],
   ['period.reopen.close', (db) => {
-    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-Q3');
+    const id = fileReopen(db, P); const id2 = fileReopen(db, '2026-07');
     const url = (r: string) => `/entities/${E}/period/reopen-requests/${r}/close`;
     return {
       action: 'period.reopen.close', target: `reopen_request:${id}`,
@@ -146,7 +146,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
   }],
   ['exception.dispose', (db) => {
     seedReviewEvent(db, 'ev-d1'); seedReviewEvent(db, 'ev-d2');
-    const payload = { state: 'resolved', reasonCode: 'RECLASSIFIED' };
+    const payload = { periodId: P, state: 'resolved', reasonCode: 'RECLASSIFIED' };
     const url = (id: string) => `/exceptions/${encodeURIComponent(`CLASSIFY_REVIEW:${id}`)}/disposition`;
     return {
       action: 'exception.dispose', target: 'exception:CLASSIFY_REVIEW:ev-d1',
@@ -156,7 +156,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
     };
   }],
   ['recon.dispose', () => {
-    const payload = { state: 'resolved', reasonCode: 'error', reasonNote: 'x' };
+    const payload = { periodId: P, state: 'resolved', reasonCode: 'error', reasonNote: 'x' };
     return {
       action: 'recon.dispose', target: 'recon:0xacmeTreasury|0x2::sui::SUI',
       req: { method: 'POST', url: BREAK('0xacmeTreasury|0x2::sui::SUI'), payload },
@@ -370,8 +370,8 @@ describe('signed actions, cross-cutting', () => {
   it('same body with different key order and a unicode note still matches', async () => {
     seedReviewEvent(app._db, 'ev-u');
     const url = `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-u')}/disposition`;
-    const prepared: InjectOptions = { method: 'POST', url, payload: '{"reasonCode":"OTHER","state":"resolved","reasonNote":"對帳 🧾"}', headers: { 'content-type': 'application/json' } };
-    const sent: InjectOptions = { method: 'POST', url, payload: '{"reasonNote":"對帳 🧾","state":"resolved","reasonCode":"OTHER"}', headers: { 'content-type': 'application/json' } };
+    const prepared: InjectOptions = { method: 'POST', url, payload: '{"periodId":"2026-06","reasonCode":"OTHER","state":"resolved","reasonNote":"對帳 🧾"}', headers: { 'content-type': 'application/json' } };
+    const sent: InjectOptions = { method: 'POST', url, payload: '{"reasonNote":"對帳 🧾","state":"resolved","reasonCode":"OTHER","periodId":"2026-06"}', headers: { 'content-type': 'application/json' } };
     const p = await prepare(app, prepared);
     const r = await submit(app, sent, p.nonce, await app.session.signer.sign(p.statement), app.session.signer.address);
     expect(r.statusCode, r.body).toBe(200);

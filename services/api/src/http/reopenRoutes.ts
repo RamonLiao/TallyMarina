@@ -4,6 +4,7 @@ import type { AuthDeps } from '../auth/ports.js';
 import { entityAccess, fromParam } from './access.js';
 import { ApiError } from './errors.js';
 import { optStr } from './body.js';
+import { requirePeriod } from '../period/store.js';
 import { commitActionSignature } from '../auth/actionSignature.js';
 import { REOPEN_REASON_CODES, type ReopenReasonCode } from '../periodLock/state.js';
 import { judgeSeparation } from '../periodLock/separation.js';
@@ -22,10 +23,8 @@ function toDTO({ entityId: _e, requestedByAccount: _r, decidedByAccount: _d, ...
 type Body = { periodId?: unknown; restatementReason?: unknown; reasonCode?: unknown; affectedAmountEstimate?: unknown };
 
 /** No default period: a reopen is asked for one named period, or not at all. */
-function requiredPeriodId(body: unknown): string {
-  const periodId = optStr((body as Body | null | undefined)?.periodId, 'periodId');
-  if (!periodId) throw new ApiError(400, 'VALIDATION', 'periodId is required');
-  return periodId;
+function requiredPeriodId(db: Db, entityId: string, body: unknown): string {
+  return requirePeriod(db, entityId, optStr((body as Body | null | undefined)?.periodId, 'periodId')).periodId;
 }
 
 const requestIdOf = (req: FastifyRequest): string => (req.params as { requestId: string }).requestId;
@@ -38,7 +37,7 @@ export function registerReopenRoutes(app: FastifyInstance, deps: { db: Db; auth:
   const base = '/entities/:id/period/reopen-requests';
 
   // Target functions run before the challenge is written, so a bad periodId never gets a statement to sign.
-  const requestSigned = { action: 'period.reopen.request', target: (r: FastifyRequest) => `period:${requiredPeriodId(r.body)}` };
+  const requestSigned = { action: 'period.reopen.request', target: (r: FastifyRequest) => `period:${requiredPeriodId(db, r.entityId!, r.body)}` };
   const decisionSigned = (action: string) => ({ action, target: (r: FastifyRequest) => `reopen_request:${requestIdOf(r)}` });
 
   /** The store write and the signature evidence commit or roll back together. */
@@ -49,9 +48,7 @@ export function registerReopenRoutes(app: FastifyInstance, deps: { db: Db; auth:
   })();
 
   app.get<{ Querystring: { periodId?: unknown } }>(base, { config: { access } }, async (req) => {
-    const periodId = req.query.periodId;
-    if (periodId === undefined || periodId === '') throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'periodId query param is required');
-    if (typeof periodId !== 'string') throw new ApiError(400, 'VALIDATION', 'periodId must be a string');
+    const { periodId } = requirePeriod(db, req.entityId!, optStr(req.query.periodId, 'periodId'));
     const requests = listReopenRequests(db, req.entityId!, periodId);
     const open = requests.find((r) => r.status === 'OPEN');
     const viewer = open
@@ -69,7 +66,7 @@ export function registerReopenRoutes(app: FastifyInstance, deps: { db: Db; auth:
 
   app.post<{ Body: Body }>(base, { config: { access, signed: requestSigned } }, async (req, reply) => {
     const b: Body = req.body ?? {};
-    const periodId = requiredPeriodId(b);
+    const periodId = requiredPeriodId(db, req.entityId!, b);
     const restatementReason = (optStr(b.restatementReason, 'restatementReason') ?? '').trim();
     const affectedAmountEstimate = optStr(b.affectedAmountEstimate, 'affectedAmountEstimate') ?? null;
     const reasonCode = optStr(b.reasonCode, 'reasonCode');

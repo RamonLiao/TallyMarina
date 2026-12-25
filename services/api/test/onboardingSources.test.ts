@@ -5,19 +5,21 @@ import { insertEvent } from '../src/store/eventStore.js';
 import { bindAddress } from '../src/store/addressStore.js';
 import { deriveSources } from '../src/onboarding/sources.js';
 import { DEMO_OWNED_WALLET } from '../src/onboarding/constants.js';
+import { withPeriods } from './helpers/periods.js';
 
 let db: Db;
 const E = 'acme:pilot-001';
 beforeEach(() => {
   db = openDb(':memory:');
   insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' });
+  withPeriods(db, E);
 });
 
 function bind(address: string) {
   bindAddress(db, E, address.toLowerCase(), null, 'test', 0);
 }
 function addEvent(id: string, wallet: string) {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify({ wallet, eventTime: '2026-05-01T00:00:00Z' }) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify({ wallet, eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
 }
 
 describe('deriveSources', () => {
@@ -47,7 +49,7 @@ describe('deriveSources', () => {
 
   it('an event without a wallet does not break the list and counts for no address', () => {
     bind('0x' + 'a'.repeat(64));
-    insertEvent(db, { id: 'bad', entityId: E, rawJson: JSON.stringify({ other: 'field', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'bad', entityId: E, rawJson: JSON.stringify({ other: 'field', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     expect(deriveSources(db, E)).toEqual([{ wallet: '0x' + 'a'.repeat(64), eventCount: 0, isDemoOwned: false }]);
   });
 });

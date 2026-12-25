@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { ingestEvent, PeriodLockedError } from '../src/http/ingestEvent.js';
 import { lockPeriod } from '../src/periodLock/store.js';
+import { withPeriods } from './helpers/periods.js';
 
 let db: Db;
 beforeEach(() => {
@@ -9,37 +10,38 @@ beforeEach(() => {
   db.prepare(
     "INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('acme','ACME','0x1','0x2','0x3')",
   ).run();
+  withPeriods(db, 'acme', { first: '2026-05' });
 });
 
 describe('ingestEvent gate', () => {
   it('inserts an event into an OPEN period', () => {
-    const r = ingestEvent(db, 'acme', JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }));
-    expect(r.periodId).toBe('2026-Q2');
+    const r = ingestEvent(db, 'acme', JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }), Date.now());
+    expect(r.periodId).toBe('2026-06');
     const row = db.prepare(`SELECT period_id FROM events WHERE id=?`).get(r.eventId) as { period_id: string };
-    expect(row.period_id).toBe('2026-Q2');
+    expect(row.period_id).toBe('2026-06');
   });
 
   // WHY: a LOCKED period must be immutable — an ingest into it must be refused AND
   // recorded in the audit trail, never silently dropped.
   it('rejects + logs an event dated into a LOCKED period, without inserting', () => {
-    lockPeriod(db, { entityId: 'acme', periodId: '2026-Q1', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+    lockPeriod(db, { entityId: 'acme', periodId: '2026-05', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
     let err: any;
     try {
-      ingestEvent(db, 'acme', JSON.stringify({ eventTime: '2026-02-01T00:00:00Z' }));
+      ingestEvent(db, 'acme', JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }), Date.now());
     } catch (e) { err = e; }
     expect(err).toBeInstanceOf(PeriodLockedError);
-    expect(err.periodId).toBe('2026-Q1');
+    expect(err.periodId).toBe('2026-05');
     const inserted = db.prepare(`SELECT COUNT(*) AS n FROM events`).get() as { n: number };
     expect(inserted.n).toBe(0); // not inserted
     const logged = db.prepare(`SELECT period_id, event_time FROM rejected_event_log`).get() as { period_id: string; event_time: string };
-    expect(logged.period_id).toBe('2026-Q1'); // logged, not silently dropped
-    expect(logged.event_time).toBe('2026-02-01T00:00:00Z');
+    expect(logged.period_id).toBe('2026-05'); // logged, not silently dropped
+    expect(logged.event_time).toBe('2026-05-01T00:00:00Z');
   });
 
   // WHY (T4 review gap): rawJson missing the eventTime key entirely must fail loud
   // with INVALID_EVENT_TIME, not silently coerce to some default period.
   it('throws INVALID_EVENT_TIME when rawJson has no eventTime key', () => {
-    expect(() => ingestEvent(db, 'acme', JSON.stringify({ foo: 'bar' }))).toThrow(/INVALID_EVENT_TIME/);
+    expect(() => ingestEvent(db, 'acme', JSON.stringify({ foo: 'bar' }), Date.now())).toThrow(/INVALID_EVENT_TIME/);
     const inserted = db.prepare(`SELECT COUNT(*) AS n FROM events`).get() as { n: number };
     expect(inserted.n).toBe(0);
   });
@@ -49,7 +51,7 @@ describe('ingestEvent gate', () => {
   // a no-id caller would insert `undefined`/NULL as the primary key — this pins that the default
   // is a real `evt-<uuid>`.
   it('mints an evt-<uuid> id when no id is supplied', () => {
-    const r = ingestEvent(db, 'acme', JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }));
+    const r = ingestEvent(db, 'acme', JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }), Date.now());
     expect(r.eventId).toMatch(/^evt-[0-9a-f-]{36}$/);
   });
 
@@ -57,9 +59,9 @@ describe('ingestEvent gate', () => {
   // overwrite an existing event or auto-rename to route around immutability. The seeder relies
   // on this being loud — a duplicated fixture id is a fixture bug, not something to smooth over.
   it('a duplicate caller-supplied id throws (PK collision), never overwrites', () => {
-    const raw = JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' });
-    ingestEvent(db, 'acme', raw, 'evt-fixed');
-    expect(() => ingestEvent(db, 'acme', raw, 'evt-fixed')).toThrow(/UNIQUE constraint failed|PRIMARY KEY/);
+    const raw = JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' });
+    ingestEvent(db, 'acme', raw, Date.now(), 'evt-fixed');
+    expect(() => ingestEvent(db, 'acme', raw, Date.now(), 'evt-fixed')).toThrow(/UNIQUE constraint failed|PRIMARY KEY/);
     const n = (db.prepare(`SELECT COUNT(*) AS n FROM events`).get() as { n: number }).n;
     expect(n).toBe(1); // second call did not insert a second row
   });
@@ -68,32 +70,33 @@ describe('ingestEvent gate', () => {
   // land twice. The identity is the one the rules engine keys a journal entry on (bookId, rawPayloadHash,
   // txDigest, eventIndex), so "the same event" means the same thing at the door and in the journal.
   describe('resubmission of the same event', () => {
-    const ev = { eventTime: '2026-05-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', txDigest: 'D-1', eventIndex: 0, quantityMinor: '5' };
+    const ev = { eventTime: '2026-06-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', txDigest: 'D-1', eventIndex: 0, quantityMinor: '5' };
     const count = (entity = 'acme') => (db.prepare(`SELECT COUNT(*) AS n FROM events WHERE entity_id = ?`).get(entity) as { n: number }).n;
 
     it('returns the event already stored instead of creating a second one, whatever the key order', () => {
-      const first = ingestEvent(db, 'acme', JSON.stringify(ev));
+      const first = ingestEvent(db, 'acme', JSON.stringify(ev), Date.now());
       expect(first.duplicate).toBeUndefined();
-      const again = ingestEvent(db, 'acme', JSON.stringify(ev));
-      const reordered = ingestEvent(db, 'acme', JSON.stringify(Object.fromEntries(Object.entries(ev).reverse())));
+      const again = ingestEvent(db, 'acme', JSON.stringify(ev), Date.now());
+      const reordered = ingestEvent(db, 'acme', JSON.stringify(Object.fromEntries(Object.entries(ev).reverse())), Date.now());
       expect([again, reordered]).toEqual([{ ...first, duplicate: true }, { ...first, duplicate: true }]);
       expect(count()).toBe(1);
     });
 
     it('is still answered after the period locks: nothing is written, so nothing is refused or logged', () => {
-      const first = ingestEvent(db, 'acme', JSON.stringify(ev));
-      lockPeriod(db, { entityId: 'acme', periodId: '2026-Q2', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
-      expect(ingestEvent(db, 'acme', JSON.stringify(ev))).toEqual({ ...first, duplicate: true });
+      const first = ingestEvent(db, 'acme', JSON.stringify(ev), Date.now());
+      lockPeriod(db, { entityId: 'acme', periodId: '2026-06', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+      expect(ingestEvent(db, 'acme', JSON.stringify(ev), Date.now())).toEqual({ ...first, duplicate: true });
       expect((db.prepare(`SELECT COUNT(*) AS n FROM rejected_event_log`).get() as { n: number }).n).toBe(0);
     });
 
     // WHY: swallowing an event that is not the same one loses real money movements silently.
     it('does not swallow a different event: another company, another leg, another payload, another book', () => {
       db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('other','Other','0x4','0x5','0x6')").run();
-      ingestEvent(db, 'acme', JSON.stringify(ev));
-      expect(ingestEvent(db, 'other', JSON.stringify(ev)).duplicate).toBeUndefined();
+      withPeriods(db, 'other');
+      ingestEvent(db, 'acme', JSON.stringify(ev), Date.now());
+      expect(ingestEvent(db, 'other', JSON.stringify(ev), Date.now()).duplicate).toBeUndefined();
       for (const change of [{ eventIndex: 1 }, { rawPayloadHash: 'h-2' }, { txDigest: 'D-2' }, { bookId: 'tax' }]) {
-        expect(ingestEvent(db, 'acme', JSON.stringify({ ...ev, ...change })).duplicate).toBeUndefined();
+        expect(ingestEvent(db, 'acme', JSON.stringify({ ...ev, ...change }), Date.now()).duplicate).toBeUndefined();
       }
       expect([count(), count('other')]).toEqual([5, 1]);
     });
@@ -102,20 +105,20 @@ describe('ingestEvent gate', () => {
     it('never treats events without a complete identity as the same event', () => {
       for (const missing of ['bookId', 'rawPayloadHash', 'txDigest', 'eventIndex'] as const) {
         const { [missing]: _dropped, ...partial } = ev;
-        ingestEvent(db, 'acme', JSON.stringify(partial));
-        expect(ingestEvent(db, 'acme', JSON.stringify(partial)).duplicate).toBeUndefined();
+        ingestEvent(db, 'acme', JSON.stringify(partial), Date.now());
+        expect(ingestEvent(db, 'acme', JSON.stringify(partial), Date.now()).duplicate).toBeUndefined();
       }
       for (const blank of [{ txDigest: '' }, { rawPayloadHash: '' }, { txDigest: null }, { eventIndex: '0' }, { eventIndex: null }]) {
-        ingestEvent(db, 'acme', JSON.stringify({ ...ev, ...blank }));
-        expect(ingestEvent(db, 'acme', JSON.stringify({ ...ev, ...blank })).duplicate).toBeUndefined();
+        ingestEvent(db, 'acme', JSON.stringify({ ...ev, ...blank }), Date.now());
+        expect(ingestEvent(db, 'acme', JSON.stringify({ ...ev, ...blank }), Date.now()).duplicate).toBeUndefined();
       }
       expect(count()).toBe(18);
     });
 
     // WHY: the seeder passes its own id and relies on a repeated fixture id being loud (test above).
     it('leaves a caller-supplied id to the primary key', () => {
-      ingestEvent(db, 'acme', JSON.stringify(ev), 'evt-fixed');
-      expect(() => ingestEvent(db, 'acme', JSON.stringify(ev), 'evt-fixed')).toThrow(/UNIQUE constraint failed|PRIMARY KEY/);
+      ingestEvent(db, 'acme', JSON.stringify(ev), Date.now(), 'evt-fixed');
+      expect(() => ingestEvent(db, 'acme', JSON.stringify(ev), Date.now(), 'evt-fixed')).toThrow(/UNIQUE constraint failed|PRIMARY KEY/);
     });
   });
 });

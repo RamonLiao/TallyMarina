@@ -11,8 +11,8 @@
  *   tie-out will disagree. Silently trusting the recomputed number would hide that the signed-off
  *   evidence no longer matches reality; silently trusting the frozen light would hide a real
  *   current imbalance. Both are wrong — the endpoint must surface the disagreement instead.
- * - the malformed-periodId monkey test locks in that this is a 400, not a 500: periodCutoff
- *   throws a bare Error on bad input, and an unhandled route throw becomes an ugly 500 leak.
+ * - the malformed-periodId monkey test locks in that this is a 404, not a 500: an unknown
+ *   month is bad input, not a server fault.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -22,7 +22,7 @@ import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import type { Db } from '../src/store/db.js';
 
-const P = '2026-Q2';
+const P = '2026-06';
 
 const RECON_BREAKS = [
   '0xacmeTreasury|0x2::sui::SUI',
@@ -174,7 +174,7 @@ describe('GET /entities/:id/trial-balance', () => {
   });
 
   it('Fix 3: raw-INSERT NULL period_id JE -> /trial-balance 200 + balanced=false + failures 含該 je id (was 500)', async () => {
-    // Legacy nullable period_id: previously periodCutoff(NULL) threw straight out of
+    // Legacy nullable period_id: placing it used to throw straight out of
     // buildTrialBalance → the read endpoint 500'd. Now that JE is excluded from the fold and
     // recorded as a failure, so the report renders 200 with balanced=false (auditor sees it).
     ctx.db.prepare(
@@ -263,11 +263,11 @@ describe('GET /entities/:id/trial-balance', () => {
     }
   });
 
-  it('monkey: malformed periodId -> 400 INVALID_PERIOD (not 500)', async () => {
+  it('monkey: malformed periodId -> 404 PERIOD_NOT_FOUND (not 500)', async () => {
     for (const bad of ['2026-13', 'garbage']) {
       const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${bad}` });
-      expect(r.statusCode).toBe(400);
-      expect(r.json().error.code).toBe('INVALID_PERIOD');
+      expect(r.statusCode).toBe(404);
+      expect(r.json().error.code).toBe('PERIOD_NOT_FOUND');
     }
   });
 
@@ -334,11 +334,11 @@ describe('GET /entities/:id/roll-forward', () => {
     expect(r.statusCode).toBe(404);
   });
 
-  it('monkey: malformed periodId -> 400 INVALID_PERIOD (not 500), even on the IFRS early-return track', async () => {
+  it('monkey: malformed periodId -> 404 PERIOD_NOT_FOUND (not 500), even on the IFRS early-return track', async () => {
     for (const bad of ['2026-13', 'garbage']) {
       const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${bad}` });
-      expect(r.statusCode).toBe(400);
-      expect(r.json().error.code).toBe('INVALID_PERIOD');
+      expect(r.statusCode).toBe(404);
+      expect(r.json().error.code).toBe('PERIOD_NOT_FOUND');
     }
   });
 

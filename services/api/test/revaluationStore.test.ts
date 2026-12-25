@@ -13,12 +13,12 @@ function mkDb(): Db {
 }
 
 const runRow = (over: Partial<Parameters<typeof insertRun>[1]> = {}) => ({
-  entityId: 'e1', periodId: '2026-Q2', priceSetHash: 'ph1', lotSetHash: 'lh1',
+  entityId: 'e1', periodId: '2026-06', priceSetHash: 'ph1', lotSetHash: 'lh1',
   policySetVersion: 'ps-1', accountingStandard: 'GAAP', reversalOfRunId: null, ...over,
 });
 
 const valRow = (runId: string, over: Partial<Parameters<typeof insertValuation>[1]> = {}) => ({
-  entityId: 'e1', lotId: 'lot-1', periodId: '2026-Q2', runId, seq: 1, basis: 'GAAP_FV',
+  entityId: 'e1', lotId: 'lot-1', periodId: '2026-06', runId, seq: 1, basis: 'GAAP_FV',
   qtyMinor: '1000', priorCarryingMinor: '500', currentValueMinor: '600', deltaMinor: '100',
   pricePointId: null, jeId: null, reason: 'REVALUE', policySetVersion: 'ps-1', supersededBy: null, ...over,
 });
@@ -36,16 +36,16 @@ describe('revaluation_run store', () => {
 
   it('insertRun seq is scoped per period — a different period restarts at 1', () => {
     const r1 = insertRun(db, runRow());
-    const r2 = insertRun(db, runRow({ periodId: '2026-Q3' }));
+    const r2 = insertRun(db, runRow({ periodId: '2026-07' }));
     expect(r1.seq).toBe(1);
     expect(r2.seq).toBe(1);
   });
 
   it('latestRun returns the highest-seq run, null when none exist', () => {
-    expect(latestRun(db, 'e1', '2026-Q2')).toBeNull();
+    expect(latestRun(db, 'e1', '2026-06')).toBeNull();
     insertRun(db, runRow());
     const r2 = insertRun(db, runRow());
-    const latest = latestRun(db, 'e1', '2026-Q2');
+    const latest = latestRun(db, 'e1', '2026-06');
     expect(latest?.id).toBe(r2.id);
     expect(latest?.seq).toBe(2);
   });
@@ -143,7 +143,7 @@ describe('foldValuationStates monkey tests: hostile rows must fail loud, never s
 
   function rawInsert(over: Record<string, unknown> = {}): void {
     const base = {
-      id: `lv-raw-${Math.random()}`, entity_id: 'e1', lot_id: 'lot-1', period_id: '2026-Q2',
+      id: `lv-raw-${Math.random()}`, entity_id: 'e1', lot_id: 'lot-1', period_id: '2026-06',
       run_id: run1.id, seq: 1, basis: 'GAAP_FV', qty_minor: '1000', prior_carrying_minor: '500',
       current_value_minor: '600', delta_minor: '100', price_point_id: null, je_id: null,
       reason: 'REVALUE', policy_set_version: 'ps-1', superseded_by: null, created_at: new Date().toISOString(),

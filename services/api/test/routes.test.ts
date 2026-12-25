@@ -167,19 +167,19 @@ describe('REST contract', () => {
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
     const rr = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/run-rules',
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     expect(rr.statusCode).toBe(200);
     const rrBody = rr.json() as { posted: number; skipped: number; journal: unknown[] };
     expect(rrBody.posted).toBeGreaterThanOrEqual(1);
-    dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2'); // Task 7: revaluation light precondition
+    dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06'); // Task 7: revaluation light precondition
     // Lock the period before snapshot (required since Phase 2 B1: PERIOD_NOT_LOCKED gate).
-    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    const lockR = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(lockR.statusCode).toBe(200);
     const snap = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/snapshot',
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     expect(snap.statusCode).toBe(200);
     const snapBody = snap.json() as { snapshot: { status: string; manifestHash: string; merkleRoot: string } };
@@ -196,17 +196,17 @@ describe('REST contract', () => {
     // APPROVED, so no event is left stuck at INGESTED (which would red the completeness light).
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
     await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' },
+      method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' },
     });
-    dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2'); // Task 7: revaluation light precondition
+    dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06'); // Task 7: revaluation light precondition
     // Lock the period before snapshot (required since Phase 2 B1: PERIOD_NOT_LOCKED gate).
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     const first = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' },
+      method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' },
     });
     const second = await app.inject({
-      method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' },
+      method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' },
     });
     expect(first.statusCode).toBe(200);
     expect(second.statusCode).toBe(200);
@@ -226,8 +226,8 @@ describe('REST contract', () => {
     // not string parsing), so the ambiguous-id attack surface it defended against no longer
     // exists in the route's own logic. What's left is a deliberately corrupted DB fixture
     // (period_id has no FK, so a test can repoint it to simulate a stale/foreign id
-    // colliding with a freshly-computed one): getLatestSnapshot(entityId, '2026-Q2') now
-    // returns null (the only row was repointed away from '2026-Q2'), so the route attempts
+    // colliding with a freshly-computed one): getLatestSnapshot(entityId, '2026-06') now
+    // returns null (the only row was repointed away from '2026-06'), so the route attempts
     // a fresh seq=1 freeze — which hits the same PRIMARY KEY the corrupted row still holds.
     // That is a genuine, uncaught SQLITE UNIQUE constraint violation (not a SnapshotError),
     // so it surfaces as 500 INTERNAL via the generic error-handler fallback. This is still
@@ -235,16 +235,16 @@ describe('REST contract', () => {
     // Ingest ALL fixture events: classifies the two txns and bypasses the OPENING_LOT →
     // APPROVED, so no event is left stuck at INGESTED (which would red the completeness light).
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
-    dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2'); // Task 7: revaluation light precondition
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });
+    dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06'); // Task 7: revaluation light precondition
     // Lock the period before snapshot (required since Phase 2 B1: PERIOD_NOT_LOCKED gate).
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
-    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
+    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     const { snapshot } = first.json() as { snapshot: { id: string } };
     // period_id has no FK; repointing it simulates a corrupted row colliding on id.
     db.prepare('UPDATE snapshots SET period_id=? WHERE id=?').run('1999-Q1', snapshot.id);
-    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     expect(second.statusCode).toBe(500);
     expect((second.json() as { error: { code: string } }).error.code).toBe('INTERNAL');
   });
@@ -255,15 +255,15 @@ describe('REST contract', () => {
     // Ingest ALL fixture events: classifies the two txns and bypasses the OPENING_LOT →
     // APPROVED, so no event is left stuck at INGESTED (which would red the completeness light).
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
-    dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2'); // Task 7: revaluation light precondition
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });
+    dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06'); // Task 7: revaluation light precondition
     // Lock the period before snapshot (required since Phase 2 B1: PERIOD_NOT_LOCKED gate).
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
-    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
+    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     const { snapshot } = first.json() as { snapshot: { id: string } };
     db.prepare("UPDATE snapshots SET status='ANCHORED' WHERE id=?").run(snapshot.id);
-    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     expect(second.statusCode).toBe(409);
     expect((second.json() as { error: { code: string } }).error.code).toBe('ALREADY_ANCHORED');
   });
@@ -272,14 +272,14 @@ describe('REST contract', () => {
     // WHY: its anchor proposal is waiting for approval. "Already anchored" would be false, and a new version would
     // supersede the one under review for no change in content.
     await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
-    dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2');
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
-    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });
+    dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+    await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06');
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
+    const first = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     const { snapshot } = first.json() as { snapshot: { id: string; seq: number } };
     db.prepare("UPDATE snapshots SET status='PENDING_REVIEW', proposal_id='7' WHERE id=?").run(snapshot.id);
-    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    const second = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     expect(second.statusCode).toBe(200);
     expect((second.json() as { snapshot: { id: string; seq: number; status: string } }).snapshot).toMatchObject({ id: snapshot.id, seq: snapshot.seq, status: 'PENDING_REVIEW' });
   });
@@ -289,7 +289,7 @@ describe('REST contract', () => {
     await app.inject({ method: 'POST', url: '/events/evt-001/classify', payload: {} });
     await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/run-rules',
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     const r = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/journal' });
     expect(r.statusCode).toBe(200);
@@ -307,13 +307,13 @@ describe('REST contract', () => {
   it('POST /entities/:id/run-rules returns 400 if periodId missing', async () => {
     const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: {} });
     expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+    expect((r.json() as { error: { code: string } }).error.code).toBe('PERIOD_ID_REQUIRED');
   });
 
   it('POST /entities/:id/snapshot returns 400 if periodId missing', async () => {
     const r = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: {} });
     expect(r.statusCode).toBe(400);
-    expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+    expect((r.json() as { error: { code: string } }).error.code).toBe('PERIOD_ID_REQUIRED');
   });
 
   it('POST /entities/:id/chain/tx and /chain/tx/execute return 400 if params missing (anchoring goes through them, 1b)', async () => {
@@ -341,7 +341,7 @@ describe('REST contract', () => {
   // I3: no chain adapter configured → 502 CHAIN_UNREACHABLE (fail-closed, no null-deref TypeError)
   it('I3: a company with a chain and no chain adapter → GET chain and proposeAnchor answer 502 CHAIN_UNREACHABLE envelopes', async () => {
     db.prepare("UPDATE entities SET chain_object_id = ? WHERE id = 'acme:pilot-001'").run('0x' + '12'.repeat(32));
-    insertSnapshot(db, { id: 'snap-x', entityId: 'acme:pilot-001', periodId: '2026-Q2', manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), leafCount: 1, supersedesSeq: 0, seq: 1 });
+    insertSnapshot(db, { id: 'snap-x', entityId: 'acme:pilot-001', periodId: '2026-06', manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32), leafCount: 1, supersedesSeq: 0, seq: 1 });
     const view = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/chain' });
     expect(view.statusCode).toBe(502);
     expect((view.json() as { error: { code: string } }).error.code).toBe('CHAIN_UNREACHABLE');
@@ -393,7 +393,7 @@ describe('anchor routes (I1, I2) — through the chain routes', () => {
     const created = await tx({ sender: chainApp.session.signer.address, intent: { kind: 'createChain' } });
     await execute(created.json().digest);
     insertSnapshot(chainApp._db, {
-      id: 'snap-anchor-1', entityId: id, periodId: '2026-Q2',
+      id: 'snap-anchor-1', entityId: id, periodId: '2026-06',
       manifestJson: '{}', manifestHash: 'ab'.repeat(32), merkleRoot: 'cd'.repeat(32),
       leafCount: 1, supersedesSeq: 0, seq: 1,
     });

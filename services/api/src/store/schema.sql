@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS events (
   ai_confidence REAL, ai_reasoning TEXT,
   final_event_type TEXT, final_purpose TEXT,
   status TEXT NOT NULL,
-  period_id TEXT
+  period_id TEXT,
+  event_time_original TEXT  -- eventTime as it arrived; raw_json carries it in UTC
 );
 CREATE TABLE IF NOT EXISTS journal_entries (
   id TEXT PRIMARY KEY,
@@ -245,15 +246,6 @@ CREATE TABLE IF NOT EXISTS lot_movement (
   idempotency_key TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS idx_lot_movement_pool ON lot_movement (entity_id, wallet, coin_type);
-CREATE TABLE IF NOT EXISTS migration_override_log (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  snapshot_id TEXT NOT NULL,
-  old_root TEXT NOT NULL,
-  recomputed_root TEXT NOT NULL,
-  operator TEXT NOT NULL,
-  accepted_at TEXT NOT NULL,
-  justification TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS asset_registry (
   entity_id            TEXT NOT NULL REFERENCES entities(id),
   coin_type            TEXT NOT NULL,
