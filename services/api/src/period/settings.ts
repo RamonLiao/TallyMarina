@@ -73,7 +73,7 @@ export function changePeriodSettings(db: Db, entityId: string, given: GivenSetti
     ).run(entityId);
     // A difference was explained for the time its month covered.
     for (const [periodId, span] of had) {
-      if (has.get(periodId) !== span) undecideReconDispositions(db, entityId, periodId, { by: actor, at: now, note: 'period settings changed' });
+      if (has.get(periodId) !== span) undecideReconDispositions(db, entityId, periodId, 'ALL', { by: actor, at: now, note: 'period settings changed' });
     }
     db.prepare('INSERT INTO period_settings_log (entity_id, before, after, actor, at) VALUES (?, ?, ?, ?, ?)')
       .run(entityId, JSON.stringify(before), JSON.stringify(after), actor, new Date(now).toISOString());

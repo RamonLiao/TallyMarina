@@ -45,10 +45,17 @@ export function appendReconDispositionLog(db: Db, row: ReconBreakRow, prevState:
   ).run(row.entityId, row.periodId, row.wallet, row.coinType, prevState, row.state, row.reasonCode, row.reasonNote, row.decidedBy, row.decidedAt);
 }
 
-/** Puts every decision of the month back to open. The log keeps what was decided, and who undid it. */
-export function undecideReconDispositions(db: Db, entityId: string, periodId: string, a: { by: string; at: number; note: string }): void {
+/**
+ * Puts the month's decisions back to open: 'ALL' of them, or those about the given (wallet, coin) pairs, spelled as the
+ * lot movements spell them. The log keeps what was decided, and who undid it.
+ */
+export function undecideReconDispositions(
+  db: Db, entityId: string, periodId: string, which: 'ALL' | ReadonlyArray<{ wallet: string; coinType: string }>,
+  a: { by: string; at: number; note: string },
+): void {
   for (const was of listReconDispositions(db, entityId, periodId)) {
     if (was.state === 'open') continue;
+    if (which !== 'ALL' && !which.some((p) => p.wallet === was.wallet && p.coinType === was.coinType)) continue;
     const row: ReconBreakRow = { ...was, state: 'open', reasonCode: 'OTHER', reasonNote: a.note, decidedBy: a.by, decidedAt: a.at };
     upsertReconDisposition(db, row);
     appendReconDispositionLog(db, row, was.state);

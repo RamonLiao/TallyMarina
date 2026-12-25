@@ -87,7 +87,7 @@ export function reopenPeriod(
     ).run(a.now, cur.reopenCount + 1, a.restatementReason, a.reasonCode, a.affectedAmountEstimate,
           a.requestedBy, a.approvedBy, a.separation, a.reopenRequestId, a.entityId, a.periodId);
     // The amounts they were about can change now. Exception dispositions stay: they are about an event, not an amount.
-    undecideReconDispositions(db, a.entityId, a.periodId, { by: a.approvedBy, at: a.now, note: `period reopened (${a.reopenRequestId})` });
+    undecideReconDispositions(db, a.entityId, a.periodId, 'ALL', { by: a.approvedBy, at: a.now, note: `period reopened (${a.reopenRequestId})` });
     out = getPeriodLock(db, a.entityId, a.periodId);
   })();
   return out;

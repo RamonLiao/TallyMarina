@@ -38,7 +38,7 @@ import { BLOCKING_CATEGORIES, REASON_CODES, type DispositionState } from '../exc
 import { listAnchors } from '../store/anchorStore.js';
 import { collectBreaks, openMaterialReconBlockers, unregisteredAssetBlockers } from '../reconciliation/collect.js';
 import { applyReconDisposition } from '../reconciliation/disposition.js';
-import { getReconDisposition } from '../store/reconBreakStore.js';
+import { getReconDisposition, undecideReconDispositions } from '../store/reconBreakStore.js';
 import { RECON_REASON_CODES, type ReconReasonCode } from '../reconciliation/types.js';
 import { encodeReconBreakId, decodeReconBreakId, ReconBreakIdError } from '../reconciliation/breakId.js';
 import { getPeriodLock, lockPeriod } from '../periodLock/store.js';
@@ -1127,6 +1127,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           }, ev.id); // idSuffix: two separate disposal events draining the SAME lot under the
           // SAME still-current run/seq (no intervening revaluation) must not collide on id.
         }
+        // The amounts these explained have changed with the movements above (design 1c §8), so they are decided again.
+        undecideReconDispositions(db, ev.entityId, periodId, output.lotMovements,
+          { by: req.auth!.email, at: deps.auth.now(), note: `event ${ev.id} posted` });
         // markPosted joins the SAME transaction (spec §6 #2): a crash between commit and the
         // status flip would leave the event AUTO with movements committed → next run folds the
         // drained pool, FIFO picks a different lot → new idempotency key → double consume. Atomic
