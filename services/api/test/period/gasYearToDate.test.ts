@@ -81,7 +81,7 @@ describe('C11: a gas rebate offsets the gas of its fiscal year', () => {
   it('60 back in June on 100 spent in May: June shows expense -60 and no income', async () => {
     const co = await mayThenJune(60);
     expect(co.month('2026-06')).toEqual({ expense: -60n, income: 0n });
-    const tb = (await co.app.inject({ method: 'GET', url: `/entities/${E}/trial-balance?periodId=2026-06` })).body;
+    const tb = (await co.app.inject({ method: 'GET', url: `/entities/${E}/trial-balance?from=2026-06&to=2026-06` })).body;
     expect(tb).toContain('GasFeeExpense');
     expect(tb).not.toContain('GasRebateIncome');
   });

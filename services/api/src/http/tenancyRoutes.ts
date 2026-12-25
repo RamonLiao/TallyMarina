@@ -6,6 +6,7 @@ import { entityDTO } from '../store/entityStore.js';
 import { createEntity, listMembers, parseDisplayName } from '../store/tenancyStore.js';
 import { removeMemberUnlessSigner } from '../chain/signerGuard.js';
 import type { ChainDeps } from '../chain/chainService.js';
+import type { GivenSettings } from '../period/settings.js';
 import { createInvitation, listOpenInvitations, revokeInvitation } from '../store/invitationStore.js';
 
 export interface TenancyRouteDeps { db: Db; auth: AuthDeps; chain: ChainDeps }
@@ -15,9 +16,10 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRouteDe
   const { db, auth, chain } = deps;
   const entityScoped = { config: { access: entityAccess(fromParam('id')) } };
 
-  app.post<{ Body: { displayName?: unknown } }>('/entities', { config: { access: accountAccess } }, async (req, reply) => {
+  app.post<{ Body: { displayName?: unknown } & GivenSettings }>('/entities', { config: { access: accountAccess } }, async (req, reply) => {
     const displayName = parseDisplayName(req.body?.displayName);
-    const entity = createEntity(db, displayName, req.auth!, auth.now());
+    const { timezone, firstPeriod, fiscalYearStartMonth } = req.body;
+    const entity = createEntity(db, displayName, req.auth!, auth.now(), { timezone, firstPeriod, fiscalYearStartMonth });
     return reply.code(201).send({ entity: entityDTO(entity) });
   });
 

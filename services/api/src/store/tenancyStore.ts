@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
 import { insertEntity, setEntityPeriodSettings, type EntityRow } from './entityStore.js';
-import { localDate } from '../period/calendar.js';
+import { DEFAULT_SETTINGS, parsePeriodSettings, type GivenSettings } from '../period/settings.js';
 import { ensurePeriods } from '../period/store.js';
 import { ApiError } from '../http/errors.js';
 
@@ -55,22 +55,21 @@ export function parseDisplayName(raw: unknown): string {
   return name;
 }
 
-const DEFAULT_TIMEZONE = 'Asia/Taipei';
-
 /**
  * Company, its creator's membership, its period settings and rows, and the `create` log row are one transaction;
- * a company created here has no chain. Its first month is the month of creation on its own clock.
+ * a company created here has no chain. Settings left out take their defaults (design 1c §6).
  */
-export function createEntity(db: Db, displayName: string, creator: { accountId: string; email: string }, now: number): EntityRow {
+export function createEntity(
+  db: Db, displayName: string, creator: { accountId: string; email: string }, now: number, given: GivenSettings = {},
+): EntityRow {
   const row: EntityRow = {
     id: `ent_${randomBytes(8).toString('hex')}`, displayName: parseDisplayName(displayName),
     chainObjectId: null, originalPackageId: null,
   };
+  const settings = parsePeriodSettings(given, DEFAULT_SETTINGS, now);
   db.transaction(() => {
     insertEntity(db, row);
-    setEntityPeriodSettings(db, row.id, {
-      timezone: DEFAULT_TIMEZONE, firstPeriod: localDate(now, DEFAULT_TIMEZONE).slice(0, 7), fiscalYearStartMonth: 1,
-    });
+    setEntityPeriodSettings(db, row.id, settings);
     ensurePeriods(db, row.id, now);
     addMember(db, row.id, creator.accountId, now);
     logMembership(db, row.id, 'create', creator.email, creator.email, now);

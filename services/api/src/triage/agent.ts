@@ -143,8 +143,9 @@ export async function runTriageOnce(
       // F1b TOCTOU: the lock gate above was checked once at round start, but this
       // exception just awaited an LLM round-trip — a lock (+stale-sweep) landing mid-round
       // would otherwise let this insert dodge the sweep entirely. Re-check immediately
-      // before the write, not just at round start.
-      if (getPeriodLock(db, entityId, periodId).status === 'LOCKED') {
+      // before the write, not just at round start. So may a change of the period settings, which moves the event
+      // to another month: the next round proposes for it there.
+      if (getPeriodLock(db, entityId, periodId).status === 'LOCKED' || getEvent(db, ex.eventId)?.periodId !== periodId) {
         summary.skipped++;
         continue;
       }

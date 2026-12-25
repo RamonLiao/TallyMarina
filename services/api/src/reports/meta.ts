@@ -9,6 +9,7 @@ import type { Db } from '../store/db.js';
 import { policyForPeriod } from '../store/policyStore.js';
 import { getPeriodLock } from '../periodLock/store.js';
 import { driftedLights, type DriftDimension } from '../periodLock/cockpit.js';
+import { listPeriodRows } from '../period/store.js';
 
 export interface ReportMeta {
   accountingStandard: string;
@@ -27,6 +28,7 @@ export interface LockedDrift {
   dimensions: DriftDimension[];
 }
 
+// For a range of months: `periodId` is its last one, whose state is what closing shows.
 export function buildReportMeta(db: Db, entityId: string, periodId: string): ReportMeta {
   const { doc } = policyForPeriod(db, entityId, periodId);
   const lock = getPeriodLock(db, entityId, periodId);
@@ -54,4 +56,14 @@ export function lockedDrift(db: Db, entityId: string, periodId: string): LockedD
   const dimensions = driftedLights(db, entityId, periodId, lights);
   if (dimensions.length === 0) return null;
   return { code: 'LIGHTS_SNAPSHOT_DRIFT', dimensions };
+}
+
+/** The same for a report over several months: whatever drifted in any of them, each light once. */
+export function rangeDrift(db: Db, entityId: string, from: string, to: string): LockedDrift | null {
+  const drifted = new Map<string, DriftDimension>();
+  for (const { periodId } of listPeriodRows(db, entityId)) {
+    if (periodId < from || periodId > to) continue;
+    for (const d of lockedDrift(db, entityId, periodId)?.dimensions ?? []) drifted.set(d.light, d);
+  }
+  return drifted.size === 0 ? null : { code: 'LIGHTS_SNAPSHOT_DRIFT', dimensions: [...drifted.values()] };
 }

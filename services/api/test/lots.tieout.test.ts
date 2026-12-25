@@ -118,7 +118,7 @@ interface LotsBody {
   simulationGaps: string[];
 }
 async function getLots(app: FastifyInstance & { _db: Db }): Promise<LotsBody> {
-  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
   expect(r.statusCode).toBe(200);
   return r.json() as LotsBody;
 }

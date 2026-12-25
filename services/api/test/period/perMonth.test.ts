@@ -356,7 +356,7 @@ describe('a locked month keeps the lights it was locked with', () => {
       VALUES ('lm', ?, ?, 'lot', 's', '2026-06', ?, '0xw', '1', 'garbage', 'FIFO', '1', 'k')`).run(C, `ev-${n}`, SUI);
     expect((await c.light('2026-06', 'je')).status).toBe('red');
     expect((await c.cockpit('2026-05')).lights.filter((l) => l.status === 'red')).toEqual([]);
-    expect((await get('trial-balance?periodId=2026-05')).drift).toBeNull();
+    expect((await get('trial-balance?from=2026-05&to=2026-05')).drift).toBeNull();
   });
 
   // The one thing still checked after the lock: the month's own books must be the ones that were signed off.
@@ -371,7 +371,7 @@ describe('a locked month keeps the lights it was locked with', () => {
   it('C5d: a policy change in June leaves May’s trial balance, roll-forward and report header as they were', async () => {
     await mayLocked();
     const reports = async () => {
-      const [tb, rf] = [await get('trial-balance?periodId=2026-05'), await get('roll-forward?periodId=2026-05')];
+      const [tb, rf] = [await get('trial-balance?from=2026-05&to=2026-05'), await get('roll-forward?from=2026-05&to=2026-05')];
       delete tb.meta.generatedAt; delete rf.meta.generatedAt;
       return { tb, rf };
     };
@@ -379,8 +379,8 @@ describe('a locked month keeps the lights it was locked with', () => {
     expect(before.tb.meta.accountingStandard).toBe('IFRS');
     await policy(US_GAAP_FV);
     expect(await reports()).toEqual(before);
-    expect((await get('trial-balance?periodId=2026-06')).meta.accountingStandard).toBe('US_GAAP');
-    expect((await get('roll-forward?periodId=2026-06')).notApplicable).toBe(false);
+    expect((await get('trial-balance?from=2026-06&to=2026-06')).meta.accountingStandard).toBe('US_GAAP');
+    expect((await get('roll-forward?from=2026-06&to=2026-06')).notApplicable).toBe(false);
   });
 
   it('a reopened month follows the active policy again, and the next lock records that one', async () => {

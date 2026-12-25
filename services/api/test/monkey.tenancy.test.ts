@@ -584,7 +584,8 @@ describe('monkey: hostile ids in entity-scoped paths', () => {
     ['POST', `/entities/${id}/period/reopen-requests/${id}/approve`], ['POST', `/entities/${id}/period/reopen-requests/${id}/close`],
     ['POST', `/events/${id}/classify`, {}], ['POST', `/reviews/${id}/decide`, { finalEventType: 'X', finalPurpose: 'Y' }], ['POST', `/triage/proposals/${id}/accept`, {}],
     ['POST', `/triage/proposals/${id}/reject`, {}], ['POST', `/exceptions/${id}/disposition`, { state: 'resolved', reasonCode: 'RECLASSIFIED' }],
-    ['POST', `/entities/${id}/recon-breaks/${id}/disposition`, { state: 'resolved', reasonCode: 'error' }], ['GET', `/entities/${id}/trial-balance?periodId=2026-06`],
+    ['POST', `/entities/${id}/recon-breaks/${id}/disposition`, { state: 'resolved', reasonCode: 'error' }], ['GET', `/entities/${id}/trial-balance?from=2026-06&to=2026-06`],
+    ['GET', `/entities/${id}/periods`], ['PATCH', `/entities/${id}/period-settings`, { timezone: 'UTC' }],
   ];
 
   it.each(HOSTILE)('%s as the company id: every entity-scoped route (also as a signed prepare) answers 400 or 404, never 5xx, and changes nothing', async (_n, id) => {

@@ -15,6 +15,7 @@ import { acceptInvitationsForEmail } from '../store/invitationStore.js';
 import { registerTenancyRoutes } from './tenancyRoutes.js';
 import { registerAddressRoutes } from './addressRoutes.js';
 import { registerReopenRoutes } from './reopenRoutes.js';
+import { registerPeriodRoutes } from './periodRoutes.js';
 import { optStr } from './body.js';
 import { commitActionSignature } from '../auth/actionSignature.js';
 import { StateError } from '../store/stateMachine.js';
@@ -22,14 +23,13 @@ import { AnchorError } from '../deps/anchorSvc.js';
 import { getEntity, entityDTO } from '../store/entityStore.js';
 import { listEntitiesForAccount } from '../store/tenancyStore.js';
 import {
-  listEvents, getEvent, listByStatus, setAiSuggestion, setDecision, markPosted, type EventRow,
+  listEvents, listEventsByPeriod, getEvent, listByStatus, setAiSuggestion, setDecision, markPosted, type EventRow,
 } from '../store/eventStore.js';
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
 import { insertLotMovement, acquireLotSeq, foldAllRemainingLots, foldRemainingLots } from '../store/lotMovementStore.js';
-import { listPeriods } from '../store/periodQuery.js';
 import { assertActivePeriod, assertDecidable, assertNotReadOnly } from '../period/active.js';
 import { fiscalYearOf } from '../period/calendar.js';
-import { activePeriodId, ensurePeriods, getPeriodSettings, periodHoldingDate, requirePeriod } from '../period/store.js';
+import { activePeriodId, getPeriodSettings, hasOpenMonth, periodHoldingDate, requirePeriod, requireRange } from '../period/store.js';
 import { getSnapshot, isReadOnlyMonth, getLatestSnapshot, getLatestSnapshotSeq } from '../store/snapshotStore.js';
 import { collectExceptions } from '../exceptions/collect.js';
 import { applyDisposition, blocksClose } from '../exceptions/disposition.js';
@@ -45,7 +45,7 @@ import { getPeriodLock, lockPeriod } from '../periodLock/store.js';
 import { buildCockpit } from '../periodLock/cockpit.js';
 import { buildTrialBalance } from '../reports/trialBalance.js';
 import { buildRollForward } from '../reports/rollForward.js';
-import { buildReportMeta, lockedDrift } from '../reports/meta.js';
+import { buildReportMeta, rangeDrift } from '../reports/meta.js';
 import { classifyEvent } from '../ai/classify.js';
 import { reviewCopilot } from '../ai/copilot.js';
 import { buildRuleInput } from './buildRuleInput.js';
@@ -194,8 +194,8 @@ function enrichLine(db: Db, entityId: string, line: Record<string, unknown>): Re
   return { ...line, origDecimals: asset?.decimals ?? null, origSource: asset?.source ?? null };
 }
 
-function journalDTO(db: Db, entityId: string) {
-  return listJournal(db, entityId).map((r) => {
+function journalDTO(db: Db, entityId: string, periodId?: string) {
+  return listJournal(db, entityId, periodId).map((r) => {
     const je = JSON.parse(r.jeJson) as { lines?: unknown; [k: string]: unknown };
     const enriched = Array.isArray(je.lines)
       ? { ...je, lines: (je.lines as Record<string, unknown>[]).map((l) => enrichLine(db, entityId, l)) }
@@ -285,6 +285,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const periodInBody = (r: FastifyRequest): string =>
     requirePeriod(db, r.entityId!, optStr((r.body as { periodId?: unknown } | null | undefined)?.periodId, 'periodId')).periodId;
   const periodTarget = (r: FastifyRequest): string => `period:${periodInBody(r)}`;
+  /** For the lists that show every month unless one is asked for. */
+  const optionalPeriod = (entityId: string, periodId: unknown): string | undefined =>
+    (periodId === undefined ? undefined : requirePeriod(db, entityId, periodId).periodId);
   const triage = deps.triageRunner ?? makeTriageRunner({ db, cfg, client: deps.copilotClient, memory });
 
   function buildRecordFromLive(
@@ -304,7 +307,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   // Unified error envelope.
   app.setErrorHandler((err, _req, reply) => {
-    if (err instanceof ApiError) return reply.code(err.statusCode).send(toEnvelope(err.code, err.message));
+    if (err instanceof ApiError) return reply.code(err.statusCode).send(toEnvelope(err.code, err.message, err.field));
     if (err instanceof StateError) return reply.code(409).send(toEnvelope('ILLEGAL_TRANSITION', err.message));
     if (err instanceof SnapshotError) return reply.code(409).send(toEnvelope(err.code, err.message));
     if (err instanceof PolicyPersistenceError) {
@@ -338,6 +341,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     mutex: deps.mutex, now: () => new Date(deps.auth.now()),
   };
   registerTenancyRoutes(app, { db, auth: deps.auth, chain: chainDeps });
+  registerPeriodRoutes(app, { db, auth: deps.auth });
   registerReopenRoutes(app, { db, auth: deps.auth });
   registerAddressRoutes(app, { db, auth: deps.auth });
   registerChainRoutes(app, chainDeps);
@@ -782,19 +786,14 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 3. GET /entities/:id/events
-  app.get<{ Params: { id: string } }>('/entities/:id/events', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/events', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    return { events: listEvents(db, req.params.id).map(eventDTO) };
+    const periodId = optionalPeriod(req.params.id, req.query.periodId);
+    const events = periodId === undefined ? listEvents(db, req.params.id) : listEventsByPeriod(db, req.params.id, periodId);
+    return { events: events.map(eventDTO) };
   });
 
-  // 3a. GET /entities/:id/periods — list periods with lock status (frontend period selector)
-  app.get<{ Params: { id: string } }>('/entities/:id/periods', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
-    requireEntity(db, req.params.id);
-    ensurePeriods(db, req.params.id, deps.auth.now());
-    return listPeriods(db, req.params.id);
-  });
-
-  // 3b. POST /entities/:id/events — ingest gate: refuses+logs events dated into a LOCKED period.
+  // 3a. POST /entities/:id/events — ingest gate: refuses+logs events dated into a LOCKED period.
   app.post<{ Params: { id: string }; Body: { event: unknown } }>('/entities/:id/events', { config: { access: entityAccess(fromParam('id')) } }, async (req, reply) => {
     requireEntity(db, req.params.id);
     if (req.body?.event === undefined) {
@@ -840,9 +839,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 5. GET /entities/:id/review-queue
-  app.get<{ Params: { id: string } }>('/entities/:id/review-queue', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/review-queue', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    return { events: listByStatus(db, req.params.id, 'NEEDS_REVIEW').map(eventDTO) };
+    const periodId = optionalPeriod(req.params.id, req.query.periodId);
+    const waiting = listByStatus(db, req.params.id, 'NEEDS_REVIEW').filter((ev) => periodId === undefined || ev.periodId === periodId);
+    return { events: waiting.map(eventDTO) };
   });
 
   // 6. POST /reviews/:eventId/copilot
@@ -1151,16 +1152,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // 9. GET /entities/:id/journal
-  app.get<{ Params: { id: string } }>('/entities/:id/journal', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/journal', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    return { journal: journalDTO(db, req.params.id) };
+    return { journal: journalDTO(db, req.params.id, optionalPeriod(req.params.id, req.query.periodId)) };
   });
 
-  // 9a. GET /entities/:id/lots — folded remaining lots with provenance, movement history,
+  // 9a. GET /entities/:id/lots — lots remaining at the end of the month asked for, with provenance, movement history,
   // and fail-loud drift objects (persisted fold vs recompute-on-read). READ-ONLY.
-  app.get<{ Params: { id: string } }>('/entities/:id/lots', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/lots', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    return buildLotsDTO(db, req.params.id);
+    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
+    return buildLotsDTO(db, req.params.id, periodId);
   });
 
   // Exception Queue (Phase 1 A-1)
@@ -1193,27 +1195,27 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   // Trial Balance / Roll-Forward read endpoints (Task 6): read-only reports + audit meta +
-  // LOCKED-period drift fail-loud (spec ruling 4). PolicyPersistenceError (503, global handler) and
+  // LOCKED-period drift fail-loud (spec ruling 4), over the months `from` to `to`; one month is both. PolicyPersistenceError (503, global handler) and
   // data-corruption throws (500) keep their real contract.
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/trial-balance', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string } }>('/entities/:id/trial-balance', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
-    const tb = buildTrialBalance(db, req.params.id, periodId);
-    const meta = buildReportMeta(db, req.params.id, periodId);
-    const drift = lockedDrift(db, req.params.id, periodId);
-    return { rows: tb.rows, tieOut: tb.tieOut, meta, drift };
+    const { from, to } = requireRange(db, req.params.id, req.query.from, req.query.to);
+    const tb = buildTrialBalance(db, req.params.id, from, to);
+    const meta = buildReportMeta(db, req.params.id, to);
+    const drift = rangeDrift(db, req.params.id, from, to);
+    return { rows: tb.rows, tieOut: tb.tieOut, meta, drift, hasOpen: hasOpenMonth(db, req.params.id, from, to) };
   });
 
-  app.get<{ Params: { id: string }; Querystring: { periodId?: string } }>('/entities/:id/roll-forward', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { from?: string; to?: string } }>('/entities/:id/roll-forward', { config: { access: entityAccess(fromParam('id')) } }, async (req) => {
     requireEntity(db, req.params.id);
-    const { periodId } = requirePeriod(db, req.params.id, req.query.periodId);
-    const rf = buildRollForward(db, req.params.id, periodId);
-    const meta = buildReportMeta(db, req.params.id, periodId);
+    const { from, to } = requireRange(db, req.params.id, req.query.from, req.query.to);
+    const rf = buildRollForward(db, req.params.id, from, to);
+    const meta = buildReportMeta(db, req.params.id, to);
     // Fix 2: same LOCKED-period drift object the TB endpoint returns (null when OPEN). Surfaces
     // here too so the roll-forward view can flag a post-lock ledger edit that broke the
     // completeness (per-coin GL tie) or je dimension of the frozen snapshot.
-    const drift = lockedDrift(db, req.params.id, periodId);
-    return { ...rf, meta, drift };
+    const drift = rangeDrift(db, req.params.id, from, to);
+    return { ...rf, meta, drift, hasOpen: hasOpenMonth(db, req.params.id, from, to) };
   });
 
   // Period Close Cockpit (Phase 2 B1)

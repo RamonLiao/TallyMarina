@@ -45,17 +45,19 @@ export function insertLotMovement(db: Db, r: LotMovementRow): 'inserted' | 'dupl
   return 'duplicate';
 }
 
-export function listLotMovements(db: Db, entityId: string, f: { wallet?: string; coinType?: string; periodId?: string } = {}): LotMovementRow[] {
+export function listLotMovements(db: Db, entityId: string, f: { wallet?: string; coinType?: string; periodId?: string; through?: string } = {}): LotMovementRow[] {
   const conds = ['entity_id = ?']; const args: unknown[] = [entityId];
   if (f.wallet) { conds.push('wallet = ?'); args.push(f.wallet); }
   if (f.coinType) { conds.push('coin_type = ?'); args.push(f.coinType); }
   if (f.periodId) { conds.push('period_id = ?'); args.push(f.periodId); }
+  if (f.through) { conds.push('period_id <= ?'); args.push(f.through); }
   const rows = db.prepare(`SELECT * FROM lot_movement WHERE ${conds.join(' AND ')} ORDER BY lot_seq, id`).all(...args) as Record<string, unknown>[];
   return rows.map(fromRow);
 }
 
-export function foldRemainingLots(db: Db, entityId: string, wallet: string, coinType: string): PositionLot[] {
-  const moves = listLotMovements(db, entityId, { wallet, coinType });
+/** What is left now, or was at the end of month `through`: months are posted in order, so its movements are a prefix. */
+export function foldRemainingLots(db: Db, entityId: string, wallet: string, coinType: string, through?: string): PositionLot[] {
+  const moves = listLotMovements(db, entityId, { wallet, coinType, through });
   const byLot = new Map<string, { lotSeq: string; qty: bigint; cost: bigint }>();
   for (const m of moves) {
     const cur = byLot.get(m.lotId) ?? { lotSeq: m.lotSeq, qty: 0n, cost: 0n };

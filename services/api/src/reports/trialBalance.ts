@@ -25,8 +25,9 @@ export interface TbTieOut {
 }
 export interface TrialBalance { rows: TbRow[]; tieOut: TbTieOut }
 
-export function buildTrialBalance(db: Db, entityId: string, periodId: string): TrialBalance {
-  requirePeriod(db, entityId, periodId); // unknown *target* periodId → throw（route 已驗證，沿用）
+/** Opening is what was there before `from`, activity what the months from `from` to `to` add, closing what stands at the end of `to`. */
+export function buildTrialBalance(db: Db, entityId: string, from: string, to: string = from): TrialBalance {
+  for (const target of [from, to]) requirePeriod(db, entityId, target); // unknown *target* periodId → throw（route 已驗證，沿用）
   const known = new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
   const jeRows = db.prepare(
     `SELECT je.id AS jeId, je.je_json AS jeJson, je.period_id AS periodId, ev.final_event_type AS eventType
@@ -56,10 +57,10 @@ export function buildTrialBalance(db: Db, entityId: string, periodId: string): T
       periodFailures.push(`unparseable period_id on JE ${r.jeId}`);
       continue;
     }
-    if (r.periodId > periodId) continue;                        // 未來期一律不入（spec §4.1）
+    if (r.periodId > to) continue;                              // 未來期一律不入（spec §4.1）
     const je = JSON.parse(r.jeJson) as JeDoc;
     if (je.status === 'VOIDED') continue;                       // §11.1 最終狀態呈現（裁決 7）
-    const toOpening = r.periodId < periodId || r.eventType === 'OPENING_LOT'; // 裁決 1
+    const toOpening = r.periodId < from || r.eventType === 'OPENING_LOT'; // 裁決 1
     for (const l of je.lines) {
       if (!/^\d+$/.test(l.amountMinor)) {
         throw new Error(`trialBalance: invalid amountMinor ${JSON.stringify(l.amountMinor)} on ${l.account}`);

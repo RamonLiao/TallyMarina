@@ -90,7 +90,7 @@ describe('C1: the month and the price follow the company\'s own calendar', () =>
     await post('/entities/c/ingest', {});
     lockThrough(app._db, 'c', '2026-06');
     await post('/entities/c/run-rules', { periodId: '2026-07' });
-    const lots = (await app.inject({ method: 'GET', url: '/entities/c/lots' })).json() as
+    const lots = (await app.inject({ method: 'GET', url: '/entities/c/lots?periodId=2026-07' })).json() as
       { simulationGaps: string[]; groups: { lots: { drift: unknown }[] }[] };
     expect(lots.simulationGaps).toEqual([]);
     expect(lots.groups[0]!.lots.map((l) => l.drift)).toEqual([null]);
@@ -215,7 +215,7 @@ describe('the period list', () => {
   it('creates the current month when it is read, so a new month needs no event to exist', async () => {
     company('c');
     app._db.prepare("DELETE FROM accounting_period WHERE entity_id = 'c' AND period_id = '2026-12'").run();
-    const december = () => app.inject({ method: 'GET', url: '/entities/c/trial-balance?periodId=2026-12' });
+    const december = () => app.inject({ method: 'GET', url: '/entities/c/trial-balance?from=2026-12&to=2026-12' });
     expect((await december()).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: '/entities/c/periods' })).statusCode).toBe(200);
     expect((await december()).statusCode).toBe(200);
@@ -274,8 +274,7 @@ describe('every endpoint that takes a period', () => {
     'POST /entities/:id/run-rules': send('/entities/:id/run-rules'),
     'GET /entities/:id/exceptions': get('/entities/:id/exceptions'),
     'GET /entities/:id/close-readiness': get('/entities/:id/close-readiness'),
-    'GET /entities/:id/trial-balance': get('/entities/:id/trial-balance'),
-    'GET /entities/:id/roll-forward': get('/entities/:id/roll-forward'),
+    'GET /entities/:id/lots': get('/entities/:id/lots'),
     'GET /entities/:id/close-cockpit': get('/entities/:id/close-cockpit'),
     'POST /entities/:id/period/lock': send('/entities/:id/period/lock'),
     'POST /exceptions/:exceptionId/disposition': send('/exceptions/CLASSIFY_REVIEW%3Aev/disposition',
@@ -288,6 +287,10 @@ describe('every endpoint that takes a period', () => {
     'POST /entities/:id/period/reopen-requests': send('/entities/:id/period/reopen-requests',
       { restatementReason: 'r', reasonCode: 'ERROR_CORRECTION' }),
   };
+  // Report over the months `from` to `to`.
+  const RANGES = ['GET /entities/:id/trial-balance', 'GET /entities/:id/roll-forward'];
+  // Every month, unless one is asked for.
+  const OPTIONAL = ['GET /entities/:id/events', 'GET /entities/:id/journal', 'GET /entities/:id/review-queue'];
   // Mention a period but never ask the caller for one.
   const NOT_ASKED: Record<string, string> = {
     'GET /policy/active': 'answers with the active month',
@@ -300,6 +303,8 @@ describe('every endpoint that takes a period', () => {
     'POST /triage/proposals/:id/accept': 'uses the month the proposal is about',
     'POST /triage/proposals/:id/reject': 'uses the month the proposal is about',
     'GET /entities/:id/anchors': 'lists every month',
+    'GET /entities/:id/periods': 'is the list of months',
+    'PATCH /entities/:id/period-settings': 'decides which months there are',
   };
 
   beforeEach(() => {
@@ -322,7 +327,40 @@ describe('every endpoint that takes a period', () => {
     expect(await ask({ periodId: '2026-05' })).toEqual([404, 'PERIOD_NOT_FOUND']); // the other company's
   });
 
-  /** Every registered route whose source mentions a period id, read from the files that register routes. */
+  const url = (route: string) => route.replace('GET ', '').replace(':id', 'c');
+
+  it.each(RANGES)('%s has no default range and knows only this company\'s months', async (route) => {
+    const ask = async (query: Record<string, string | string[]>) => {
+      const r = await app.inject({ method: 'GET', url: url(route), query });
+      return [r.statusCode, code(r)];
+    };
+    for (const query of [{}, { from: '2026-06' }, { to: '2026-06' }, { from: '', to: '2026-06' }, { from: '2026-06', to: '' }, { periodId: '2026-06' }]) {
+      expect(await ask(query as Record<string, string>), JSON.stringify(query)).toEqual([400, 'PERIOD_ID_REQUIRED']);
+    }
+    expect((await ask({ from: ['2026-06', '2026-07'], to: '2026-07' }))[0]).toBe(400);
+    expect((await ask({ from: '2026-06', to: ['2026-06', '2026-07'] }))[0]).toBe(400);
+    expect(await ask({ from: '2026-13', to: '2026-06' })).toEqual([404, 'PERIOD_NOT_FOUND']);
+    expect(await ask({ from: '2026-06', to: '2026-13' })).toEqual([404, 'PERIOD_NOT_FOUND']);
+    expect(await ask({ from: '2026-05', to: '2026-05' })).toEqual([404, 'PERIOD_NOT_FOUND']); // the other company's
+  });
+
+  it.each(OPTIONAL)('%s knows only this company\'s months, and lists every one when none is asked for', async (route) => {
+    const ask = async (query: Record<string, string | string[]>) => {
+      const r = await app.inject({ method: 'GET', url: url(route), query });
+      return [r.statusCode, code(r)];
+    };
+    expect(await ask({})).toEqual([200, undefined]);
+    expect(await ask({ periodId: '2026-06' })).toEqual([200, undefined]);
+    expect(await ask({ periodId: '2026-13' })).toEqual([404, 'PERIOD_NOT_FOUND']);
+    expect(await ask({ periodId: '2026-05' })).toEqual([404, 'PERIOD_NOT_FOUND']); // the other company's
+    expect(await ask({ periodId: '' })).toEqual([400, 'PERIOD_ID_REQUIRED']); // asked for, but not said which
+    expect((await ask({ periodId: ['2026-06', '2026-07'] }))[0]).toBe(400);
+  });
+
+  /**
+   * Every registered route whose source mentions a period id or the ends of a range, and every route of periodRoutes.ts,
+   * read from the files that register routes.
+   */
   function routesNamingAPeriod(): string[] {
     const src = join(__dirname, '../../src');
     const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts'));
@@ -333,7 +371,7 @@ describe('every endpoint that takes a period', () => {
       for (const block of text.split(/(?=\bapp\.(?:get|post|put|patch|delete)\b)/).slice(1)) {
         const m = /^app\.(\w+)(?:<[\s\S]*?>)?\(\s*(?:'([^']+)'|`\$\{base\}([^`]*)`|(base))/.exec(block);
         if (!m) throw new Error(`cannot read the route registered in ${f}: ${block.slice(0, 80)}`);
-        if (/periodId/i.test(block)) found.push(`${m[1]!.toUpperCase()} ${m[2] ?? base + (m[3] ?? '')}`);
+        if (f.endsWith('periodRoutes.ts') || /periodId|requireRange|\b(?:from|to)\?:|\bquery\.(?:from|to)\b/i.test(block)) found.push(`${m[1]!.toUpperCase()} ${m[2] ?? base + (m[3] ?? '')}`);
       }
     }
     return found.sort();
@@ -341,6 +379,6 @@ describe('every endpoint that takes a period', () => {
 
   // A new endpoint that takes a period must be added to the table above, or explained below it.
   it('the table is complete', () => {
-    expect(routesNamingAPeriod()).toEqual([...Object.keys(TABLE), ...Object.keys(NOT_ASKED)].sort());
+    expect(routesNamingAPeriod()).toEqual([...Object.keys(TABLE), ...RANGES, ...OPTIONAL, ...Object.keys(NOT_ASKED)].sort());
   });
 });

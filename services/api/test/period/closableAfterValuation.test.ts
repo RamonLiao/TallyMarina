@@ -122,7 +122,7 @@ class Company {
       .map((t) => this.db.prepare(`SELECT * FROM ${t} WHERE entity_id = ? ORDER BY rowid`).all(C));
   }
   async rollForward(month: string): Promise<RollForward> {
-    return (await ok(this.app.inject({ method: 'GET', url: `/entities/${C}/roll-forward?periodId=${month}` }))).json() as RollForward;
+    return (await ok(this.app.inject({ method: 'GET', url: `/entities/${C}/roll-forward?from=${month}&to=${month}` }))).json() as RollForward;
   }
   /** The month's roll-forward shows these figures, adds up, agrees with the ledger, and lets the month be complete. */
   async ties(month: string, want: { opening: number; additions?: number; disposals?: number; gains?: number; losses?: number; closing: number }): Promise<void> {

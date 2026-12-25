@@ -2,7 +2,7 @@
 // company has: nothing falls back to a default period.
 import type { Db } from '../store/db.js';
 import { ApiError } from '../http/errors.js';
-import { isDate, localDate, monthBounds, nextMonth } from './calendar.js';
+import { isDate, isMonthId, localDate, monthBounds, nextMonth } from './calendar.js';
 
 export interface PeriodRow {
   entityId: string; periodId: string;
@@ -60,6 +60,30 @@ export function requirePeriod(db: Db, entityId: string, periodId: unknown): Peri
     .get(entityId, periodId) as PeriodRow | undefined;
   if (!row) throw new ApiError(404, 'PERIOD_NOT_FOUND', `no period ${periodId}`);
   return row;
+}
+
+/**
+ * The months a report covers, both ends included, from what a request asked for. The company's own months are the
+ * limit: a start before the first one counts from the first one, but the end has to be there.
+ */
+export function requireRange(db: Db, entityId: string, from: unknown, to: unknown): { from: string; to: string } {
+  if ([from, to].some((v) => typeof v !== 'string' || v === '')) {
+    throw new ApiError(400, 'PERIOD_ID_REQUIRED', 'from and to are required');
+  }
+  const last = requirePeriod(db, entityId, to).periodId;
+  const { firstPeriod } = getPeriodSettings(db, entityId);
+  const start = requirePeriod(db, entityId, isMonthId(from) && from < firstPeriod ? firstPeriod : from).periodId;
+  if (start > last) throw new ApiError(400, 'VALIDATION', `from ${start} is after to ${last}`);
+  return { from: start, to: last };
+}
+
+/** Whether any month from `from` to `to` is not locked, so that its figures can still change. */
+export function hasOpenMonth(db: Db, entityId: string, from: string, to: string): boolean {
+  return db.prepare(
+    `SELECT 1 FROM accounting_period p
+     LEFT JOIN period_lock l ON l.entity_id = p.entity_id AND l.period_id = p.period_id AND l.status = 'LOCKED'
+     WHERE p.entity_id = ? AND p.period_id BETWEEN ? AND ? AND l.period_id IS NULL LIMIT 1`,
+  ).get(entityId, from, to) !== undefined;
 }
 
 /** The company's month holding a local date ('YYYY-MM-DD'), or null when it has none or the date does not exist. */

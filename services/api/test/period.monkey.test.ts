@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { ingestEvent, PeriodLockedError } from '../src/http/ingestEvent.js';
-import { listPeriods } from '../src/store/periodQuery.js';
+import { listPeriodRows } from '../src/period/store.js';
 import { seedEntity } from './helpers.js';
 import { lockThrough, withPeriods } from './helpers/periods.js';
 
@@ -101,7 +101,7 @@ describe('period attribution — monkey (adversarial)', () => {
     expect(inJan.n).toBe(1); // only the pre-lock event, none post-lock
   });
 
-  it('many distinct periods (40 months) enumerate without error via listPeriods', () => {
+  it('many distinct periods (40 months) enumerate without error, with no month missing between them', () => {
     for (let y = 2016; y < 2026; y++) {
       for (const m of ['02', '05', '08', '11']) {
         ingestEvent(db, ENTITY_ID, JSON.stringify({ eventTime: `${y}-${m}-01T00:00:00Z` }), Date.now());
@@ -110,9 +110,8 @@ describe('period attribution — monkey (adversarial)', () => {
     const n = db.prepare(`SELECT COUNT(DISTINCT period_id) AS n FROM events WHERE entity_id = ?`).get(ENTITY_ID) as { n: number };
     expect(n.n).toBe(40);
 
-    const periods = listPeriods(db, ENTITY_ID);
-    expect(periods).toHaveLength(40);
-    expect(periods.every((p) => typeof p.periodId === 'string' && /^\d{4}-(02|05|08|11)$/.test(p.periodId))).toBe(true);
-    expect(periods.every((p) => p.lockStatus === 'OPEN')).toBe(true);
+    const upTo2025 = listPeriodRows(db, ENTITY_ID).map((p) => p.periodId).filter((id) => id < '2026-01');
+    expect(upTo2025).toHaveLength(120); // the 80 months without an event are listed too
+    expect(upTo2025.slice(0, 3)).toEqual(['2016-01', '2016-02', '2016-03']);
   });
 });

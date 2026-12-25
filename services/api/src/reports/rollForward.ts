@@ -5,7 +5,7 @@
 // boundary). Do NOT re-derive from accounting-spec §4.2's literal wording; the memo is the
 // authority (user-ratified 2026-07-13; see memo §4 Deviation 1/2, Finding 2).
 import type { Db } from '../store/db.js';
-import { policyForPeriod } from '../store/policyStore.js';
+import { policyForPeriod, type PolicyDoc } from '../store/policyStore.js';
 import { listPeriodRows, requirePeriod } from '../period/store.js';
 
 export interface RollForwardRow {
@@ -22,11 +22,15 @@ export interface RollForwardRow {
   identityOk: boolean;
 }
 export interface RollForward {
+  /** `reason` is then the standard that has no roll-forward, or MIXED_STANDARDS. */
   notApplicable: boolean; reason: string | null;
   rows: RollForwardRow[];
   tbTie: { digitalAssetsClosingMinor: string; closingFvTotalMinor: string; ok: boolean } | null;
   identitiesOk: boolean;
 }
+
+/** The months asked for were not all reported under one standard, so there is no one table for them (design 1c §8.2). */
+export const MIXED_STANDARDS = 'MIXED_STANDARDS';
 
 interface MvRow { period: string; deltaCost: bigint }
 interface LvRow { period: string; reason: string; delta: bigint }
@@ -71,20 +75,21 @@ function readCoinRows(db: Db, entityId: string, coinType: string, wanted: (perio
 const knownPeriods = (db: Db, entityId: string): Set<string> =>
   new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
 
+// Over a range of months, P is all of them: opening is before `from`, closing at the end of `to`.
 // memo §2/§5: closingFV(P) = openingFV(P) + additionsCost(P) − disposalsCarrying(P) + (gains − losses)(P)
 // glClosingForCoin is this coin's DigitalAssets GL closing (journal side, computed once in
 // buildRollForward via digitalAssetsClosingForCoins) — identityOk ties the lot-side closingFV to
 // it (per-coin GL tie, spec v1.2). The six roll-forward columns remain the ASU presentation.
-function computeRow(db: Db, entityId: string, periodId: string, coinType: string, glClosingForCoin: bigint): RollForwardRow {
+function computeRow(db: Db, entityId: string, from: string, to: string, coinType: string, glClosingForCoin: bigint): RollForwardRow {
   const known = knownPeriods(db, entityId);
   // A row in a month the company does not have cannot be placed, so it throws rather than dropping out of the totals.
   const placed = (p: string): string => {
     if (!known.has(p)) throw new Error(`buildRollForward: unknown period ${p}`);
     return p;
   };
-  const before = (p: string): boolean => placed(p) < periodId;
-  const upTo = (p: string): boolean => placed(p) <= periodId;
-  const inP = (p: string): boolean => p === periodId;
+  const before = (p: string): boolean => placed(p) < from;
+  const upTo = (p: string): boolean => placed(p) <= to;
+  const inP = (p: string): boolean => p >= from && p <= to;
 
   const { movements, valsLive } = readCoinRows(db, entityId, coinType, upTo);
 
@@ -195,17 +200,39 @@ function digitalAssetsClosingForCoins(
   return { perCoin, unparseable };
 }
 
-export function buildRollForward(db: Db, entityId: string, periodId: string): RollForward {
-  requirePeriod(db, entityId, periodId); // before the policy branch: an unknown month is refused on every track
-  const { doc } = policyForPeriod(db, entityId, periodId);
+/**
+ * Whether the months were reported in ways one table cannot hold: under two standards, or with a coin taken up by
+ * ASU 2023-08 in some of them only. The latter counts from the coin's first movement on: before it there is nothing the
+ * other months left out.
+ */
+function mixedStandards(db: Db, entityId: string, from: string, to: string): boolean {
+  const months = listPeriodRows(db, entityId).filter((p) => p.periodId >= from && p.periodId <= to)
+    .map((p) => ({ id: p.periodId, doc: policyForPeriod(db, entityId, p.periodId).doc }));
+  const standards = new Set(months.map((m) => m.doc.accountingStandard));
+  if (standards.size > 1) return true;
+  if (!standards.has('US_GAAP')) return false;
+  const firstMoved = db.prepare('SELECT MIN(period_id) AS id FROM lot_movement WHERE entity_id = ? AND coin_type = ?');
+  const covers = (doc: PolicyDoc, coin: string): boolean => doc.asu202308Applies[coin] === true;
+  return [...new Set(months.flatMap((m) => Object.keys(m.doc.asu202308Applies)))].some((coin) => {
+    const { id } = firstMoved.get(entityId, coin) as { id: string | null };
+    return id !== null && months.some((m) => covers(m.doc, coin)) && months.some((m) => m.id >= id && !covers(m.doc, coin));
+  });
+}
+
+export function buildRollForward(db: Db, entityId: string, from: string, to: string = from): RollForward {
+  for (const target of [from, to]) requirePeriod(db, entityId, target); // before the policy branch: an unknown month is refused on every track
+  if (mixedStandards(db, entityId, from, to)) {
+    return { notApplicable: true, reason: MIXED_STANDARDS, rows: [], tbTie: null, identitiesOk: true };
+  }
+  const { doc } = policyForPeriod(db, entityId, to);
   if (doc.accountingStandard !== 'US_GAAP') {
     return { notApplicable: true, reason: doc.accountingStandard, rows: [], tbTie: null, identitiesOk: true };
   }
 
   const coins = Object.entries(doc.asu202308Applies).filter(([, v]) => v).map(([k]) => k);
   // Compute the per-coin DigitalAssets GL closing ONCE, then tie each row against its own coin.
-  const { perCoin, unparseable } = digitalAssetsClosingForCoins(db, entityId, periodId, coins);
-  const rows = coins.map((coinType) => computeRow(db, entityId, periodId, coinType, perCoin.get(coinType) ?? 0n));
+  const { perCoin, unparseable } = digitalAssetsClosingForCoins(db, entityId, to, coins);
+  const rows = coins.map((coinType) => computeRow(db, entityId, from, to, coinType, perCoin.get(coinType) ?? 0n));
 
   const closingFvTotal = sum(rows, (r) => BigInt(r.closingFvMinor));
   // tbTie is now the AGGREGATE view of the per-coin ties (Σ GL vs Σ closingFV) — kept for the

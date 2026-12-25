@@ -20,8 +20,10 @@ interface PoolLot { qty: bigint; cost: bigint; wallet: string; coinType: string;
 // the probe of "what would today's rules produce". An in-memory lot pool per (wallet,
 // coinType) feeds each event's FIFO input. Non-POSTABLE (or a defensive throw) is recorded
 // in simulationGaps and skipped — never thrown, never faked as a zero lot.
-export function simulateLots(db: Db, entityId: string): SimulateResult {
+// With `through`, only the events of the months up to it are replayed.
+export function simulateLots(db: Db, entityId: string, through?: string): SimulateResult {
   const posted = listByStatus(db, entityId, 'POSTED')
+    .filter((ev) => through === undefined || !ev.periodId || ev.periodId <= through)
     .sort((a, b) => eventTimeOf(a).localeCompare(eventTimeOf(b)) || a.id.localeCompare(b.id));
 
   const pool = new Map<string, PoolLot>();

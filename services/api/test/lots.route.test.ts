@@ -73,7 +73,7 @@ interface LotsBody {
   groups: Array<{ wallet: string; coinType: string; lots: Array<{ origin: string; costMinor: string; acquireJeId: string | null }> }>;
 }
 async function getLots(app: FastifyInstance & { _db: Db }): Promise<LotsBody> {
-  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
   expect(r.statusCode).toBe(200);
   return r.json() as LotsBody;
 }
@@ -86,7 +86,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     // so the DTO can report its scale; without a registry row decimals is null (unknown scale).
     registerTestAsset(app._db, E, '0x2::sui::SUI', 9);
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { groups: Array<{ wallet: string; coinType: string; decimals: number | null; lots: Array<Record<string, unknown>> }> };
     expect(body.groups).toHaveLength(1);
@@ -123,7 +123,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     // Persisted lot rows stay intact; only the sim replay hits a gap for this lot.
     db.prepare(`UPDATE events SET raw_json = json_remove(raw_json, '$.openingCostMinor') WHERE id = 'open1'`).run();
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as {
       simulationGaps: string[];
@@ -149,7 +149,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     expect(before).toBeTruthy();
     db.prepare(`DELETE FROM lot_movement WHERE lot_id = 'OPEN-open1'`).run();
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as {
       simulationGaps: string[];
@@ -179,7 +179,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
 
     const before = db.prepare('SELECT id, delta_qty_minor, delta_cost_minor, lot_seq FROM lot_movement ORDER BY id').all();
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { groups: Array<{ lots: Array<{ lotId: string; costMinor: string; drift: null | { recomputed: { qtyMinor: string; costMinor: string }; persisted: { qtyMinor: string; costMinor: string } } }> }> };
     const lot = body.groups[0]!.lots[0]!;
@@ -204,7 +204,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     seedAuto(db, 'pay2', payment({ eventId: 'pay2', eventTime: '2026-06-06T00:00:00Z', quantityMinor: '600000000', txDigest: 'DIG2', eventIndex: 1 }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as {
       simulationGaps: string[];
@@ -221,7 +221,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     insertEntity(app._db, { id: 'empty', displayName: 'Empty', chainObjectId: '0xe', originalPackageId: '0xp' });
     withPeriods(app._db, 'empty');
     addTestMember(app._db, 'empty');
-    const r = await app.inject({ method: 'GET', url: `/entities/empty/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/empty/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     expect((r.json() as { groups: unknown[] }).groups).toEqual([]);
   });
@@ -249,7 +249,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
 
   it('unknown entity → 404 (mirrors other GET routes)', async () => {
     const app = await freshApp();
-    const r = await app.inject({ method: 'GET', url: `/entities/ghost/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/ghost/lots?periodId=${P}` });
     expect(r.statusCode).toBe(404);
     expect((r.json() as { error: { code: string } }).error.code).toBe('ENTITY_NOT_FOUND');
   });

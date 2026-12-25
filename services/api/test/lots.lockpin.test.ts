@@ -131,7 +131,7 @@ describe('locked-period pin: persisted basis is immutable, P+1 folds from it (C4
     priceHolder.unit = '200';
 
     // (a) GET /lots recomputes at the NEW price → drift object with BOTH sides visible.
-    const r1 = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r1 = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r1.statusCode).toBe(200);
     const body = r1.json() as LotsBody;
     expect(body.simulationGaps).toEqual([]); // clean replay — the drift is real, not a gap

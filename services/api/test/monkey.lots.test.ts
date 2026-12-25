@@ -92,7 +92,7 @@ interface LotsBody {
   simulationGaps: string[];
 }
 async function getLots(app: FastifyInstance & { _db: Db }): Promise<LotsBody> {
-  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
   expect(r.statusCode).toBe(200);
   return r.json() as LotsBody;
 }
@@ -245,7 +245,7 @@ describe('monkey: lot ledger integrity under garbage, concurrency, restart (C4 T
 
   it('GET /lots on a zero-event entity → empty groups, no 500', async () => {
     const app = await freshApp(); // entity E exists but has no events
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     expect((r.json() as { groups: unknown[] }).groups).toEqual([]);
     await app.close();

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { ingestEvent, PeriodLockedError } from '../src/http/ingestEvent.js';
 import { lockPeriod } from '../src/periodLock/store.js';
-import { listPeriods } from '../src/store/periodQuery.js';
+import { listPeriodRows } from '../src/period/store.js';
 import { seedEntity } from './helpers.js';
 import { withPeriods } from './helpers/periods.js';
 
@@ -27,7 +27,7 @@ describe('cross-month cutoff-reject demo script', () => {
     const q2 = ingestEvent(db, ENTITY_ID, JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }), Date.now());
     expect(q2.periodId).toBe('2026-06');
 
-    const periods = listPeriods(db, ENTITY_ID).map((p) => p.periodId);
+    const periods = listPeriodRows(db, ENTITY_ID).map((p) => p.periodId);
     expect(periods).toContain('2026-05');
     expect(periods).toContain('2026-06');
 

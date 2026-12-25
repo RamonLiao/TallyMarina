@@ -28,13 +28,14 @@ export interface LotsDTO {
 
 type LotEntry = LotsDTO['groups'][number]['lots'][number];
 
-export function buildLotsDTO(db: Db, entityId: string): LotsDTO {
-  const { lots: sim, simulationGaps, gapPools } = simulateLots(db, entityId);
+/** The holdings at the end of month `through`; whatever later months did does not show. */
+export function buildLotsDTO(db: Db, entityId: string, through: string): LotsDTO {
+  const { lots: sim, simulationGaps, gapPools } = simulateLots(db, entityId, through);
   const hasGaps = simulationGaps.length > 0;
 
   // Union of (wallet, coinType) pools from BOTH the persisted ledger and the recompute —
   // a sim-only pool (persisted rows deleted / folded to nothing) must still surface.
-  const all = listLotMovements(db, entityId);
+  const all = listLotMovements(db, entityId, { through });
   const keys: string[] = [];
   const seen = new Set<string>();
   const pushKey = (k: string): void => { if (!seen.has(k)) { seen.add(k); keys.push(k); } };
@@ -52,8 +53,8 @@ export function buildLotsDTO(db: Db, entityId: string): LotsDTO {
     const sep = key.indexOf('|');
     const wallet = key.slice(0, sep);
     const coinType = key.slice(sep + 1);
-    const folded = foldRemainingLots(db, entityId, wallet, coinType);
-    const groupMoves = listLotMovements(db, entityId, { wallet, coinType });
+    const folded = foldRemainingLots(db, entityId, wallet, coinType, through);
+    const groupMoves = listLotMovements(db, entityId, { wallet, coinType, through });
     const foldedIds = new Set(folded.map((l) => l.lotId));
 
     const lots: LotEntry[] = folded.map((lot) => {
