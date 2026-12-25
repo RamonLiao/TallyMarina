@@ -48,7 +48,7 @@ describe('buildRuleInput takes caller-supplied prices, no fabricated demo price 
       { id: 'px-1', coinType: COIN, priceCurrency: 'USD', asOfDate: '2026-06-05', unitPriceMinor: '777' },
     ];
     const input = buildRuleInput(eventRow(paymentRaw()), {
-      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), prices,
+      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), eventDate: '2026-06-05', prices,
     });
     expect(input.prices).toBe(prices);
     expect(input.prices).not.toEqual([{ id: 'px-1', coinType: COIN, priceCurrency: 'USD', asOfDate: '2026-06-05', unitPriceMinor: '100' }]);
@@ -56,7 +56,7 @@ describe('buildRuleInput takes caller-supplied prices, no fabricated demo price 
 
   it('opts.prices omitted → RuleInput.prices is empty (no fabricated 100)', () => {
     const input = buildRuleInput(eventRow(paymentRaw()), {
-      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(),
+      periodId: '2026-06', periodOpen: true, lots: [], policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), eventDate: '2026-06-05',
     });
     expect(input.prices).toEqual([]);
   });

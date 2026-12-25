@@ -14,6 +14,8 @@ import { insertLotMovement, acquireLotSeq } from '../../src/store/lotMovementSto
 import { insertSnapshot } from '../../src/store/snapshotStore.js';
 import { buildRuleInput } from '../../src/http/buildRuleInput.js';
 import { lotsForEvent } from '../../src/http/lotsForEvent.js';
+import { eventDateOf, pricesForEvent } from '../../src/http/pricesForEvent.js';
+import { executeRun } from '../../src/revaluation/orchestrate.js';
 import { getActivePolicy, getActiveCoaMapping, toResolvedPolicySet, buildCoaMappingFromRules } from '../../src/store/policyStore.js';
 import { evaluate, leafHash, type JournalEntry } from '../../src/deps/rulesEngine.js';
 import { buildSnapshot, InMemorySnapshotRepo } from '../../src/deps/snapshotSvc.js';
@@ -66,7 +68,10 @@ export async function runPipeline(
   const enginePolicy = toResolvedPolicySet(activePolicy.doc, true);
   const engineCoa = buildCoaMappingFromRules(activeCoa.rules);
   for (const ev of approved) {
-    const out = evaluate(buildRuleInput(ev, { periodId, periodOpen: true, lots: lotsForEvent(db, ev), policySet: enginePolicy, coaMapping: engineCoa })); // scenario DB — period never locked at this stage;
+    const out = evaluate(buildRuleInput(ev, {
+      periodId, periodOpen: true, lots: lotsForEvent(db, ev), policySet: enginePolicy, coaMapping: engineCoa, // the month is not locked yet
+      eventDate: eventDateOf(db, ev), prices: pricesForEvent(db, ev),
+    }));
     if (out.decision !== 'POSTABLE') {
       console.warn(`  SKIP ${ev.id}: ${out.decision} ${JSON.stringify(out.exceptions)}`);
       continue;
@@ -102,6 +107,9 @@ export async function runPipeline(
     markPosted(db, ev.id);
     console.log(`  posted ${ev.id}: ${out.journalEntries.length} JE(s), ${out.lotMovements.length} movement(s)`);
   }
+
+  // A month with holdings can be locked only after they were valued at its end.
+  executeRun(db, cfg.entityId, periodId, Date.now());
 
   const jeRows = listJournal(db, cfg.entityId);
   if (jeRows.length === 0) throw new Error('no journal entries posted — fix buildRuleInput / fixture data');

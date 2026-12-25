@@ -7,7 +7,7 @@ export async function run(): Promise<void> {
   const hasSigner = !!process.env.SUI_PK;
   const { app, db, cfg } = await buildApp({ realChain: hasSigner });
   const entity = encodeURIComponent(cfg.entityId);
-  const periodId = '2026-Q2';
+  const periodId = '2026-06'; // the seeded company's first month
 
   // ── Pipeline: classify → journal → snapshot ──
   await runPipeline(db, cfg, stubClassify, { periodId });

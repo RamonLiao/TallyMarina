@@ -7,7 +7,7 @@ export async function run(): Promise<void> {
   const client = lowConfidenceOnce();
   const { app, db, cfg } = await buildApp({ classifyClient: client });
   const entity = encodeURIComponent(cfg.entityId);
-  const periodId = '2026-Q2';
+  const periodId = '2026-06'; // the seeded company's first month
 
   // ── Step 1: Classify all events via HTTP ──
   // First event gets low confidence → NEEDS_REVIEW → CLASSIFY_REVIEW exception (blocking)
@@ -22,7 +22,7 @@ export async function run(): Promise<void> {
   }
 
   // ── Step 2: Verify ≥1 open blocking exception ──
-  const exc1 = await inject(app, 'GET', `/entities/${entity}/exceptions`);
+  const exc1 = await inject(app, 'GET', `/entities/${entity}/exceptions?periodId=${periodId}`);
   assert(exc1.status === 200, `exceptions fetch failed: ${exc1.status}`);
   const { exceptions: list1, summary: sum1 } = exc1.body;
   assert(sum1.blocking >= 1, `expected ≥1 blocking exception, got ${sum1.blocking}. exceptions=${JSON.stringify(list1)}`);
@@ -50,8 +50,16 @@ export async function run(): Promise<void> {
   );
   assert(dispRes.status === 200, `disposition failed: ${JSON.stringify(dispRes.body)}`);
 
+  // The fixture holds more than one event for review (the stub disagrees with what ingestion read): dismiss the rest too.
+  for (const other of list1.filter((e: { category: string; exceptionId: string }) =>
+    (e.category === 'CLASSIFY_REVIEW' || e.category === 'RULES_FAILED') && e.exceptionId !== exId)) {
+    const r = await inject(app, 'POST', `/exceptions/${encodeURIComponent(other.exceptionId)}/disposition`,
+      { state: 'dismissed', reasonCode: 'RECLASSIFIED', periodId });
+    assert(r.status === 200, `disposition of ${other.exceptionId} failed: ${JSON.stringify(r.body)}`);
+  }
+
   // ── Step 5: Re-read — dismissed exception still appears (control-hole guard) ──
-  const exc2 = await inject(app, 'GET', `/entities/${entity}/exceptions`);
+  const exc2 = await inject(app, 'GET', `/entities/${entity}/exceptions?periodId=${periodId}`);
   assert(exc2.status === 200, `exceptions re-fetch failed: ${exc2.status}`);
   const { exceptions: list2, summary: sum2 } = exc2.body;
 
@@ -85,6 +93,10 @@ export async function run(): Promise<void> {
   assert(rulesRes.status === 200, `run-rules failed: ${JSON.stringify(rulesRes.body)}`);
   const jeCount: number = (rulesRes.body.journal ?? []).length;
   assert(jeCount > 0, `no journal entries after run-rules`);
+
+  // A month with holdings can be locked only after they were valued at its end.
+  const reval = await inject(app, 'POST', `/entities/${entity}/revaluation/run`, { periodId });
+  assert(reval.status === 201, `revaluation failed: ${JSON.stringify(reval.body)}`);
 
   // ── Step 9: Dismiss open material recon breaks ──
   const reconRes = await inject(app, 'GET', `/entities/${entity}/reconciliation?periodId=${periodId}`);
