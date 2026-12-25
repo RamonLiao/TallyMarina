@@ -18,6 +18,11 @@
   user-select: none;
   cursor: pointer;
 }
+/* A coin type keeps its modules and parameters, so it can be long: it wraps, at the <wbr>s first. */
+.wrap {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
 
 /* 24x24 to hit; the negative margin keeps the line as high as its text. */
 .copy {

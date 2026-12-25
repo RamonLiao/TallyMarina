@@ -64,6 +64,9 @@
   border: 1px dashed var(--paper-line);
 }
 
+/* A coin type can wrap, so auto table layout would squeeze this column to one word per line; the table scrolls instead. */
+.reports-rollforward td:first-child > span { min-width: 220px; }
+
 .reports-rollforward ul {
   margin: var(--s-1) 0 0;
   padding-left: var(--s-3);

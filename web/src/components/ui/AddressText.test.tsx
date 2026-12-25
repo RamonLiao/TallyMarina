@@ -147,6 +147,7 @@ describe('the float', () => {
 
   it('copying with the mouse does not leave it open after the pointer has gone', async () => {
     const u = setup(vi.fn().mockResolvedValue(undefined));
+    focusVisible(false); // what a browser says about a button focused by a click
     render(<AddressText address={LONG} />);
     await u.click(copy());
     await u.unhover(copy());
@@ -251,6 +252,83 @@ it('clicks inside it, the float included, do not reach a clickable row', async (
   expect(onRow).not.toHaveBeenCalled();
 });
 
+/** jsdom's answer for :focus-visible is not a browser's: each test states what the browser would say. */
+function focusVisible(answer: boolean | 'unsupported') {
+  const real = Element.prototype.matches;
+  vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+    if (selector !== ':focus-visible') return real.call(this, selector);
+    if (answer === 'unsupported') throw new DOMException('unknown pseudo-class', 'SyntaxError');
+    return answer;
+  });
+}
+
+describe('focus', () => {
+  const refocus = () => { act(() => { copy().blur(); }); act(() => { copy().focus(); }); };
+
+  it('a window switch after a mouse click focuses the button again without opening the float', async () => {
+    const u = setup(vi.fn().mockResolvedValue(undefined));
+    focusVisible(false);
+    render(<AddressText address={LONG} />);
+    await u.click(copy());
+    await u.unhover(copy());
+    refocus();
+    expect(copy()).toHaveFocus();
+    expect(float()).toBeNull();
+  });
+
+  it('a focus the browser shows as focus opens it', () => {
+    focusVisible(true);
+    render(<AddressText address={LONG} />);
+    act(() => { copy().focus(); });
+    expect(float()).toHaveTextContent(LONG);
+  });
+
+  it('where the selector is unknown, focus opens it and nothing is thrown', () => {
+    focusVisible('unsupported');
+    render(<AddressText address={LONG} />);
+    act(() => { copy().focus(); });
+    expect(float()).toHaveTextContent(LONG);
+  });
+});
+
+describe('when the address changes under it (another row is selected)', () => {
+  const NEXT = `0x${'9'.repeat(64)}`;
+
+  it('drops the check mark, the announcement, the float and the timer', async () => {
+    const u = setup(vi.fn().mockResolvedValue(undefined));
+    const { rerender } = render(<AddressText address={LONG} />);
+    await u.click(screen.getByText(SHORT));
+    await u.click(copy());
+    expect(copy()).toHaveAttribute('data-state', 'copied');
+    const timers = vi.getTimerCount();
+    rerender(<AddressText address={NEXT} />);
+    expect(copy()).toHaveAttribute('data-state', 'idle');
+    expect(status()).toHaveTextContent('');
+    expect(float()).toBeNull();
+    expect(vi.getTimerCount()).toBeLessThan(timers);
+  });
+
+  it('a copy of the previous one that resolves afterwards is not reported on the new one', async () => {
+    let resolve!: () => void;
+    const u = setup(vi.fn(() => new Promise<void>((r) => { resolve = r; })));
+    const { rerender } = render(<AddressText address={LONG} />);
+    await u.click(copy());
+    rerender(<AddressText address={NEXT} />);
+    await act(async () => { resolve(); });
+    expect(copy()).toHaveAttribute('data-state', 'idle');
+    expect(status()).toHaveTextContent('');
+  });
+});
+
+it('a long coin type can wrap, at the separators first; a plain address stays on one line', () => {
+  const { container } = render(<><CoinText coinType={`0xa::pool::LP<0x2::sui::SUI, 0xb::usdc::USDC>`} /><AddressText address={LONG} /></>);
+  // Short packages: nothing is shortened, so the visible text is the whole value; it must wrap all the same.
+  const coin = container.querySelector('wbr')!.parentElement!;
+  expect(coin.textContent).toBe('0xa::pool::LP<0x2::sui::SUI, 0xb::usdc::USDC>');
+  expect(coin.querySelectorAll('wbr').length).toBeGreaterThan(3);
+  expect(screen.getByText(SHORT).querySelectorAll('wbr')).toHaveLength(0);
+});
+
 describe('CoinText', () => {
   const A = `0xaaaa${'0'.repeat(56)}1111::usdc::USDC`;
   const B = `0xbbbb${'0'.repeat(56)}2222::usdc::USDC`;
@@ -258,8 +336,8 @@ describe('CoinText', () => {
   it('two coins with one symbol differ by the shortened type, which is never dropped', () => {
     const { container } = render(<><p><CoinText coinType={A} /></p><p><CoinText coinType={B} /></p></>);
     expect(screen.getAllByText('USDC')).toHaveLength(2);
-    expect(screen.getByText('0xaaaa…1111::USDC')).toBeInTheDocument();
-    expect(screen.getByText('0xbbbb…2222::USDC')).toBeInTheDocument();
+    expect(screen.getByText('0xaaaa…1111::usdc::USDC')).toBeInTheDocument();
+    expect(screen.getByText('0xbbbb…2222::usdc::USDC')).toBeInTheDocument();
     expect(container.querySelectorAll('[aria-hidden="true"]:not(svg)')).toHaveLength(2);
   });
 

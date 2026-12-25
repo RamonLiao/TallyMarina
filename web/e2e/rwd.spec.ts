@@ -192,7 +192,7 @@ test('RWD: an open period with books', async ({ page }) => {
 
   const steps = await openClassify(page);
   // Shown short; the whole type is still in the step, for a screen reader and Copy.
-  await expect(steps.getByText(`0x${'ab'.repeat(2)}…abab::COIN`)).toBeVisible();
+  await expect(steps.getByText(`0x${'ab'.repeat(2)}…abab::mod::COIN`)).toBeVisible();
   await expect(steps.getByText(LONG_COIN)).toHaveClass('sr-only');
   await check(page, 'step-classify');
 

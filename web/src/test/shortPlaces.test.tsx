@@ -24,7 +24,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const PKG = `0x9a52${'ab'.repeat(28)}d74b`;
 const COIN = `${PKG}::usdc::USDC`;
-const SHORT_COIN = '0x9a52…d74b::USDC';
+const SHORT_COIN = '0x9a52…d74b::usdc::USDC';
 const WALLET = `0x1a2b${'cd'.repeat(28)}3c1d`;
 const SHORT_WALLET = '0x1a2b…3c1d';
 
@@ -58,7 +58,7 @@ it('price entry: the option is text with the short type, and the chosen asset ca
   const other = `0xbbbb${'0'.repeat(56)}2222::usdc::USDC`;
   const asset = (coinType: string) => ({ coinType, symbol: 'USDC', decimals: 6 }) as never;
   const { container } = render(<PriceEntryForm entityId="e1" periodId="2026-Q2" assets={[asset(COIN), asset(other)]} onSaved={() => {}} />);
-  expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([`USDC — ${SHORT_COIN}`, 'USDC — 0xbbbb…2222::USDC']);
+  expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([`USDC — ${SHORT_COIN}`, 'USDC — 0xbbbb…2222::usdc::USDC']);
   expect(screen.getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).toEqual([COIN, other]);
   await screen.findByText(SHORT_COIN);
   expect(visible(container)).not.toContain(PKG);

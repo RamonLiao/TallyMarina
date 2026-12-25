@@ -102,7 +102,12 @@ export function PriceEntryForm({
         </select>
       </label>
       {/* An option holds text only: the whole type is read and copied here, before a price is entered. */}
-      {chosen && <div><CoinText key={chosen.coinType} coinType={chosen.coinType} symbol={chosen.symbol} /></div>}
+      {chosen && (
+        <div className="policy-field reval-price-chosen">
+          <span className="policy-defrow-label" aria-hidden="true" />
+          <div><CoinText coinType={chosen.coinType} symbol={chosen.symbol} /></div>
+        </div>
+      )}
       <label className="policy-field">
         <span className="policy-defrow-label">As of (period cut-off)</span>
         <input

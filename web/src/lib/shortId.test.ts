@@ -45,18 +45,40 @@ describe('coinSymbol', () => {
 });
 
 describe('shortCoinType', () => {
-  it('is <package>::<symbol>, with the padded and the short form of 0x2 reading the same', () => {
-    expect(shortCoinType(PADDED_SUI)).toBe('0x2::SUI');
-    expect(shortCoinType('0x2::sui::SUI')).toBe('0x2::SUI');
-    expect(shortCoinType(`${PKG}::usdc::USDC`)).toBe('0x9a52…d74b::USDC');
-    expect(shortCoinType('0xa::pool::LP<0x2::sui::SUI>')).toBe('0xa::LP<…>');
+  const OTHER = `0xbbbb${'0'.repeat(56)}2222`;
+
+  it('is <package>::<module>::<Type>, with the padded and the short form of 0x2 reading the same', () => {
+    expect(shortCoinType(PADDED_SUI)).toBe('0x2::sui::SUI');
+    expect(shortCoinType('0x2::sui::SUI')).toBe('0x2::sui::SUI');
+    expect(shortCoinType(`${PKG}::usdc::USDC`)).toBe('0x9a52…d74b::usdc::USDC');
+  });
+  it('keeps every type parameter, shortened by the same rule', () => {
+    expect(shortCoinType(`0xa::pool::LP<${PADDED_SUI}, ${OTHER}::usdc::USDC>`)).toBe('0xa::pool::LP<0x2::sui::SUI, 0xbbbb…2222::usdc::USDC>');
+    expect(shortCoinType('0xa::pool::LP<0x2::sui::SUI,0xb::c::D>')).toBe('0xa::pool::LP<0x2::sui::SUI, 0xb::c::D>');
+    expect(shortCoinType(`0xa::w::W<u64, vector<${PKG}::usdc::USDC>, vector<u8>>`)).toBe('0xa::w::W<u64, vector<0x9a52…d74b::usdc::USDC>, vector<u8>>');
+  });
+  it('shows different coins differently: by module, by parameter and by a nested parameter', () => {
+    const groups = [
+      [`${PKG}::usdc::USDC`, `${PKG}::usdc_v2::USDC`],
+      ['0xa::pool::LP<0x2::sui::SUI>', '0xa::pool::LP<0xb::usdc::USDC>'],
+      ['0xa::pool::LP<0x2::sui::SUI, 0xb::c::D>', '0xa::pool::LP<0xb::c::D, 0x2::sui::SUI>'],
+      ['0xa::w::W<0xa::pool::LP<0x2::sui::SUI>>', '0xa::w::W<0xa::pool::LP<0x3::sui::SUI>>'],
+    ];
+    for (const [one, two] of groups) expect(shortCoinType(one!)).not.toBe(shortCoinType(two!));
   });
   it('keeps one zero of an all-zero package', () => {
-    expect(shortCoinType('0x000::a::B')).toBe('0x0::B');
+    expect(shortCoinType('0x000::a::B')).toBe('0x0::a::B');
   });
-  it('shortens anything that is not x::y::z like an address', () => {
+  it('shortens anything that is not a well-formed type like an address, and never throws', () => {
     expect(shortCoinType('SUI')).toBe('SUI');
     expect(shortCoinType(PKG)).toBe('0x9a52…d74b');
     expect(shortCoinType(`${PKG}::usdc`)).toBe('0x9a52…usdc');
+    for (const bad of [
+      `${PKG}::a::B<`, `${PKG}::a::B<0x2::sui::SUI`, `${PKG}::a::B>`, `${PKG}::a::B<>`, `${PKG}::a::B<u64,>`,
+      `${PKG}::a::B<u64>x`, `${PKG}::a::B<u64>>`, `${PKG}::a::B<<u64>`, `${PKG}::a::B<a::b>`, `${PKG}::a::B<${PKG}>`,
+      `${'0xa::b::C<'.repeat(20000)}u8${'>'.repeat(20000)}`,
+    ]) {
+      expect(shortCoinType(bad)).toBe(shortAddress(bad));
+    }
   });
 });

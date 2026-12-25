@@ -2,7 +2,7 @@
 // "trustworthy finance" work; columns align, hashes read as hashes.
 // amountMinor is a BigInt string — never parsed to float.
 import type { JournalDTO } from '../../api/types';
-import { shortHash } from '../../lib/shortId';
+import { shortCoinType, shortHash } from '../../lib/shortId';
 
 /** Returns true iff sum of DEBIT amountMinor === sum of CREDIT amountMinor (BigInt). */
 function isBalanced(lines: JournalDTO['je']['lines']): boolean {
@@ -63,8 +63,8 @@ export function JournalTable({ journal }: { journal: JournalDTO[] }) {
                 <td style={{ padding: 'var(--s-3)', textAlign: 'right', color: 'var(--ink)' }}>
                   {l.amountMinor}
                 </td>
-                <td style={{ padding: 'var(--s-3)', color: 'var(--ink-soft)' }}>
-                  {l.origCoinType ? shortHash(l.origCoinType) : '—'}
+                <td style={{ padding: 'var(--s-3)', color: 'var(--ink-soft)' }} title={l.origCoinType ?? undefined}>
+                  {l.origCoinType ? shortCoinType(l.origCoinType) : '—'}
                 </td>
                 <td style={{ padding: 'var(--s-3)', color: 'var(--aqua)' }}>
                   {li === 0 ? shortHash(j.leafHash) : ''}

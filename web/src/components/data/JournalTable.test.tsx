@@ -57,3 +57,10 @@ it('preserves full precision for amountMinor beyond Number.MAX_SAFE_INTEGER', ()
   const cells = screen.getAllByText(bigAmount);
   expect(cells.length).toBeGreaterThanOrEqual(1);
 });
+
+it('the coin column reads like every other coin type, with the whole type in title', () => {
+  const coin = `0x9a52${'ab'.repeat(28)}d74b::usdc::USDC`;
+  const row = { ...j[0]!, je: { ...j[0]!.je, lines: [{ ...j[0]!.je.lines[0]!, origCoinType: coin }] } };
+  render(<JournalTable journal={[row]} />);
+  expect(screen.getByTitle(coin)).toHaveTextContent('0x9a52…d74b::usdc::USDC');
+});

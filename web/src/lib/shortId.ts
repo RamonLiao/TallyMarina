@@ -33,9 +33,49 @@ export function coinSymbol(coinType: string): string {
   return generics < 0 ? name : `${name.slice(0, generics)}<…>`;
 }
 
-/** `<package>::<symbol>`: the package keeps two coins with one symbol apart. */
-export function shortCoinType(coinType: string): string {
-  const parts = coinParts(coinType);
-  if (!parts) return shortAddress(coinType);
-  return `${shortAddress(parts[0].replace(/^0x0+(?=[0-9a-fA-F])/, '0x'))}::${coinSymbol(coinType)}`;
+/** Type arguments that are not structs. Only `vector` takes an argument of its own. */
+const PRIMITIVE = /^(u8|u16|u32|u64|u128|u256|bool|address|signer)$/;
+/** Deeper than any real type: past this the input is treated as malformed instead of overflowing the stack. */
+const MAX_DEPTH = 32;
+
+/** The list between a type's outer `<` and `>`, split at the commas that are not inside a nested list. */
+function typeArgs(list: string): string[] | null {
+  const args: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === '<') depth++;
+    else if (list[i] === '>') { if (--depth < 0) return null; }
+    else if (depth === 0 && list[i] === ',') { args.push(list.slice(start, i)); start = i + 1; }
+  }
+  args.push(list.slice(start));
+  return depth === 0 ? args : null;
 }
+
+/** One type, shortened, its arguments by the same rule; null when it is not well formed. */
+function shortType(type: string, depth: number): string | null {
+  if (depth > MAX_DEPTH) return null;
+  const open = type.indexOf('<');
+  const base = open < 0 ? type : type.slice(0, open);
+  let args: string[] = [];
+  if (open >= 0) {
+    if (!type.endsWith('>')) return null;
+    const split = typeArgs(type.slice(open + 1, -1));
+    if (!split) return null;
+    for (const arg of split) {
+      const short = shortType(arg.trim(), depth + 1);
+      if (short === null) return null;
+      args.push(short);
+    }
+  }
+  const suffix = args.length ? `<${args.join(', ')}>` : '';
+  if (base === 'vector') return args.length === 1 ? `vector${suffix}` : null;
+  if (PRIMITIVE.test(base)) return depth > 0 && !args.length ? base : null;
+  const parts = base.split('::');
+  if (parts.length !== 3 || !parts.every(Boolean) || base.includes('>')) return null;
+  const [pkg, module, name] = parts as [string, string, string];
+  return `${shortAddress(pkg.replace(/^0x0+(?=[0-9a-fA-F])/, '0x'))}::${module}::${name}${suffix}`;
+}
+
+/** `<package>::<module>::<Type>`: everything that tells two coins apart stays, only the packages are shortened. */
+export const shortCoinType = (coinType: string): string => shortType(coinType, 0) ?? shortAddress(coinType);
