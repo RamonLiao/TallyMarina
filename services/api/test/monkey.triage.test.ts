@@ -137,9 +137,10 @@ describe('monkey: triage', () => {
   // proposal (collectExceptions only reprojects APPROVED/AUTO events as RULES_FAILED:PERIOD_CLOSED
   // under a lock — a NEEDS_REVIEW event's CLASSIFY_REVIEW exception is unaffected by lock state).
   // Accepting that proposal after a store-level-only lock 200s. That state is unreachable through the
-  // real API though: classificationLight (src/periodLock/cockpit.ts) requires zero NEEDS_REVIEW events
-  // before /period/lock will ever succeed, and the route always runs markEntityProposalsStale right
-  // after lockPeriod (src/http/routes.ts ~L412) — so any period actually reachable via the lock route
+  // real API though: classificationLight (src/periodLock/cockpit.ts) stays red until every NEEDS_REVIEW
+  // event's CLASSIFY_REVIEW exception is resolved or dismissed, so /period/lock cannot succeed while one is
+  // undecided, and the route always runs markEntityProposalsStale after lockPeriod (src/http/routes.ts) — so
+  // any period actually reachable via the lock route
   // has already swept every open proposal stale by the time it's LOCKED. Per the plan's own guidance,
   // tightening means exercising the *reachable* case: a RULES_FAILED proposal whose exception was
   // separately dispositioned (not via accept) so the classification light goes green, proving the
@@ -152,8 +153,8 @@ describe('monkey: triage', () => {
     withPeriods(app._db, TEST_ENTITY_ID);
     ensurePolicySeed(app._db);
     addTestMember(app._db, TEST_ENTITY_ID);
-    // APPROVED with an entityId mismatch → rules engine cannot post → RULES_FAILED (not gated by
-    // the "pending NEEDS_REVIEW" half of the classification light, only by the disposition-open half).
+    // APPROVED with an entityId mismatch → rules engine cannot post → RULES_FAILED (the decision on
+    // that exception alone opens the classification light).
     app._db.prepare(
       "INSERT INTO events (id, entity_id, raw_json, final_event_type, final_purpose, status, period_id) VALUES ('ev-m5', ?, ?, 'DIGITAL_ASSET_RECEIPT', 'x', 'APPROVED', ?)",
     ).run(TEST_ENTITY_ID, JSON.stringify({ eventType: 'DIGITAL_ASSET_RECEIPT', entityId: 'WRONG-ENTITY', wallet: '0xacmeTreasury' }), P);

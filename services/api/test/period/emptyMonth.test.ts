@@ -3,7 +3,7 @@
  * WHY: months lock in order, so one month that can never turn green would stop every later one for good.
  */
 import { it, expect, beforeEach } from 'vitest';
-import { buildTestApp, type TestApp } from '../helpers/app.js';
+import { buildTestApp, needsReviewClient, type TestApp } from '../helpers/app.js';
 import { answer, C, monthsOf, type Months } from '../helpers/month.js';
 
 let app: TestApp;
@@ -15,6 +15,11 @@ const count = (table: string) =>
 const OK = [200, undefined];
 const redLights = async (periodId: string) =>
   (await c.cockpit(periodId)).lights.filter((l) => l.status !== 'mock' && l.status !== 'green').map((l) => [l.key, l.status]);
+
+/** A person's decision on one of June's exceptions. */
+const decide = (exceptionId: string, state: string, reasonCode: string) => app.inject({
+  method: 'POST', url: `/exceptions/${encodeURIComponent(exceptionId)}/disposition`, payload: { periodId: '2026-06', state, reasonCode },
+});
 
 /** A month with holdings and nothing else to do: it is red for the revaluation alone, and closes after one. */
 async function revalueAndLock(periodId: string, asOf: string): Promise<void> {
@@ -36,14 +41,38 @@ it('a month whose only event is a dismissed duplicate locks, and so does the nex
   const id = await c.receipt('2026-06-10T00:00:00Z');
   await c.classify(); // no price for the day, so the rules refuse it
   expect(answer(await c.lock('2026-06'))).toEqual([409, 'LIGHTS_NOT_GREEN']);
-  const dismissed = await app.inject({
-    method: 'POST', url: `/exceptions/${encodeURIComponent(`RULES_FAILED:${id}`)}/disposition`,
-    payload: { periodId: '2026-06', state: 'dismissed', reasonCode: 'DUPLICATE_CONFIRMED' },
-  });
-  expect(answer(dismissed)).toEqual(OK);
+  expect(answer(await decide(`RULES_FAILED:${id}`, 'dismissed', 'DUPLICATE_CONFIRMED'))).toEqual(OK);
   expect(answer(await c.lock('2026-06'))).toEqual(OK);
   expect([count('journal_entries'), count('lot_movement')]).toEqual([0, 0]);
   expect(answer(await c.lock('2026-07'))).toEqual(OK);
+});
+
+/** June's only event waits for review. Its day has a price, so nothing but the review keeps it from being posted. */
+async function receiptInReview(): Promise<string> {
+  app = await buildTestApp(false, needsReviewClient);
+  c = monthsOf(app, { first: '2026-06' });
+  const id = await c.receipt('2026-06-10T00:00:00Z');
+  await c.price('2026-06-10');
+  await c.classify();
+  expect(app._db.prepare('SELECT status FROM events WHERE id = ?').get(id)).toEqual({ status: 'NEEDS_REVIEW' });
+  return id;
+}
+
+// WHY: approving a known duplicate only to get rid of it would book it.
+it('a duplicate dismissed from the review queue does not hold its month, nor the next', async () => {
+  const id = await receiptInReview();
+  expect(answer(await decide(`CLASSIFY_REVIEW:${id}`, 'dismissed', 'DUPLICATE_CONFIRMED'))).toEqual(OK);
+  expect(await redLights('2026-06')).toEqual([]);
+  expect(answer(await c.lock('2026-06'))).toEqual(OK);
+  expect([count('journal_entries'), count('lot_movement')]).toEqual([0, 0]);
+  expect(answer(await c.lock('2026-07'))).toEqual(OK);
+});
+
+it.each(['no decision', 'deferred'])('an event in review with %s still holds its month', async (decision) => {
+  const id = await receiptInReview();
+  if (decision === 'deferred') expect(answer(await decide(`CLASSIFY_REVIEW:${id}`, 'deferred', 'PENDING_DOC'))).toEqual(OK);
+  expect(await redLights('2026-06')).toEqual([['classification', 'red'], ['je', 'red']]);
+  expect(answer(await c.lock('2026-06'))).toEqual([409, 'LIGHTS_NOT_GREEN']);
 });
 
 it('a month with only a zero-cost opening lot (IFRS) locks after its revaluation, and so does the next', async () => {

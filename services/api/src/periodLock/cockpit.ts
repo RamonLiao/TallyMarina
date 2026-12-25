@@ -27,23 +27,31 @@ export interface CockpitView {
 interface JeLine { account: string; side: 'DEBIT' | 'CREDIT'; amountMinor: string }
 interface Je { lines: JeLine[] }
 
-// Classified but not posted. While the period is open such an event still evaluates as postable, so it is
-// no exception yet; once the period locks it can never post (PERIOD_CLOSED) and becomes a RULES_FAILED that
-// blocks the snapshot. Counting it keeps "may lock" equal to "may freeze after locking". Same predicate
-// as the snapshot gate: an event a person already cleared under RULES_FAILED stays cleared after the lock.
-const isUnposted = (db: Db, e: EventRow): boolean =>
-  (e.status === 'AUTO' || e.status === 'APPROVED') && blocksClose(getDisposition(db, 'RULES_FAILED', e.id));
+// Whether an event that is not in the journal still stands in the way of closing its month. Both lights below ask this,
+// and a person's decision counts by the same rule as at the snapshot gate (blocksClose), so "may lock" stays equal to
+// "may freeze after locking".
+//   - not classified: always. There is nothing to decide on yet, and after the lock nothing could classify or post it.
+//   - waiting for review: until its CLASSIFY_REVIEW exception is decided. A dismissed duplicate stays NEEDS_REVIEW forever.
+//   - classified but not posted: until its RULES_FAILED exception is decided. While the period is open such an event still
+//     evaluates as postable, so it is no exception yet; once the period locks it can never post (PERIOD_CLOSED) and
+//     becomes a RULES_FAILED that blocks the snapshot.
+function holdsClose(db: Db, e: EventRow): boolean {
+  switch (e.status) {
+    case 'INGESTED': return true;
+    case 'NEEDS_REVIEW': return blocksClose(getDisposition(db, 'CLASSIFY_REVIEW', e.id));
+    case 'AUTO': case 'APPROVED': return blocksClose(getDisposition(db, 'RULES_FAILED', e.id));
+    default: return false; // POSTED, and the SYSTEM rows a revaluation run leaves
+  }
+}
 
 function classificationLight(db: Db, entityId: string, periodId: string, lowConf: number): Light {
-  const events = listEventsByPeriod(db, entityId, periodId);
-  const pending = events.filter((e) => e.status === 'NEEDS_REVIEW').length;
-  // Not classified at all: after the lock nothing could classify or post it any more (design 1c §4).
-  const unclassified = events.filter((e) => e.status === 'INGESTED').length;
+  const holding = listEventsByPeriod(db, entityId, periodId).filter((e) => holdsClose(db, e));
+  const unclassified = holding.filter((e) => e.status === 'INGESTED').length;
+  const unposted = holding.filter((e) => e.status === 'AUTO' || e.status === 'APPROVED').length;
   const blocking = collectExceptions(db, entityId, periodId, lowConf)
     .filter((e) => BLOCKING_CATEGORIES.includes(e.category))
     .filter((e) => blocksClose(getDisposition(db, e.category, e.eventId))).length;
-  const unposted = events.filter((e) => isUnposted(db, e)).length;
-  const green = pending === 0 && unclassified === 0 && blocking === 0 && unposted === 0;
+  const green = holding.length === 0 && blocking === 0;
   const notes = [
     ...(unclassified > 0 ? [`${unclassified} ${unclassified === 1 ? 'event is' : 'events are'} not classified yet`] : []),
     ...(unposted > 0 ? [`${unposted} classified ${unposted === 1 ? 'event is' : 'events are'} not posted to the journal yet`] : []),
@@ -55,16 +63,15 @@ function classificationLight(db: Db, entityId: string, periodId: string, lowConf
 }
 
 // Single source of truth (Rule 7) for the 'je' light's green/red predicate, about this month alone (design 1c §4, §8):
-// no event of the month is left unposted, and each of the month's entries balances on accounts the chart knows. Together
-// that is the month's trial balance tie-out; a month with no entries passes it. An earlier or later month's bad entry
+// no event of the month is left unposted and undecided (holdsClose), and each of the month's entries balances on accounts
+// the chart knows. Together that is the month's trial balance tie-out; a month with no entries passes it. An earlier or later month's bad entry
 // turns that month red, not this one. Fail-closed like the recon/registry/revaluation lights: a corrupt amount, or an
 // entry anywhere that carries no known month (it could be this month's), is red and never throws.
 // Exported so meta.ts's lockedDrift (LOCKED-period fail-loud re-check, spec ruling 4) recomputes against the EXACT same
 // semantics jeLight uses — a period can only ever drift against what actually made 'je' green at lock time, never a
 // narrower re-derivation (final review I-1).
 export function computeJeGreen(db: Db, entityId: string, periodId: string): boolean {
-  if (listEventsByPeriod(db, entityId, periodId)
-    .some((e) => e.status === 'INGESTED' || e.status === 'NEEDS_REVIEW' || isUnposted(db, e))) return false;
+  if (listEventsByPeriod(db, entityId, periodId).some((e) => holdsClose(db, e))) return false;
   const months = new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
   if (listJournal(db, entityId).some((r) => !r.periodId || !months.has(r.periodId))) return false;
   const accounts = new Set((db.prepare('SELECT name FROM accounts WHERE entity_id = ?').all(entityId) as { name: string }[])
