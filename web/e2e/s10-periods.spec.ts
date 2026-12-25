@@ -20,6 +20,7 @@ const DESKTOP = SHOT_WIDTHS[2];
 const BAR_WIDTHS = [SHOT_WIDTHS[0], SHOT_WIDTHS[1], { width: 900, height: 900 }, DESKTOP] as const;
 const SUI = `0x${'0'.repeat(63)}2::sui::SUI`;
 const ZONE = 'America/North_Dakota/New_Salem';
+const WALLET = '0xacmeTreasury';
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 test.describe.configure({ timeout: 240_000 });
@@ -61,6 +62,26 @@ async function createCompany(page: Page, name: string): Promise<string> {
   const { entities } = (await (await page.request.get(`${API_URL}/entities`)).json()) as { entities: Array<{ id: string; displayName: string }> };
   return entities.find((x) => x.displayName === name)!.id;
 }
+
+const poster = (page: Page, id: string) => async (path: string, data: unknown) => {
+  const r = await page.request.post(`${API_URL}/entities/${encodeURIComponent(id)}${path}`, { data });
+  expect(r.status(), `${path}: ${await r.text()}`).toBeLessThan(300);
+  return r.json();
+};
+type Post = ReturnType<typeof poster>;
+const registerSui = (post: Post) => post('/assets', { coinType: '0x2::sui::SUI', decimals: 9, symbol: 'SUI', reason: 'e2e manual registration' });
+const sendPrice = (post: Post, asOf: string, price: string) => post('/prices', { coinType: '0x2::sui::SUI', asOf, price });
+/** Stores one transaction in whole SUI, at 18:00 UTC of `day` unless told otherwise. */
+const sender = (post: Post, id: string) =>
+  async (tag: string, day: string, eventType: string, economicPurpose: string, units: number, over: Record<string, unknown> = {}) =>
+    ((await post('/events', { event: {
+      schemaVersion: 'v1', eventGroupId: null, entityId: id, bookId: 'main', wallet: WALLET, coinType: SUI, assetDecimals: 9,
+      considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null, eventIndex: 0, eventId: `evt-${tag}`,
+      rawPayloadHash: `h-${tag}`, txDigest: `D-${tag}`, eventType, economicPurpose, counterparty: '0xcounterparty',
+      quantityMinor: `${units}000000000`, eventTime: `${day}T18:00:00Z`, ownershipChange: true, ...over,
+    } })) as { eventId: string }).eventId;
+const monthsBefore = (month: string, n: number): string =>
+  new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)) - 1 - n, 1)).toISOString().slice(0, 7);
 
 const flow = (page: Page) => page.locator('details.close-steps-secondary');
 
@@ -230,6 +251,50 @@ async function expectFieldRefusal(page: Page, label: string, text: RegExp): Prom
   await expect(page.getByRole('main').locator('[aria-invalid="true"]')).toHaveCount(1);
 }
 
+/** 1110 -> "11.10" */
+const cents = (n: number): string => `${Math.trunc(n / 100)}.${String(n % 100).padStart(2, '0')}`;
+/** At cost less impairment, a month-end price writes down the units carried above it and leaves the others alone: only the former are in the card's row. */
+function writeDown(lots: Array<[units: number, carriedAt: number]>, price: number) {
+  const fallen = lots.filter(([, at]) => at > price);
+  const prior = fallen.reduce((n, [units, at]) => n + units * at, 0);
+  const current = fallen.reduce((n, [units]) => n + units * price, 0);
+  return { prior: cents(prior), current: cents(current), loss: cents(prior - current) };
+}
+
+/** The whole table is in view: no header cell is cut, and there is nothing to scroll to sideways. */
+async function expectTableFits(page: Page): Promise<void> {
+  // 1024 and 1280, and both sides of the widths where the columns shown change.
+  for (const width of [641, 768, 1024, 1025, 1199, 1200, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settle(page);
+    const box = await page.locator('.recon-tablewrap').evaluate((wrap) => ({
+      right: wrap.getBoundingClientRect().right, scrolls: wrap.scrollWidth - wrap.clientWidth,
+      headers: [...wrap.querySelectorAll('th')].map((th) => th.getBoundingClientRect()).filter((b) => b.width > 0).map((b) => b.right),
+    }));
+    expect(box.headers.length, `reconciliation @ ${width}: a table, not cards`).toBeGreaterThanOrEqual(6);
+    expect.soft(Math.max(...box.headers), `reconciliation @ ${width}: right edge of the last header`).toBeLessThanOrEqual(box.right + 0.5);
+    expect.soft(box.scrolls, `reconciliation @ ${width}: the table is wider than its column by`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize(DESKTOP);
+}
+
+/** Every field of the Create company card keeps on its right the distance to the card that it has on its left. */
+async function expectFieldsInsideCard(page: Page): Promise<void> {
+  const card = page.getByRole('main').locator('.st-create');
+  for (const viewport of SHOT_WIDTHS) {
+    await page.setViewportSize(viewport);
+    await settle(page);
+    const outer = (await card.boundingBox())!;
+    for (const label of ['Company name', 'Timezone', 'First month (optional)']) {
+      const field = (await page.getByLabel(label, { exact: true }).boundingBox())!;
+      const [left, right] = [field.x - outer.x, outer.x + outer.width - (field.x + field.width)];
+      expect.soft(left, `${label} @ ${viewport.width}: left gap`).toBeGreaterThan(0);
+      expect.soft(right, `${label} @ ${viewport.width}: right gap, left is ${left}`).toBeGreaterThanOrEqual(left - 0.5);
+    }
+  }
+  await page.setViewportSize(DESKTOP);
+}
+
 const cells = (page: Page) => async (): Promise<Map<string, string[]>> => {
   const table = page.getByRole('table', { name: 'Trial balance' });
   await expect(table).toBeVisible();
@@ -250,6 +315,7 @@ test('two months closed in order, and each keeps its own figures', async ({ page
 
   // ── Create company ──
   await expect(page.getByRole('heading', { name: 'Create your company' })).toBeVisible();
+  await expectFieldsInsideCard(page);
   await shoot(page, 'create-company', page.getByRole('button', { name: 'Create company' }));
   const name = 'Month End Co';
   await page.getByLabel('Company name').fill(name);
@@ -263,8 +329,7 @@ test('two months closed in order, and each keeps its own figures', async ({ page
 
   // ── Settings: the first month two months back, by the server's count ──
   const current = (await monthsOf(page, id)).activePeriodId;
-  const [year, month] = current.split('-').map(Number) as [number, number];
-  const first = new Date(Date.UTC(year, month - 3, 1)).toISOString().slice(0, 7);
+  const first = monthsBefore(current, 2);
   await openWorkspace(page, 'Settings');
   const panel = page.getByRole('heading', { name: 'Accounting periods' });
   await page.getByLabel('First month', { exact: true }).fill('2999-01');
@@ -284,19 +349,9 @@ test('two months closed in order, and each keeps its own figures', async ({ page
   const [m1, m2, m3] = [one.periodId, two.periodId, three.periodId];
 
   // ── Transactions of two months ──
-  const post = async (path: string, data: unknown) => {
-    const r = await page.request.post(`${API_URL}/entities/${encodeURIComponent(id)}${path}`, { data });
-    expect(r.status(), `${path}: ${await r.text()}`).toBeLessThan(300);
-    return r.json();
-  };
-  await post('/assets', { coinType: '0x2::sui::SUI', decimals: 9, symbol: 'SUI', reason: 'e2e manual registration' });
-  const event = async (tag: string, day: string, eventType: string, economicPurpose: string, units: number, over: Record<string, unknown> = {}) =>
-    ((await post('/events', { event: {
-      schemaVersion: 'v1', eventGroupId: null, entityId: id, bookId: 'main', wallet: '0xacmeTreasury', coinType: SUI, assetDecimals: 9,
-      considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null, eventIndex: 0, eventId: `evt-${tag}`,
-      rawPayloadHash: `h-${tag}`, txDigest: `D-${tag}`, eventType, economicPurpose, counterparty: '0xcounterparty',
-      quantityMinor: `${units}000000000`, eventTime: `${day}T18:00:00Z`, ownershipChange: true, ...over,
-    } })) as { eventId: string }).eventId;
+  const post = poster(page, id);
+  const event = sender(post, id);
+  await registerSui(post);
   await event('open', `${m1}-05`, 'OPENING_LOT', 'OPENING_BALANCE', 100, { openingCostMinor: '10000', counterparty: null, ownershipChange: false });
   const receipt1 = await event('r1', `${m1}-10`, 'DIGITAL_ASSET_RECEIPT', 'RECEIVABLE_SETTLEMENT', 10);
   const duplicate = await event('r1-again', `${m1}-10`, 'DIGITAL_ASSET_RECEIPT', 'RECEIVABLE_SETTLEMENT', 10);
@@ -306,9 +361,17 @@ test('two months closed in order, and each keeps its own figures', async ({ page
     [receipt1, ['DIGITAL_ASSET_RECEIPT', 'RECEIVABLE_SETTLEMENT']], [receipt2, ['DIGITAL_ASSET_RECEIPT', 'RECEIVABLE_SETTLEMENT']],
     [payment2, ['DIGITAL_ASSET_PAYMENT', 'VENDOR_PAYMENT']],
   ]);
-  for (const [asOf, price] of [[`${m1}-10`, '1.11'], [one.endDate, '1.50'], [`${m2}-10`, '2.00'], [`${m2}-12`, '3.00'], [two.endDate, '2.50']]) {
-    await post('/prices', { coinType: '0x2::sui::SUI', asOf, price });
+  // Each month ends with a price below what some of its units are carried at, so that each has a write-down of its own.
+  const endPrice = { [m1]: 105, [m2]: 104 }; // cents
+  for (const [asOf, price] of [[`${m1}-10`, '1.11'], [one.endDate, cents(endPrice[m1]!)], [`${m2}-10`, '2.00'], [`${m2}-12`, '3.00'], [two.endDate, cents(endPrice[m2]!)]] as const) {
+    await sendPrice(post, asOf, price);
   }
+  // [units, cents a unit is carried at] before each month's revaluation. The payment of month two takes the oldest units.
+  const receiptAfterMonthOne = Math.min(111, endPrice[m1]!);
+  const revaluation = {
+    [m1]: writeDown([[100, 100], [10, 111]], endPrice[m1]!),
+    [m2]: writeDown([[100 - 2, 100], [10, receiptAfterMonthOne], [7, 200]], endPrice[m2]!),
+  };
   await page.reload();
 
   // ── Month two before month one is closed: refused on screen ──
@@ -375,8 +438,8 @@ test('two months closed in order, and each keeps its own figures', async ({ page
   const trialBalance = cells(page);
   const seen: Record<string, Map<string, string[]>> = {};
   for (const [periodId, expected] of [
-    [m2, { movement: '5.000000000', assets: ['111.10', '14.00', '2.00', '123.10'] }],
-    [m1, { movement: '10.000000000', assets: ['100.00', '11.10', '0.00', '111.10'] }],
+    [m2, { movement: '5.000000000', assets: ['110.50', '14.00', '8.82', '115.68'] }],
+    [m1, { movement: '10.000000000', assets: ['100.00', '11.10', '0.60', '110.50'] }],
   ] as const) {
     await chooseMonth(page, periodId);
     const journal = ((await (await page.request.get(`${API_URL}/entities/${encodeURIComponent(id)}/journal?periodId=${periodId}`)).json()) as
@@ -386,6 +449,12 @@ test('two months closed in order, and each keeps its own figures', async ({ page
     await openWorkspace(page, 'Close');
     await expect(page.locator('.status-chip')).toHaveText('Locked');
     await expect(page.getByRole('button', { name: 'Period locked' })).toBeDisabled();
+    await expect(page.getByRole('note').filter({ hasText: `${periodId} is locked` })).toBeVisible();
+    const { prior, current: value, loss } = revaluation[periodId]!;
+    const valued = page.getByRole('region', { name: 'Period-end revaluation' }).locator('tbody tr');
+    await expect(valued, `${periodId}: one coin was held`).toHaveCount(1);
+    await expect(valued.locator('td').nth(1)).toHaveText('SUI');
+    await expect(valued.locator('td.num')).toHaveText([prior, value, new RegExp(`^[-−]${loss.replace('.', '\\.')}$`)]);
     if (periodId === m1) await shoot(page, 'close-locked', page.getByRole('button', { name: 'Period locked' }));
 
     // Journal, reached the way a person anchoring a locked month goes: through Review to the last step.
@@ -397,7 +466,7 @@ test('two months closed in order, and each keeps its own figures', async ({ page
     const amounts = (await table.locator('tbody tr td:nth-child(4)').allInnerTexts()).map((t) => t.trim()).sort();
     expect(amounts).toEqual(lines.map((l) => l.amountMinor).sort());
     if (periodId === m1) {
-      expect(amounts).toEqual(['10000', '10000', '1110', '1110']);
+      expect(amounts).toEqual(['10000', '10000', '1110', '1110', '60', '60']); // opening, receipt, write-down
       await shoot(page, 'journal', table);
     }
     await steps.getByRole('button', { name: 'Snapshot & anchor →' }).click();
@@ -409,7 +478,10 @@ test('two months closed in order, and each keeps its own figures', async ({ page
     // A lot held from before the books began is an opening balance, not a movement of its month.
     await expect(row.locator('td[data-label="+ Movements"]')).toHaveText(expected.movement);
     await expect(row.locator('td[data-label="Statement"]')).toHaveText('No statement');
-    if (periodId === m1) await shoot(page, 'reconciliation', row);
+    if (periodId === m1) {
+      await expectTableFits(page);
+      await shoot(page, 'reconciliation', row);
+    }
 
     await openWorkspace(page, 'Reports');
     seen[periodId] = await trialBalance();
@@ -450,8 +522,72 @@ test('two months closed in order, and each keeps its own figures', async ({ page
   expect(await trialBalance()).toEqual(quarter);
   await shoot(page, 'reports-year', page.getByRole('table', { name: 'Trial balance' }));
 
+  // ── Settings are fixed now; the long timezone stays inside its card ──
+  await openWorkspace(page, 'Settings');
+  await expect(page.getByText('These settings are fixed once anything is posted, revalued or locked.')).toBeVisible();
+  const zone = page.locator('.st-kv dd').filter({ hasText: ZONE });
+  await page.setViewportSize(SHOT_WIDTHS[0]);
+  const card = page.locator('.st-panel').filter({ has: panel });
+  const [outer, inner] = [(await card.boundingBox())!, (await zone.boundingBox())!];
+  expect(inner.x + inner.width, 'the timezone stays inside its card at 375').toBeLessThanOrEqual(outer.x + outer.width + 1);
+  expect(await zone.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  await shoot(page, 'settings-read-only', zone);
+});
+
+test('a company created with a first month opens on it, and a later change of standard leaves no combined figures', async ({ page }) => {
+  await page.setViewportSize(DESKTOP);
+  await loginAs(page, { email: 's10-first-month@e2e.test', sub: 'sub-s10-first-month' });
+  const name = 'Late Starter Co';
+  const zone = 'Pacific/Auckland';
+  await page.getByLabel('Company name').fill(name);
+  await page.getByLabel('Timezone').selectOption(zone);
+  const firstMonth = page.getByLabel('First month (optional)');
+  await firstMonth.fill('2999-01');
+  await page.getByRole('button', { name: 'Create company' }).click();
+  // Which month it is now is the server's to say, in the company's own timezone.
+  const refusal = page.locator('.st-field').filter({ has: firstMonth }).locator('.st-error');
+  await expect(refusal).toHaveText(new RegExp(`it is \\d{4}-\\d{2} in ${zone}`));
+  const current = /it is (\d{4}-\d{2}) in/.exec(await refusal.innerText())![1]!;
+  const [first, middle] = [monthsBefore(current, 2), monthsBefore(current, 1)];
+  await firstMonth.fill(first);
+  await page.getByRole('button', { name: 'Create company' }).click();
+  const id = await createCompany(page, name);
+
+  await expect(monthButton(page)).toHaveAccessibleName(`Accounting month: ${first} · Active`);
+  await monthButton(page).click();
+  const options = page.getByRole('listbox', { name: 'Accounting month' }).getByRole('option');
+  await expect(options).toHaveText([new RegExp(`${current}.*Upcoming`), new RegExp(`${middle}.*Upcoming`), new RegExp(`${first}.*Active`)]);
+  await page.keyboard.press('Escape');
+  await openWorkspace(page, 'Settings');
+  await expect(page.getByRole('heading', { name: 'Accounting periods' })).toBeVisible();
+  await expect(page.getByLabel('Timezone')).toHaveValue(zone);
+  await expect(page.getByLabel('First month', { exact: true })).toHaveValue(first);
+  // The fiscal year starts with the first month, so that all three months fall in one quarter.
+  await page.getByLabel('Fiscal year starts in').selectOption({ label: MONTH_NAMES[Number(first.slice(5)) - 1]! });
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Settings saved.' })).toBeVisible();
+
+  // ── The first month closed under IFRS, with nothing written down that a new standard would have to take over ──
+  const post = poster(page, id);
+  await registerSui(post);
+  const receipt = await sender(post, id)('r1', `${first}-10`, 'DIGITAL_ASSET_RECEIPT', 'RECEIVABLE_SETTLEMENT', 10, { eventTime: `${first}-10T00:00:00Z` });
+  const { endDate } = (await monthsOf(page, id)).periods[0]!;
+  await sendPrice(post, `${first}-10`, '1.00');
+  await sendPrice(post, endDate, '2.00');
+  await page.reload();
+  const steps = await toReview(page);
+  await approveAll(steps, new Map([[receipt, ['DIGITAL_ASSET_RECEIPT', 'RECEIVABLE_SETTLEMENT']]]), 1);
+  await steps.getByRole('button', { name: 'Post the journal →' }).click();
+  await steps.getByRole('button', { name: 'Run rules → post journal' }).click();
+  await expect(steps.getByText('Posted 1 · skipped 0')).toBeVisible();
+  await post('/revaluation/run', { periodId: first });
+  await reconcile(page);
+  await openWorkspace(page, 'Close');
+  await page.getByRole('button', { name: 'Lock the period' }).click();
+  await expect(page.getByRole('status').filter({ hasText: `${first} is locked.` })).toBeVisible();
+
   // ── A change of standard from the active month on: no combined roll-forward over the two ──
-  await chooseMonth(page, m3);
+  await chooseMonth(page, middle);
   await openWorkspace(page, 'Policy');
   await page.getByLabel('accounting standard').selectOption('US_GAAP');
   await page.getByLabel('policy change reason').fill('Adopting US GAAP from this month');
@@ -466,15 +602,4 @@ test('two months closed in order, and each keeps its own figures', async ({ page
   await expect(mixed).toBeVisible();
   await expect(mixed).toContainText('The accounting treatment changed within this range. View a single month instead.');
   await shoot(page, 'reports-mixed', mixed);
-
-  // ── Settings are fixed now; the long timezone stays inside its card ──
-  await openWorkspace(page, 'Settings');
-  await expect(page.getByText('These settings are fixed once anything is posted, revalued or locked.')).toBeVisible();
-  const zone = page.locator('.st-kv dd').filter({ hasText: ZONE });
-  await page.setViewportSize(SHOT_WIDTHS[0]);
-  const card = page.locator('.st-panel').filter({ has: panel });
-  const [outer, inner] = [(await card.boundingBox())!, (await zone.boundingBox())!];
-  expect(inner.x + inner.width, 'the timezone stays inside its card at 375').toBeLessThanOrEqual(outer.x + outer.width + 1);
-  expect(await zone.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-  await shoot(page, 'settings-read-only', zone);
 });
