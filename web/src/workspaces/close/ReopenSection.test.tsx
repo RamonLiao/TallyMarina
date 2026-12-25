@@ -333,6 +333,19 @@ describe('ReopenSection', () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it('a focus re-read that cannot read the requests leaves the cockpit alone', async () => {
+    // WHY: the cockpit drops its data on a failed read; coming back to the window offline must not blank the screen.
+    const s = server([row()], OTHER);
+    renderSection();
+    await screen.findByRole('button', { name: 'Approve & reopen' });
+    s.read = async () => { throw new Error('offline'); };
+    await refocus();
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.getByText('misposted lot')).toBeInTheDocument();
+    noActions();
+  });
+
   it('re-reads requests and cockpit on window focus, but not over a form or a confirm box', async () => {
     const s = server();
     renderSection();

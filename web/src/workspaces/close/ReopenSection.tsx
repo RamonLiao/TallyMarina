@@ -91,10 +91,14 @@ export function ReopenSection({ entityId, periodId, status, reopenCount, onChang
   const holding = useRef(false);
   holding.current = formOpen || confirm !== null || busy;
   useEffect(() => {
-    const onFocus = () => { if (!holding.current) void reread(); };
+    // The cockpit drops its data on a failed read, so it is re-read only once the requests came through.
+    const onFocus = async () => {
+      if (holding.current) return;
+      if (await refetch() && alive.current) await onChanged();
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [reread]);
+  }, [refetch, onChanged]);
 
   const heading = useRef<HTMLHeadingElement>(null);
   const card = useRef<HTMLElement>(null);
