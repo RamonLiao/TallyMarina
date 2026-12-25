@@ -9,6 +9,8 @@ import './close.css';
 export interface ReopenDialogProps {
   entityId: string;
   periodId: string;
+  /** The requests cannot be read just now: keep what was typed, send nothing. */
+  blocked?: boolean;
   onStart(): void;
   /** The request was sent (no argument) or failed. The parent shows the outcome and decides whether to close. */
   onSettled(failure?: { error: unknown }): Promise<void>;
@@ -16,7 +18,7 @@ export interface ReopenDialogProps {
 }
 
 /** The form that files a reopen request. Approving is a separate act on the request it creates. */
-export function ReopenDialog({ entityId, periodId, onStart, onSettled, onClose }: ReopenDialogProps) {
+export function ReopenDialog({ entityId, periodId, blocked = false, onStart, onSettled, onClose }: ReopenDialogProps) {
   const [reason, setReason] = useState('');
   const [code, setCode] = useState<ReopenReasonCode>('ERROR_CORRECTION');
   const [amount, setAmount] = useState('');
@@ -30,7 +32,7 @@ export function ReopenDialog({ entityId, periodId, onStart, onSettled, onClose }
   const close = () => { if (!sending.current) onClose(); };
 
   const send = async () => {
-    if (sending.current || !reasonOk) return;
+    if (sending.current || !reasonOk || blocked) return;
     sending.current = true;
     setBusy(true); onStart();
     let failure: { error: unknown } | undefined;
@@ -65,7 +67,7 @@ export function ReopenDialog({ entityId, periodId, onStart, onSettled, onClose }
       </label>
       <div className="reopen-actions">
         {/* aria-disabled while sending: a disabled focused button drops focus to <body>. */}
-        <Button type="button" variant="primary" size="sm" disabled={!reasonOk} aria-disabled={busy} onClick={send}>Request reopen</Button>
+        <Button type="button" variant="primary" size="sm" disabled={!reasonOk || blocked} aria-disabled={busy} onClick={send}>Request reopen</Button>
         <Button type="button" variant="ghost" size="sm" aria-disabled={busy} onClick={close}>Cancel</Button>
       </div>
     </div>

@@ -346,6 +346,69 @@ describe('ReopenSection', () => {
     noActions();
   });
 
+  /** The form is open with typed text, the request fails, and so does the re-read after it. */
+  async function failRequestAndReread() {
+    const s = server();
+    s.post = () => {
+      s.read = async () => { throw new Error('offline'); };
+      return [500, { error: { code: 'BOOM', message: 'request failed' } }];
+    };
+    renderSection();
+    await userEvent.click(await screen.findByRole('button', { name: 'Reopen…' }));
+    await userEvent.type(screen.getByLabelText('Restatement reason (required)'), 'a long reason');
+    await userEvent.click(btn('Request reopen'));
+    await screen.findByText('offline');
+    return s;
+  }
+
+  it('a failed request with a failed re-read leaves the cockpit alone and keeps the typed text', async () => {
+    // WHY: re-reading the cockpit offline drops its data and unmounts this card, the typed reason with it.
+    await failRequestAndReread();
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Restatement reason (required)')).toHaveValue('a long reason');
+    expect(screen.getByText('request failed')).toHaveAttribute('role', 'alert');
+    expect(btn('Try again')).toBeInTheDocument();
+  });
+
+  it('the open form cannot be sent while the requests cannot be read', async () => {
+    const s = await failRequestAndReread();
+    expect(btn('Request reopen')).toBeDisabled();
+    const sent = s.posts().length;
+    await userEvent.click(btn('Request reopen'));
+    expect(s.posts()).toHaveLength(sent);
+    expect(screen.getByLabelText('Restatement reason (required)')).toHaveValue('a long reason');
+  });
+
+  it('an approval that went through stays reported when the re-read fails', async () => {
+    const s = server([row()], OTHER);
+    s.post = () => { s.read = async () => { throw new Error('offline'); }; return [200, {}]; };
+    renderSection();
+    await userEvent.click(await screen.findByRole('button', { name: 'Approve & reopen' }));
+    await userEvent.click(btn('Sign and approve'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+    expect(screen.getByText('Period reopened.')).toHaveAttribute('role', 'status');
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: /Sign with/ })).toBeNull();
+    noActions();
+  });
+
+  it('Try again re-reads the requests and then the cockpit', async () => {
+    // WHY: with a stale cockpit, an already reopened period would still offer "Reopen…".
+    const s = server([row()], OTHER);
+    renderSection();
+    await screen.findByRole('button', { name: 'Approve & reopen' });
+    const good = s.read;
+    s.read = async () => { throw new Error('offline'); };
+    await refocus();
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(onChanged).not.toHaveBeenCalled();
+    s.read = good;
+    const before = s.reads();
+    await userEvent.click(btn('Try again'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    expect(s.reads()).toBe(before + 1);
+  });
+
   it('re-reads requests and cockpit on window focus, but not over a form or a confirm box', async () => {
     const s = server();
     renderSection();

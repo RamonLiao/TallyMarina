@@ -82,23 +82,19 @@ export function ReopenSection({ entityId, periodId, status, reopenCount, onChang
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // Requests first: between the two answers the screen then never claims an untracked earlier reopen.
+  // The cockpit drops its data on a failed read (unmounting this card), so it follows only a read that came through.
   const reread = useCallback(async () => {
-    await refetch();
-    if (alive.current) await onChanged();
+    if (await refetch() && alive.current) await onChanged();
   }, [refetch, onChanged]);
 
   // The other member acts on another computer. Not while something is half typed or being signed.
   const holding = useRef(false);
   holding.current = formOpen || confirm !== null || busy;
   useEffect(() => {
-    // The cockpit drops its data on a failed read, so it is re-read only once the requests came through.
-    const onFocus = async () => {
-      if (holding.current) return;
-      if (await refetch() && alive.current) await onChanged();
-    };
+    const onFocus = () => { if (!holding.current) void reread(); };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refetch, onChanged]);
+  }, [reread]);
 
   const heading = useRef<HTMLHeadingElement>(null);
   const card = useRef<HTMLElement>(null);
@@ -152,7 +148,7 @@ export function ReopenSection({ entityId, periodId, status, reopenCount, onChang
       {readError && (
         <div className="reopen-actions">
           <p role="alert" className="st-error">{readError}</p>
-          <Button type="button" variant="ghost" size="sm" onClick={() => void refetch()}>Try again</Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void reread()}>Try again</Button>
         </div>
       )}
 
@@ -163,6 +159,7 @@ export function ReopenSection({ entityId, periodId, status, reopenCount, onChang
         <ReopenDialog
           entityId={entityId}
           periodId={periodId}
+          blocked={!!readError}
           onStart={start}
           onSettled={requestSettled}
           onClose={() => { returnTo.current = 'trigger'; setError(undefined); setFormOpen(false); }}
