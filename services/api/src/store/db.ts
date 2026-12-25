@@ -62,6 +62,7 @@ export function openDb(path: string): Db {
   }
   ensureEntitiesChainNullable(db);
   ensureEntityChainEnablement(db);
+  ensureEntityPeriodSettings(db);
   ensureAnchorsPackage(db);
   ensureSnapshotSeqUnique(db);
   backfillPeriodIds(db);
@@ -106,6 +107,19 @@ function ensureSnapshotSeqUnique(db: Db): void {
 function ensureEntityChainEnablement(db: Db): void {
   for (const col of ['chain_enabled_by', 'chain_enabled_at', 'chain_enabled_digest']) {
     try { db.exec(`ALTER TABLE entities ADD COLUMN ${col} TEXT`); } catch (err) {
+      if (!/duplicate column/i.test((err as Error).message)) throw err;
+    }
+  }
+}
+
+// Period settings (1c §6). After ensureEntitiesChainNullable for the same reason as the chain-enablement columns.
+function ensureEntityPeriodSettings(db: Db): void {
+  for (const col of [
+    "timezone TEXT NOT NULL DEFAULT 'Asia/Taipei'",
+    'first_period TEXT',
+    'fiscal_year_start_month INTEGER NOT NULL DEFAULT 1 CHECK (fiscal_year_start_month BETWEEN 1 AND 12)',
+  ]) {
+    try { db.exec(`ALTER TABLE entities ADD COLUMN ${col}`); } catch (err) {
       if (!/duplicate column/i.test((err as Error).message)) throw err;
     }
   }

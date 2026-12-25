@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
-import { insertEntity, type EntityRow } from './entityStore.js';
+import { insertEntity, setEntityPeriodSettings, type EntityRow } from './entityStore.js';
+import { localDate } from '../period/calendar.js';
+import { ensurePeriods } from '../period/store.js';
 import { ApiError } from '../http/errors.js';
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -53,7 +55,12 @@ export function parseDisplayName(raw: unknown): string {
   return name;
 }
 
-/** Company, its creator's membership and the `create` log row are one transaction; a company created here has no chain. */
+const DEFAULT_TIMEZONE = 'Asia/Taipei';
+
+/**
+ * Company, its creator's membership, its period settings and rows, and the `create` log row are one transaction;
+ * a company created here has no chain. Its first month is the month of creation on its own clock.
+ */
 export function createEntity(db: Db, displayName: string, creator: { accountId: string; email: string }, now: number): EntityRow {
   const row: EntityRow = {
     id: `ent_${randomBytes(8).toString('hex')}`, displayName: parseDisplayName(displayName),
@@ -61,6 +68,10 @@ export function createEntity(db: Db, displayName: string, creator: { accountId: 
   };
   db.transaction(() => {
     insertEntity(db, row);
+    setEntityPeriodSettings(db, row.id, {
+      timezone: DEFAULT_TIMEZONE, firstPeriod: localDate(now, DEFAULT_TIMEZONE).slice(0, 7), fiscalYearStartMonth: 1,
+    });
+    ensurePeriods(db, row.id, now);
     addMember(db, row.id, creator.accountId, now);
     logMembership(db, row.id, 'create', creator.email, creator.email, now);
   })();

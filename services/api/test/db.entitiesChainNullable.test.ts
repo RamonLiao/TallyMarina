@@ -102,3 +102,20 @@ describe('ensureEntitiesChainNullable', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+// The rebuild recreates `entities` with its original columns only, so the settings must be added after it.
+describe('period settings columns on a legacy database', () => {
+  it('survive the entities rebuild, with defaults and no first month', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'period-cols-'));
+    try {
+      const path = join(dir, 'legacy.db');
+      buildLegacyDb(path);
+      const db = openDb(path);
+      expect(db.prepare("SELECT timezone, first_period, fiscal_year_start_month AS m FROM entities WHERE id = 'legacy:1'").get())
+        .toEqual({ timezone: 'Asia/Taipei', first_period: null, m: 1 });
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

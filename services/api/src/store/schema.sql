@@ -7,7 +7,30 @@ CREATE TABLE IF NOT EXISTS entities (
   chain_enabled_by TEXT,
   chain_enabled_at TEXT,
   chain_enabled_digest TEXT,
-  unrecorded_anchors INTEGER NOT NULL DEFAULT 0
+  unrecorded_anchors INTEGER NOT NULL DEFAULT 0,
+  -- 1c §6 period settings. first_period stays NULL only for rows written without them; reading settings then throws.
+  timezone TEXT NOT NULL DEFAULT 'Asia/Taipei',
+  first_period TEXT,
+  fiscal_year_start_month INTEGER NOT NULL DEFAULT 1 CHECK (fiscal_year_start_month BETWEEN 1 AND 12)
+);
+-- 1c §5: one row per company per month. Dates are local (inclusive); instants are UTC (end excluded).
+CREATE TABLE IF NOT EXISTS accounting_period (
+  entity_id  TEXT NOT NULL REFERENCES entities(id),
+  period_id  TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date   TEXT NOT NULL,
+  start_at   TEXT NOT NULL,
+  end_at     TEXT NOT NULL,
+  PRIMARY KEY (entity_id, period_id)
+);
+-- Append-only: who changed a company's period settings, from what, to what.
+CREATE TABLE IF NOT EXISTS period_settings_log (
+  seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_id TEXT NOT NULL REFERENCES entities(id),
+  before    TEXT NOT NULL,
+  after     TEXT NOT NULL,
+  actor     TEXT NOT NULL,
+  at        TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
