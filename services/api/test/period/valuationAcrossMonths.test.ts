@@ -1,0 +1,403 @@
+/**
+ * Design 1c §8.1: valuation over several months.
+ * WHY: a write-down belongs to the units it was made on. If it stays behind when they are sold, the next month reads the
+ * units that are left as over-impaired and books a reversal gain nobody earned; and a row of another basis left over from
+ * an earlier month cannot be read at all. Every expected amount here comes from `Model` below: plain arithmetic on a list
+ * of lots that shares no code with the product.
+ */
+import { describe, it, expect, vi } from 'vitest';
+import type { LightMyRequestResponse } from 'fastify';
+import type { Db } from '../../src/store/db.js';
+import { buildTestApp, type TestApp } from '../helpers/app.js';
+import { answer, C, monthsOf, SUI, type Months } from '../helpers/month.js';
+import { lockThrough } from '../helpers/periods.js';
+import { registerTestAsset } from '../helpers/registerTestAsset.js';
+import { canonicalCoinType } from '../../src/assets/normalize.js';
+import { insertEntity } from '../../src/store/entityStore.js';
+import { setAiSuggestion } from '../../src/store/eventStore.js';
+import { foldAllRemainingLots } from '../../src/store/lotMovementStore.js';
+import { foldValuationStates, insertRun, insertValuation, supersedeValuationsOfRun } from '../../src/store/revaluationStore.js';
+import { openDb } from '../../src/store/db.js';
+
+const USDC = canonicalCoinType('0xbeef::usdc::USDC');
+const UNIT = 1_000_000_000n; // one SUI
+const MONTHS = ['2026-05', '2026-06', '2026-07'] as const;
+const LAST_DAY: Record<string, string> = { '2026-05': '2026-05-31', '2026-06': '2026-06-30', '2026-07': '2026-07-31' };
+
+type Basis = 'IFRS_COST' | 'GAAP_COST' | 'GAAP_FV';
+const BASES: Basis[] = ['IFRS_COST', 'GAAP_COST', 'GAAP_FV'];
+const POLICY: Record<Basis, Record<string, unknown> | null> = {
+  IFRS_COST: null, // the seed policy
+  GAAP_COST: { accountingStandard: 'US_GAAP', asu202308Applies: { [SUI]: false } },
+  GAAP_FV: { accountingStandard: 'US_GAAP', asu202308Applies: { [SUI]: true } },
+};
+
+const ok = async (r: Promise<LightMyRequestResponse>, status = 200) => {
+  const got = await r;
+  expect(got.statusCode, got.body).toBe(status);
+  return got;
+};
+const cents = (n: number): string => `${Math.floor(n / 100)}.${String(n % 100).padStart(2, '0')}`;
+
+/** One company over May, June and July 2026, worked on through its routes. */
+class Company {
+  private second = 0;
+  private constructor(readonly app: TestApp, readonly db: Db, readonly c: Months, readonly basis: Basis) {}
+
+  static async open(basis: Basis = 'IFRS_COST'): Promise<Company> {
+    const app = await buildTestApp(false);
+    const it = new Company(app, app._db, monthsOf(app, { first: '2026-05' }), basis);
+    registerTestAsset(it.db, C, USDC, 0);
+    if (POLICY[basis]) await ok(it.policy(POLICY[basis]!));
+    return it;
+  }
+  policy(changes: Record<string, unknown>) {
+    return this.app.inject({ method: 'PATCH', url: '/policy/policy-set', payload: { entity: C, reason: 'r', changes } });
+  }
+  /** Each event comes a second after the one before. */
+  private at(month: string): string {
+    return new Date(Date.parse(`${month}-10T00:00:00Z`) + 1000 * this.second++).toISOString();
+  }
+  private async post(month: string, eventTime: string, over: Record<string, unknown>): Promise<void> {
+    const id = await this.c.arrive(eventTime, over);
+    setAiSuggestion(this.db, id, {
+      aiEventType: 'seed', aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
+    });
+    expect((await ok(this.c.runRules(month))).json()).toMatchObject({ posted: 1, skipped: 0 });
+  }
+  opening(units: number, cost: number): Promise<void> {
+    return this.post('2026-05', '2026-05-01T00:00:00Z', {
+      eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', quantityMinor: String(BigInt(units) * UNIT), openingCostMinor: String(cost),
+    });
+  }
+  async buy(month: string, units: number, price: number): Promise<void> {
+    await this.c.price(`${month}-10`, cents(price));
+    await this.post(month, this.at(month), { quantityMinor: String(BigInt(units) * UNIT) });
+  }
+  async sell(month: string, units: number): Promise<void> {
+    await ok(this.c.post('prices', { coinType: USDC, asOf: `${month}-10`, price: '1.00' }), 201);
+    await this.post(month, this.at(month), {
+      eventType: 'SPOT_TRADE_SWAP', economicPurpose: 'SPOT_TRADE_SWAP', quantityMinor: String(BigInt(units) * UNIT),
+      considerationAsset: USDC, considerationQtyMinor: '5', considerationDecimals: 0,
+    });
+  }
+  async priceMonthEnd(month: string, price: number): Promise<void> {
+    await this.c.price(LAST_DAY[month]!, cents(price));
+    await ok(this.c.post('prices', { coinType: USDC, asOf: LAST_DAY[month]!, price: '1.00' }), 201);
+  }
+  async revalue(month: string, price: number): Promise<void> {
+    await this.priceMonthEnd(month, price);
+    await ok(this.c.revalue(month), 201);
+  }
+  lock(month: string): void { lockThrough(this.db, C, month); }
+
+  /** Debit less credit, from the journal alone. */
+  ledger(account: string, coin?: string, month?: string): bigint {
+    const jes = this.db.prepare('SELECT je_json AS j, period_id AS p FROM journal_entries WHERE entity_id = ?').all(C) as Array<{ j: string; p: string }>;
+    let total = 0n;
+    for (const { j, p } of jes) {
+      if (month !== undefined && p !== month) continue;
+      for (const l of (JSON.parse(j) as { lines: Array<{ account: string; side: string; amountMinor: string; origCoinType: string | null }> }).lines) {
+        if (l.account !== account || (coin !== undefined && l.origCoinType !== coin)) continue;
+        expect(l.amountMinor).toMatch(/^\d+$/);
+        total += l.side === 'DEBIT' ? BigInt(l.amountMinor) : -BigInt(l.amountMinor);
+      }
+    }
+    return total;
+  }
+  /** What each lot still held is carried at, first in first. */
+  lots(): Array<{ units: bigint; cost: bigint; carrying: bigint; base: bigint }> {
+    const held = foldAllRemainingLots(this.db, C).filter((l) => l.coinType === SUI);
+    const v = foldValuationStates(this.db, C, held.map((l) => l.lotId), this.basis);
+    return held.map((l) => ({
+      units: BigInt(l.remainingQtyMinor), cost: BigInt(l.costMinor),
+      carrying: BigInt(l.costMinor) + BigInt(v[l.lotId]?.cumulativeDeltaMinor ?? '0'),
+      base: BigInt(v[l.lotId]?.qtyAtLastValuationMinor ?? '0'),
+    }));
+  }
+  books() {
+    return ['policy_sets', 'change_log', 'action_signature', 'lot_valuation', 'journal_entries']
+      .map((t) => this.db.prepare(`SELECT * FROM ${t} WHERE entity_id = ? ORDER BY rowid`).all(C));
+  }
+}
+
+/** The expected books: what is held, what it cost, and what it is carried at. */
+class Model {
+  /** `before` is what the lot is carried at without this month's revaluation, which a second one replaces. */
+  lots: Array<{ units: number; cost: number; carrying: number; before: number }> = [];
+  constructor(private readonly basis: Basis) {}
+
+  buy(units: number, cost: number): void { this.lots.push({ units, cost, carrying: cost, before: cost }); }
+  sell(units: number): void {
+    for (let left = units; left > 0;) {
+      const lot = this.lots[0]!;
+      const n = Math.min(left, lot.units);
+      const kept = (x: number) => {
+        const y = (x * (lot.units - n)) / lot.units;
+        if (!Number.isInteger(y)) throw new Error(`pick amounts that divide: ${x} * ${lot.units - n} / ${lot.units}`);
+        return y;
+      };
+      Object.assign(lot, { cost: kept(lot.cost), carrying: kept(lot.carrying), before: kept(lot.before), units: lot.units - n });
+      left -= n;
+      if (lot.units === 0) this.lots.shift();
+    }
+  }
+  revalue(price: number): void {
+    for (const lot of this.lots) {
+      const value = lot.units * price;
+      lot.carrying = this.basis === 'GAAP_FV' ? value                 // fair value, up and down
+        : this.basis === 'IFRS_COST' ? Math.min(lot.cost, value)      // written down, and back up to cost at most
+          : Math.min(lot.before, value);                              // written down, never back up
+    }
+  }
+  monthEnd(): void { for (const lot of this.lots) lot.before = lot.carrying; }
+  carrying(): number { return this.lots.reduce((s, l) => s + l.carrying, 0); }
+}
+
+type Step = ['buy', number, number] | ['sell', number] | ['revalue', number];
+/** 100 units costing 1000 are on hand when May starts. Prices are cents a unit. */
+const SEQUENCES: Record<string, [Step[], Step[], Step[]]> = {
+  'impair, sell part and impair again, then the price stands still': [[['revalue', 8]], [['sell', 50], ['revalue', 7]], [['revalue', 7]]],
+  'impair, sell all, buy again': [[['revalue', 8]], [['sell', 100], ['buy', 40, 9], ['revalue', 7]], [['sell', 10], ['revalue', 12]]],
+  'impair, buy again, sell across both lots, recover up to cost': [
+    [['revalue', 6]], [['buy', 100, 8], ['revalue', 7]], [['sell', 150], ['revalue', 8]]],
+  'impair, sell part twice, recover beyond cost': [[['revalue', 5]], [['sell', 20], ['sell', 40], ['revalue', 9]], [['sell', 20], ['revalue', 20]]],
+  'impair, sell part, recover a little, fall again, sell all': [
+    [['revalue', 4]], [['sell', 50], ['revalue', 6]], [['sell', 10], ['revalue', 3], ['sell', 40]]],
+  'sell after the month was revalued, then revalue it again at a better price': [
+    [['revalue', 8]], [['revalue', 6], ['sell', 50], ['revalue', 9]], [['sell', 25], ['revalue', 9]]],
+};
+
+describe('C5c: impairment leaves with the units sold', () => {
+  it('IFRS: 1000 impaired to 800, half sold, impaired to 350; at the same price the next month books nothing', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(800n);
+    co.lock('2026-05');
+    await co.sell('2026-06', 50);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(400n);
+    await co.revalue('2026-06', 7);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(350n);
+    co.lock('2026-06');
+    await co.revalue('2026-07', 7);
+    expect(co.ledger('ImpairmentReversalGain')).toBe(0n);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(350n);
+    expect(co.lots()).toEqual([{ units: 50n * UNIT, cost: 500n, carrying: 350n, base: 50n * UNIT }]);
+    expect(co.ledger('ImpairmentLoss')).toBe(250n); // 200 on the hundred, 50 on the fifty left
+  });
+});
+
+describe('over three months the ledger and the lots carry what the units are worth on the basis', () => {
+  const cases = BASES.flatMap((basis) => Object.keys(SEQUENCES).map((name) => [basis, name] as const));
+  it.each(cases)('%s: %s', async (basis, name) => {
+    const co = await Company.open(basis);
+    const model = new Model(basis);
+    await co.opening(100, 1000);
+    model.buy(100, 1000);
+    for (const [i, month] of MONTHS.entries()) {
+      for (const step of SEQUENCES[name]![i]!) {
+        if (step[0] === 'buy') { await co.buy(month, step[1], step[2]); model.buy(step[1], step[1] * step[2]); }
+        if (step[0] === 'sell') { await co.sell(month, step[1]); model.sell(step[1]); }
+        if (step[0] === 'revalue') { await co.revalue(month, step[1]); model.revalue(step[1]); }
+        const where = `${month}, after ${step.join(' ')}`;
+        expect(co.ledger('DigitalAssets', SUI), where).toBe(BigInt(model.carrying()));
+        expect(co.lots().map((l) => [l.units, l.cost, l.carrying]), where)
+          .toEqual(model.lots.map((l) => [BigInt(l.units) * UNIT, BigInt(l.cost), BigInt(l.carrying)]));
+      }
+      model.monthEnd();
+      co.lock(month);
+    }
+  });
+});
+
+describe('the quantity base', () => {
+  const store = (): Db => {
+    const db = openDb(':memory:');
+    insertEntity(db, { id: C, displayName: C, chainObjectId: null, originalPackageId: null });
+    return db;
+  };
+  const run = (db: Db, periodId: string) => insertRun(db, {
+    entityId: C, periodId, priceSetHash: 'p', lotSetHash: 'l', policySetVersion: '1', accountingStandard: 'IFRS', reversalOfRunId: null,
+  });
+  const impair = (db: Db, r: { id: string; periodId: string; seq: number }, qtyMinor: string) => insertValuation(db, {
+    entityId: C, lotId: 'lot', periodId: r.periodId, runId: r.id, seq: r.seq, basis: 'IFRS_COST', qtyMinor,
+    priorCarryingMinor: '10', currentValueMinor: '9', deltaMinor: '-1', pricePointId: null, jeId: null, reason: 'IMPAIR',
+    policySetVersion: '1', supersededBy: null,
+  });
+
+  // May's surviving row has the higher seq and, here, was also written last: only the month says which one is newer.
+  it('May revalued twice, June once: July starts from June’s', () => {
+    const db = store();
+    const may1 = run(db, '2026-05');
+    const may2 = run(db, '2026-05');
+    const june = run(db, '2026-06');
+    expect([may2.seq, june.seq]).toEqual([2, 1]);
+    impair(db, june, '40');
+    impair(db, may1, '100');
+    supersedeValuationsOfRun(db, may1.id, may2.id);
+    impair(db, may2, '100');
+    expect(foldValuationStates(db, C, ['lot'], 'IFRS_COST').lot).toMatchObject({ qtyAtLastValuationMinor: '40', cumulativeImpairmentMinor: '2' });
+  });
+
+  it('through the routes: after every sale and revaluation it is the units on hand', async () => {
+    const co = await Company.open();
+    const check = () => { for (const l of co.lots()) expect(l.base).toBe(l.units); };
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 9); await co.revalue('2026-05', 8); check();
+    co.lock('2026-05');
+    await co.sell('2026-06', 30); check();
+    await co.sell('2026-06', 20); check();
+    await co.revalue('2026-06', 7); check();
+    await co.sell('2026-06', 10); check();
+    co.lock('2026-06');
+    await co.sell('2026-07', 10); check();
+    expect(co.ledger('DigitalAssets', SUI)).toBe(210n); // 30 units at June's 7
+  });
+});
+
+describe('nothing is lost or created by rounding', () => {
+  /** A fixed sequence of numbers (LCG), so that a failure can be run again. */
+  const numbers = (seed: number) => (max: number): number => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor((seed / 2147483648) * max);
+  };
+  it.each(BASES.flatMap((basis) => [1, 2, 3, 4].map((seed) => [basis, seed] as const)))('%s, seed %i: lots and ledger agree to the minor unit', async (basis, seed) => {
+    const next = numbers(seed);
+    const co = await Company.open(basis);
+    await co.opening(97, 1009);
+    let units = 97;
+    for (const month of MONTHS) {
+      for (let i = 0; i < 9; i++) {
+        const what = next(3);
+        const price = 1 + next(15);
+        const n = 1 + next(units > 30 ? 30 : units);
+        if (what === 0) { await co.buy(month, n, price); units += n; }
+        if (what === 1 && units > n) { await co.sell(month, n); units -= n; }
+        if (what === 2) {
+          await co.priceMonthEnd(month, price);
+          const r = await co.c.revalue(month);
+          expect([201, 409], r.body).toContain(r.statusCode); // 409: nothing changed since the last one
+        }
+        const lots = co.lots();
+        const where = `${month} step ${i}`;
+        expect(lots.reduce((s, l) => s + l.carrying, 0n), where).toBe(co.ledger('DigitalAssets', SUI));
+        for (const l of lots) {
+          expect(l.carrying >= 0n, where).toBe(true);
+          if (basis !== 'GAAP_FV') expect(l.carrying <= l.cost, where).toBe(true);
+        }
+      }
+      co.lock(month);
+    }
+    await sellOut(co, units);
+  });
+
+  /** A lot sold completely takes all of its write-down with it. */
+  async function sellOut(co: Company, units: number): Promise<void> {
+    co.app._auth.setNow(Date.parse('2026-08-15T00:00:00Z'));
+    await co.sell('2026-08', units);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(0n);
+    if (co.basis === 'GAAP_FV') return; // it has no write-down; its rows are the roll-forward's business
+    const left = co.db.prepare("SELECT lot_id AS lot, delta_minor AS d FROM lot_valuation WHERE entity_id = ? AND superseded_by IS NULL").all(C) as Array<{ lot: string; d: string }>;
+    const perLot = new Map<string, bigint>();
+    for (const r of left) perLot.set(r.lot, (perLot.get(r.lot) ?? 0n) + BigInt(r.d));
+    expect(left.length).toBeGreaterThan(0);
+    expect([...perLot.values()].every((d) => d === 0n)).toBe(true);
+  }
+});
+
+describe('§8.1: the accounting standard waits while earlier months hold valuations on another basis', () => {
+  const LOCKED = [409, 'POLICY_BASIS_LOCKED'];
+  /** May holds 100 units at `price` against a cost of 10 each, and is locked. */
+  async function mayLocked(price: number, basis: Basis = 'IFRS_COST'): Promise<Company> {
+    const co = await Company.open(basis);
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', price);
+    co.lock('2026-05');
+    return co;
+  }
+
+  it.each(['GAAP_COST', 'GAAP_FV'] as const)('impaired under IFRS in May, a change to %s is refused and writes nothing', async (to) => {
+    const co = await mayLocked(8);
+    const before = co.books();
+    const r = await co.policy(POLICY[to]!);
+    expect(answer(r)).toEqual(LOCKED);
+    expect((r.json() as { error: { message: string } }).error.message).toMatch(/'IFRS_COST'.*earlier month/);
+    expect(co.books()).toEqual(before);
+    await co.sell('2026-06', 50); // and June goes on under IFRS
+    await co.revalue('2026-06', 7);
+  });
+
+  it('impaired at cost under US GAAP in May, electing fair value is refused', async () => {
+    const co = await mayLocked(8, 'GAAP_COST');
+    expect(answer(await co.policy(POLICY.GAAP_FV!))).toEqual(LOCKED);
+  });
+
+  it.each(['GAAP_COST', 'GAAP_FV'] as const)('with nothing impaired in May, the change to %s works and June revalues', async (to) => {
+    const co = await mayLocked(12);
+    await ok(co.policy(POLICY[to]!));
+    await co.revalue('2026-06', 7);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(700n);
+  });
+
+  it('once the impaired units are all sold the change works, and what is bought next is carried on the new basis', async () => {
+    const co = await mayLocked(8);
+    await co.sell('2026-06', 99);
+    expect(answer(await co.policy(POLICY.GAAP_FV!))).toEqual(LOCKED);
+    await co.sell('2026-06', 1);
+    await ok(co.policy(POLICY.GAAP_FV!));
+    await co.buy('2026-06', 10, 9);
+    await co.revalue('2026-06', 11);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(110n);
+  });
+
+  // The next revaluation of the active month replaces that month's own rows, so they do not stand in the way.
+  it('impaired only in the active month, the change works and the next revaluation replaces the write-down', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    await co.sell('2026-05', 50);
+    await ok(co.policy(POLICY.GAAP_FV!));
+    await co.revalue('2026-05', 11);
+    expect(co.ledger('DigitalAssets', SUI)).toBe(550n);
+  });
+
+  // Another writer may land before any of the request's transactions; a rule read before the last of them would miss it.
+  it('is decided in the write itself: a write-down that lands just before it still refuses it', async () => {
+    let landings = 0;
+    for (let nth = 1; ; nth++) {
+      const co = await mayLocked(12);
+      const send = (headers: Record<string, string>) => co.app.rawInject({
+        method: 'PATCH', url: '/policy/policy-set', payload: { entity: C, reason: 'r', changes: POLICY.GAAP_FV },
+        headers: { cookie: co.app.session.cookie, ...headers },
+      });
+      const { nonce, statement } = (await ok(send({ 'x-action-prepare': '1' }))).json() as { nonce: string; statement: string };
+      const signature = await co.app.session.signer.sign(statement);
+      const may = co.db.prepare("SELECT id FROM revaluation_run WHERE entity_id = ? AND period_id = '2026-05'").get(C) as { id: string };
+      const lotId = foldAllRemainingLots(co.db, C)[0]!.lotId;
+      const real = co.db.transaction.bind(co.db);
+      let started = 0;
+      let landed = false;
+      vi.spyOn(co.db, 'transaction').mockImplementation(((fn: (...a: unknown[]) => unknown) => {
+        const t = real(fn);
+        return (...args: unknown[]) => {
+          if (!co.db.inTransaction && ++started === nth) {
+            landed = true;
+            insertValuation(co.db, {
+              entityId: C, lotId, periodId: '2026-05', runId: may.id, seq: 1, basis: 'IFRS_COST', qtyMinor: '1', priorCarryingMinor: '2',
+              currentValueMinor: '1', deltaMinor: '-1', pricePointId: null, jeId: null, reason: 'IMPAIR', policySetVersion: '1', supersededBy: null,
+            });
+          }
+          return t(...args);
+        };
+      }) as never);
+      const r = await send({ 'x-action-nonce': nonce, 'x-action-signature': signature, 'x-action-address': co.app.session.signer.address });
+      vi.restoreAllMocks();
+      if (!landed) { expect(r.statusCode, r.body).toBe(200); break; } // past the last one: nothing was in the way
+      landings += 1;
+      expect(answer(r), `before transaction ${nth}`).toEqual(LOCKED);
+      expect(co.db.prepare('SELECT COUNT(*) AS n FROM policy_sets WHERE entity_id = ?').get(C)).toEqual({ n: 1 });
+    }
+    expect(landings).toBeGreaterThan(0);
+  });
+});

@@ -2,11 +2,12 @@ import type { EventStrategy, LotPlan } from './registry.js';
 import type { PipelineCtx } from '../pipeline/context.js';
 import type { JeLine, Measurement, DisclosureFact, RuleException } from '../domain/types.js';
 import { allocateFifo } from '../core/fifo.js';
-import { subMinor, addMinor, mulDivFloor, ltMinor, negMinor, isZeroMinor } from '../core/decimal.js';
+import { subMinor, addMinor, ltMinor, negMinor, isZeroMinor } from '../core/decimal.js';
+import { takenShare } from '../revaluation/value.js';
 import { balanceCheck } from './receiptRules.js';
 
 // §4.5（CPA B1）：處分腿吃重估後 carrying = cost + 該 lot 累計 valuationDelta − valuationImpair，
-// 按處分量占該 lot 剩餘量的比例攤（全量消耗直接取全額，避免無謂 floor 誤差；部分消耗才走 mulDivFloor）。
+// 按處分量占該 lot 剩餘量的比例攤（捨入規則見 takenShare）。
 // 回傳 { carryingMinor, reclassDeltaMinor }。
 //
 // external review fix：reclassDeltaMinor 吃的是 valuationPnlDeltaMinor（P&L 認列的期間重估份額），
@@ -21,13 +22,12 @@ function revaluedCarrying(lots: PipelineCtx['input']['lots'], consumed: { lotId:
   for (const c of consumed) {
     const lot = lots.find((l) => l.lotId === c.lotId);
     const origQty = lot?.remainingQtyMinor ?? c.qtyMinor;
-    const full = c.qtyMinor === origQty;
     const lotDelta = lot?.valuationDeltaMinor;
     const lotImpair = lot?.valuationImpairMinor;
     const lotPnlDelta = lot?.valuationPnlDeltaMinor;
-    const takenDelta = lotDelta === undefined ? '0' : full ? lotDelta : mulDivFloor(lotDelta, c.qtyMinor, origQty);
-    const takenImpair = lotImpair === undefined ? '0' : full ? lotImpair : mulDivFloor(lotImpair, c.qtyMinor, origQty);
-    const takenPnlDelta = lotPnlDelta === undefined ? '0' : full ? lotPnlDelta : mulDivFloor(lotPnlDelta, c.qtyMinor, origQty);
+    const takenDelta = lotDelta === undefined ? '0' : takenShare(lotDelta, c.qtyMinor, origQty);
+    const takenImpair = lotImpair === undefined ? '0' : takenShare(lotImpair, c.qtyMinor, origQty);
+    const takenPnlDelta = lotPnlDelta === undefined ? '0' : takenShare(lotPnlDelta, c.qtyMinor, origQty);
     const lotCarrying = addMinor(addMinor(c.costMinor, takenDelta), negMinor(takenImpair));
     carrying = addMinor(carrying, lotCarrying);
     reclassDelta = addMinor(reclassDelta, takenPnlDelta);

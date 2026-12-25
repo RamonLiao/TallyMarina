@@ -291,6 +291,7 @@ describe('every endpoint that takes a period', () => {
   // Mention a period but never ask the caller for one.
   const NOT_ASKED: Record<string, string> = {
     'GET /policy/active': 'answers with the active month',
+    'PATCH /policy/policy-set': 'takes effect from the active month',
     'POST /entities/:id/events': 'the event\'s own time decides the month',
     'POST /reviews/:eventId/decide': 'uses the month the event is in',
     'POST /entities/:id/triage/run': 'defaults to the active month; a later one has to wait',

@@ -25,9 +25,10 @@ import {
   listEvents, getEvent, listByStatus, setAiSuggestion, setDecision, markPosted, type EventRow,
 } from '../store/eventStore.js';
 import { insertJournalEntry, listJournal } from '../store/journalStore.js';
-import { insertLotMovement, acquireLotSeq } from '../store/lotMovementStore.js';
+import { insertLotMovement, acquireLotSeq, foldAllRemainingLots } from '../store/lotMovementStore.js';
 import { listPeriods } from '../store/periodQuery.js';
 import { assertActivePeriod, assertDecidable, assertNotReadOnly } from '../period/active.js';
+import { fiscalYearOf } from '../period/calendar.js';
 import { activePeriodId, ensurePeriods, getPeriodSettings, periodHoldingDate, requirePeriod } from '../period/store.js';
 import { getSnapshot, isReadOnlyMonth, getLatestSnapshot, getLatestSnapshotSeq } from '../store/snapshotStore.js';
 import { collectExceptions } from '../exceptions/collect.js';
@@ -52,7 +53,7 @@ import { lotsForEvent } from './lotsForEvent.js';
 import { eventDateOf, pricesForEvent } from './pricesForEvent.js';
 import type { PricePoint } from '../deps/rulesEngine.js';
 import { buildLotsDTO } from '../lots/dto.js';
-import { evaluate, buildMerkle, leafHash, inclusionProof, eventTypeSchema, type JournalEntry } from '../deps/rulesEngine.js';
+import { evaluate, buildMerkle, leafHash, inclusionProof, eventTypeSchema, takenShare, type JournalEntry } from '../deps/rulesEngine.js';
 import { buildSnapshot } from '../deps/snapshotSvc.js';
 import { SqliteSnapshotRepo } from '../store/sqliteSnapshotRepo.js';
 import { toAnchorDTO } from './anchorService.js';
@@ -80,7 +81,9 @@ import { getAssetDecimals } from '../assets/registry.js';
 import { canonicalCoinType, CoinTypeError } from '../assets/normalize.js';
 import { insertPricePoint, latestPricesAt, listPriceHistory } from '../store/pricePointStore.js';
 import { previewRun, executeRun, basisOf } from '../revaluation/orchestrate.js';
-import { RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis } from '../store/revaluationStore.js';
+import {
+  RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis, carriedCoinBasis, latestRun, releaseImpairment,
+} from '../store/revaluationStore.js';
 
 const COIN_INFO_TIMEOUT_MS = 5000;
 
@@ -147,16 +150,6 @@ function eventTimeOf(ev: EventRow): string {
 function rawEventTypeOf(rawJson: string): string | null {
   const t = (JSON.parse(rawJson) as { eventType?: unknown }).eventType;
   return typeof t === 'string' ? t : null;
-}
-
-// §4.5 (CPA B1, Task 10): mirrors rules-engine's swapRules proration EXACTLY (full-take → take
-// the whole field, partial → BigInt trunc-division) so the DISPOSAL_RELEASE row's delta lines
-// up with the delta the engine actually reclassified into the posted JE. Do not re-derive this
-// with a different rounding rule — a drift here would silently desync the released amount from
-// what the JE recognized.
-function attributedTakenDelta(fieldMinor: string, takeQtyMinor: string, origQtyMinor: string): string {
-  if (takeQtyMinor === origQtyMinor) return fieldMinor;
-  return ((BigInt(fieldMinor) * BigInt(takeQtyMinor)) / BigInt(origQtyMinor)).toString();
 }
 
 function exceptionDTO(db: Db, entityId: string, periodId: string, lowConf: number) {
@@ -386,47 +379,60 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       throw new ApiError(400, 'NOT_EXECUTABLE_MVP', 'costBasisMethod WAC is storable in the schema for P1 but not executable in MVP; the engine pins FIFO (spec §9.1/§7.1)');
     }
     return deps.mutex.run('policy-write', async () => {
-      const { doc: before } = getActivePolicy(db, entity);
-      // External review (should-fix, basis-lock; generalized after round-1 dual-review):
-      // accountingStandard / asu202308Applies pick the `expectedBasis` foldValuationStates
-      // folds existing lot_valuation rows against (Task 6/9). foldValuationStates throws
-      // RevaluationDataError on ANY basis mismatch — not just a GAAP_FV one — so reverting a
-      // coin's basis away from whatever it was last revalued under would make the next
-      // run-rules event touching it 500 (mislabeled VALUATION_CORRUPT; the entity actually
-      // needs a restatement flow, which doesn't exist yet). Reject at the write boundary,
-      // same shape as the WAC guard above.
-      // Deliberately allows the FORWARD adoption direction — a coin with no live valuation
-      // yet, or moving GAAP_COST -> GAAP_FV — since that's the one-directional,
-      // already-orchestrated transition (orchestrate.ts transitionMode) with its own tests.
-      // Only reverting an already-GAAP-elected coin (GAAP_FV, or GAAP_COST straight back to
-      // IFRS_COST) counts as a lock trip. Merge first so the check reads the PROPOSED doc's
-      // basis per coin (equal-value resends compute the same basis as before, so they never
-      // trip this).
-      const merged: PolicyDoc = { ...before, ...changes };
-      // F2 (dual-review minor): asu202308Applies is a per-coin map — a top-level shallow merge
-      // would let a PATCH targeting one coin silently WIPE every other coin's flag (the
-      // basis-lock below catches the wipe only for already-revalued coins). Merge per key
-      // instead; booleans keep full expressiveness — un-electing a coin is an explicit `false`,
-      // never an omission.
-      if (changes.asu202308Applies !== undefined) {
-        merged.asu202308Applies = { ...before.asu202308Applies, ...changes.asu202308Applies };
-      }
-      if (changes.accountingStandard !== undefined || changes.asu202308Applies !== undefined) {
-        for (const [coinType, liveBasis] of activeGaapCoinBasis(db, entity)) {
-          const newBasis = basisOf(merged, coinType);
-          const reverted = liveBasis === 'GAAP_FV' ? newBasis !== 'GAAP_FV' : newBasis === 'IFRS_COST';
-          if (reverted) {
-            throw new ApiError(400, 'POLICY_BASIS_LOCKED',
-              `coin ${coinType} is already revalued under GAAP basis '${liveBasis}' — reverting to '${newBasis}' requires a restatement flow (not yet available)`);
+      let newVersion = 0;
+      let merged!: PolicyDoc;
+      // Everything that can refuse the change is read in the transaction that writes it.
+      const txn = db.transaction(() => {
+        const { doc: before } = getActivePolicy(db, entity);
+        // External review (should-fix, basis-lock; generalized after round-1 dual-review):
+        // accountingStandard / asu202308Applies pick the `expectedBasis` foldValuationStates
+        // folds existing lot_valuation rows against (Task 6/9). foldValuationStates throws
+        // RevaluationDataError on ANY basis mismatch — not just a GAAP_FV one — so reverting a
+        // coin's basis away from whatever it was last revalued under would make the next
+        // run-rules event touching it 500 (mislabeled VALUATION_CORRUPT; the entity actually
+        // needs a restatement flow, which doesn't exist yet). Reject at the write boundary,
+        // same shape as the WAC guard above.
+        // This first check allows the FORWARD adoption direction — a coin with no live valuation
+        // yet, or moving GAAP_COST -> GAAP_FV — since that's the one-directional,
+        // already-orchestrated transition (orchestrate.ts transitionMode) with its own tests.
+        // Only reverting an already-GAAP-elected coin (GAAP_FV, or GAAP_COST straight back to
+        // IFRS_COST) counts as a lock trip. Merge first so the check reads the PROPOSED doc's
+        // basis per coin (equal-value resends compute the same basis as before, so they never
+        // trip this).
+        merged = { ...before, ...changes };
+        // F2 (dual-review minor): asu202308Applies is a per-coin map — a top-level shallow merge
+        // would let a PATCH targeting one coin silently WIPE every other coin's flag (the
+        // basis-lock below catches the wipe only for already-revalued coins). Merge per key
+        // instead; booleans keep full expressiveness — un-electing a coin is an explicit `false`,
+        // never an omission.
+        if (changes.asu202308Applies !== undefined) {
+          merged.asu202308Applies = { ...before.asu202308Applies, ...changes.asu202308Applies };
+        }
+        if (changes.accountingStandard !== undefined || changes.asu202308Applies !== undefined) {
+          for (const [coinType, liveBasis] of activeGaapCoinBasis(db, entity)) {
+            const newBasis = basisOf(merged, coinType);
+            const reverted = liveBasis === 'GAAP_FV' ? newBasis !== 'GAAP_FV' : newBasis === 'IFRS_COST';
+            if (reverted) {
+              throw new ApiError(409, 'POLICY_BASIS_LOCKED',
+                `coin ${coinType} is already revalued under GAAP basis '${liveBasis}' — reverting to '${newBasis}' requires a restatement flow (not yet available)`);
+            }
+          }
+          // Design 1c §8.1: in either direction, what earlier months valued on another basis stays on the books, and
+          // the next revaluation could not read it. The active month's own latest run is replaced by the next one.
+          const held = foldAllRemainingLots(db, entity);
+          const replaced = held.length > 0 ? latestRun(db, entity, activePeriodId(db, entity, deps.auth.now())) : null;
+          for (const { coinType, basis } of carriedCoinBasis(db, entity, held, replaced?.id ?? null)) {
+            const newBasis = basisOf(merged, coinType);
+            if (newBasis !== basis) {
+              throw new ApiError(409, 'POLICY_BASIS_LOCKED',
+                `coin ${coinType} is still carried at a '${basis}' valuation from an earlier month — changing to '${newBasis}' requires a restatement flow (not yet available)`);
+            }
           }
         }
-      }
-      if (canonical(merged) === canonical(before)) {
-        throw new ApiError(409, 'NO_CHANGE', 'no effective change to the active policy set');
-      }
-      merged.policySetVersion = bumpVersion(before.policySetVersion);   // V2 invariant
-      let newVersion = 0;
-      const txn = db.transaction(() => {
+        if (canonical(merged) === canonical(before)) {
+          throw new ApiError(409, 'NO_CHANGE', 'no effective change to the active policy set');
+        }
+        merged.policySetVersion = bumpVersion(before.policySetVersion);   // V2 invariant
         commitActionSignature(db, req);
         newVersion = insertPolicyVersion(db, entity, merged, actor);
         appendChange(db, {
@@ -919,7 +925,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // chronologically above). Maintain that running total across the loop.
     //
     // Task 8 review (Critical): the accumulator MUST also start from already-POSTED
-    // GasFeeExpense lines in this period, not '0' — otherwise staggered posting (batch 1
+    // GasFeeExpense lines, not '0' — otherwise staggered posting (batch 1
     // posts a positive-gas event, batch 2 later posts a negative-net event over the SAME
     // event set) drops the batch-1 contribution and produces a different contra/income
     // split than a single-batch post would (D9 determinism violation). Seed from posted
@@ -927,10 +933,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // using the SAME (eventTime, id) ordering key candidates are sorted by, so a posted
     // event and an in-pass event with the same eventTime break ties identically regardless
     // of which batch each landed in.
+    //
+    // Design 1c §13: a rebate offsets the gas of its whole fiscal year, so the posted lines of
+    // the year's earlier months count too, locked or not. They are only read.
+    const { from: yearStart } = fiscalYearOf(periodId, getPeriodSettings(db, req.params.id).fiscalYearStartMonth);
     const gasExpenseAcct = engineCoa.resolve({ eventType: 'GAS_FEE', leg: 'NETWORK_FEE', coinType: '' });
     const postedGasContrib: Array<{ eventTime: string; eventId: string; delta: bigint }> = [];
     if (gasExpenseAcct) {
-      for (const row of listJournal(db, req.params.id, periodId)) {
+      for (const row of listJournal(db, req.params.id)) {
+        if (!row.periodId || row.periodId < yearStart || row.periodId > periodId) continue;
         const je = JSON.parse(row.jeJson) as { lines: Array<{ account: string; side: string; amountMinor: string }> };
         let delta = 0n;
         for (const line of je.lines) {
@@ -1034,18 +1045,26 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         // carried a revalued GAAP_FV delta, release the attributed portion of that delta so a
         // future revaluation's `prior = cost + cumulativeDeltaMinor` baseline shrinks in lockstep
         // with the lot's already-shrunk remaining cost (lot_movement is unchanged, D3). Skipped
-        // for lots with no valuationDeltaMinor (never revalued, or impair-track — the impair
-        // track self-corrects via qty-ratio at the next revaluation, no release row needed).
+        // for lots with no valuationDeltaMinor (never revalued). The cost tracks release the
+        // write-down instead (design 1c §8.1).
         for (const m of output.lotMovements) {
           if (!m.deltaQtyMinor.startsWith('-')) continue; // acquisition leg, not a disposal
           const preLot = preLots.find((l) => l.lotId === m.lotId);
-          if (!preLot || preLot.valuationDeltaMinor === undefined) continue;
+          if (!preLot) continue;
           const takeQty = (-BigInt(m.deltaQtyMinor)).toString();
-          const takenDelta = attributedTakenDelta(preLot.valuationDeltaMinor, takeQty, preLot.remainingQtyMinor);
+          if (basisOf(activePolicy.doc, m.coinType) !== 'GAAP_FV') {
+            releaseImpairment(db, {
+              entityId: ev.entityId, lotId: m.lotId, periodId: ev.periodId!, eventId: ev.id, takeQtyMinor: takeQty,
+              fromQtyMinor: preLot.remainingQtyMinor, jeId: anchorJeId, policySetVersion: activePolicy.doc.policySetVersion,
+            });
+            continue;
+          }
+          if (preLot.valuationDeltaMinor === undefined) continue;
+          const takenDelta = takenShare(preLot.valuationDeltaMinor, takeQty, preLot.remainingQtyMinor);
           // Same trunc-division, same inputs as the engine's revaluedCarrying takenPnlDelta —
           // the release row's pnl share must equal the JE's UNREALIZED_*_RECLASS amount exactly,
           // so pnlBuckets' sum stays identical to the per-lot unrealized GL balance.
-          const takenPnl = attributedTakenDelta(preLot.valuationPnlDeltaMinor ?? '0', takeQty, preLot.remainingQtyMinor);
+          const takenPnl = takenShare(preLot.valuationPnlDeltaMinor ?? '0', takeQty, preLot.remainingQtyMinor);
           // Skip only when NOTHING was released. delta and pnl can differ in reachability: an
           // opening delta and a P&L delta that offset each other fold to a zero total (takenDelta
           // '0') while the engine still reclassifies the nonzero P&L share — dropping the row

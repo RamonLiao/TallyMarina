@@ -145,4 +145,5 @@ export type {
 } from './domain/types.js';
 export { eventTypeSchema } from './domain/schemas.js';
 export { revalueLots } from './revaluation/revalue.js';
+export { takenShare } from './revaluation/value.js';
 export * from './revaluation/types.js';

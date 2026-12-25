@@ -1,6 +1,6 @@
 import type { PositionLot, PricePoint, JournalEntry, JeLine, RuleException } from '../domain/types.js';
 import { lineageHash } from '../core/idempotency.js';
-import { valueOfQty } from './value.js';
+import { takenShare, valueOfQty } from './value.js';
 import type { RevalueInput, RevalueOutput, LotValuationDraft, ValuationBasis, ValuationState } from './types.js';
 
 function groupBy<T, K>(xs: T[], key: (x: T) => K): Map<K, T[]> {
@@ -34,15 +34,17 @@ function draft(
   };
 }
 
-// 減損軌：cumulativeImpairment 按剩餘數量比例攤（floor）；無 valuation 或 qtyAtLastValuation 為 0 → 比例視為 1。
+// 減損軌：上次估值後少掉的數量帶走其減損份額（takenShare），其餘留在剩餘數量上；無 valuation 或 qtyAtLastValuation 為 0 → 全額。
+// api 的 fold 已逐筆扣除處分帶走的減損與數量（兩者同步），此時 qtyAtLast 等於剩餘數量，這裡不再重複扣。
 // carrying 與 cap2 共用同一計算，確保兩者始終一致（mutation-check：移除此比例會同時使 carrying 與雙上限失真）。
 function attributedImpairment(lot: PositionLot, v: ValuationState | undefined): bigint {
   const cumImpair = BigInt(v?.cumulativeImpairmentMinor ?? '0');
   if (cumImpair === 0n) return 0n;
   const qtyAtLast = v?.qtyAtLastValuationMinor;
   if (!v || qtyAtLast === undefined || qtyAtLast === '0') return cumImpair;
-  const remainingQty = BigInt(lot.remainingQtyMinor);
-  return (cumImpair * remainingQty) / BigInt(qtyAtLast);
+  const goneQty = BigInt(qtyAtLast) - BigInt(lot.remainingQtyMinor);
+  if (goneQty <= 0n) return cumImpair;
+  return cumImpair - BigInt(takenShare(cumImpair.toString(), goneQty.toString(), qtyAtLast));
 }
 
 function impairmentJe(
