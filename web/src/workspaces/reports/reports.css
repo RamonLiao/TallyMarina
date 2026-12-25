@@ -74,3 +74,37 @@
   margin: var(--s-1) 0 0;
   padding-left: var(--s-3);
 }
+
+/* Range picker. Its row wraps by its own width; the open-month note sits close under it. */
+.reports-range { display: flex; flex-direction: column; gap: var(--space-1); }
+.reports-range__row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-1) var(--space-2); }
+.reports-kind {
+  display: flex; margin: 0; padding: 0; min-width: 0;
+  border: 1px solid var(--paper-line); border-radius: var(--radius-pill); background: var(--paper-card);
+}
+.reports-kind label {
+  position: relative; padding: 6px 14px; border-radius: var(--radius-pill); font-size: var(--text-sm);
+  text-align: center; cursor: pointer; transition: background 140ms;
+}
+.reports-kind label:hover { background: color-mix(in srgb, var(--brass-fill) 18%, var(--paper-card)); }
+.reports-kind label:has(input:checked) { background: var(--brass-fill); color: var(--ink); font-weight: 600; }
+.reports-kind label:has(:focus-visible) { outline: 2px solid var(--brass); outline-offset: 2px; }
+/* The radio stays a radio (arrow keys, focus); the label is what is drawn. */
+.reports-kind input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.reports-range__month { align-self: center; }
+.reports-range__select { min-width: 240px; max-width: 100%; }
+.reports-covers, .reports-open { margin: 0; color: var(--ink-soft); font-size: var(--text-sm); }
+.reports-covers { padding-block: 6px; }
+@media (max-width: 640px) {
+  .reports-kind, .reports-range__select { width: 100%; }
+  .reports-kind label { flex: 1; }
+}
+
+/* A range that cannot be added up: a card, since the plain N/A banner has no edge on the page colour. */
+.reports-mixed {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-1);
+  padding: var(--s-2) var(--s-3); border: 1px solid var(--paper-line); border-radius: var(--r-md);
+  background: var(--paper-card); color: var(--ink); font-size: var(--text-sm);
+}
+.reports-mixed p { margin: 0; }
+.reports-mixed__title { font-weight: 600; }

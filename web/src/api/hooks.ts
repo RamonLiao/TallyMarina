@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as api from './endpoints';
 import { fetchJson } from './client';
 import { notifyChainActionDone, refreshOnMonthRefusal } from '../data/cockpitSignal';
-import type { DispositionState, EntityDTO, ExceptionsResponse, ProposalsResponse, ReasonCode } from './types';
+import type { DispositionState, EntityDTO, ExceptionsResponse, ProposalsResponse, ReasonCode, PeriodSettingsChange } from './types';
 
 export const qk = {
   entities: () => ['entities'] as const,
@@ -217,11 +217,28 @@ export function useRejectProposal(entityId: string | undefined) {
 export function useCreateEntity() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (displayName: string) => api.createEntity(displayName),
+    mutationFn: (company: api.NewCompany) => api.createEntity(company),
     onSuccess: (entity) => {
       // Add it to the cached list at once so the gate never sees "no companies" for a company that exists.
       qc.setQueryData<EntityDTO[]>(qk.entities(), (old) => [...(old ?? []).filter((e) => e.id !== entity.id), entity]);
       return qc.invalidateQueries({ queryKey: qk.entities() });
+    },
+  });
+}
+
+/**
+ * A changed setting can move transactions to other months. The answer is the new month list; what was read for a month
+ * and is not on screen is dropped, so it cannot show again as it was.
+ */
+export function useUpdatePeriodSettings(entityId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (change: PeriodSettingsChange) => api.patchPeriodSettings(entityId, change),
+    onSuccess: async (list) => {
+      // A read sent before the change must not arrive after it and put the old months back.
+      await qc.cancelQueries({ queryKey: ['periods', entityId] });
+      qc.setQueryData(['periods', entityId], list);
+      qc.removeQueries({ type: 'inactive', predicate: (q) => q.queryKey[0] !== 'periods' && q.queryKey.includes(entityId) });
     },
   });
 }

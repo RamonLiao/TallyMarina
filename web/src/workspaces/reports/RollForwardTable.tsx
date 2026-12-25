@@ -8,6 +8,7 @@ import { Table, type Column } from '../../components/ui/Table';
 import { CoinText } from '../../components/ui/CoinText';
 import type { RollForwardResponseDTO, RollForwardRowDTO } from '../../api/types';
 import { fmtMinor } from '../../lib/fmtMinor';
+import { Button } from '../../components/ui/Button';
 
 const FIAT_DECIMALS = 2;
 
@@ -27,7 +28,20 @@ function IdentityBadge({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-export function RollForwardTable({ data }: { data: RollForwardResponseDTO }) {
+/** What the screen needs when a range cannot be added up: its name, and the one month it offers instead. */
+export interface MixedRange { label: string; month: string; onShowMonth: () => void }
+
+export function RollForwardTable({ data, range }: { data: RollForwardResponseDTO; range?: MixedRange }) {
+  // Before the branch below, which would print the code. One month is never mixed, so a range is always given.
+  if (data.notApplicable && data.reason === 'MIXED_STANDARDS' && range) {
+    return (
+      <div className="reports-mixed" role="status">
+        <p className="reports-mixed__title"><span aria-hidden="true">ℹ </span>No combined figures for {range.label}</p>
+        <p>The accounting treatment changed within this range. View a single month instead.</p>
+        <Button type="button" variant="ghost" size="sm" onClick={range.onShowMonth}>Show {range.month} only</Button>
+      </div>
+    );
+  }
   if (data.notApplicable) {
     return (
       <div className="reports-banner reports-banner--na" role="status">

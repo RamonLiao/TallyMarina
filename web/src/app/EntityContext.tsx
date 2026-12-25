@@ -1,6 +1,6 @@
 import { notifyManager } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { EntityDTO, PeriodDTO } from '../api/types';
+import type { EntityDTO, PeriodDTO, PeriodRollupDTO, PeriodSettingsDTO } from '../api/types';
 import { usePeriods } from '../data/usePeriods';
 import { STEPS, type StepId } from './steps';
 
@@ -15,6 +15,10 @@ interface EntityCtx {
   period: PeriodDTO | null;
   periods: PeriodDTO[];
   activePeriodId: string;
+  /** The quarters and years the server groups the months into. */
+  rollups: PeriodRollupDTO[];
+  /** Null while the list is not known. */
+  periodSettings: PeriodSettingsDTO | null;
   /** Also resets the close flow to its first step. */
   setPeriodId(id: string): void;
   /** True when the list was read successfully. */
@@ -26,6 +30,7 @@ interface EntityCtx {
 
 const Ctx = createContext<EntityCtx | null>(null);
 const NO_PERIODS: PeriodDTO[] = [];
+const NO_ROLLUPS: PeriodRollupDTO[] = [];
 
 const storageKey = (entityId: string) => `tally.period.${entityId}`;
 // Storage may be unavailable (private mode): the choice then lasts as long as the page.
@@ -85,6 +90,8 @@ export function EntityProvider({ children }: { children: ReactNode }) {
     period,
     periods,
     activePeriodId: list?.activePeriodId ?? '',
+    rollups: list?.rollups ?? NO_ROLLUPS,
+    periodSettings: list?.settings ?? null,
     setPeriodId,
     refetchPeriods,
     periodsFailed: !list && errorUpdateCount > 0,

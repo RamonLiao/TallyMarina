@@ -7,11 +7,14 @@ export const API_BASE: string =
 export class ApiClientError extends Error {
   code: string;
   status: number;
-  constructor(code: string, message: string, status: number) {
+  /** The request field the server says it refused, when it names one. */
+  field: string | undefined;
+  constructor(code: string, message: string, status: number, field?: string) {
     super(message);
     this.name = 'ApiClientError';
     this.code = code;
     this.status = status;
+    this.field = field;
   }
 }
 
@@ -52,7 +55,10 @@ export async function fetchJsonWithStatus<T>(path: string, init?: RequestInit): 
     if (res.status === 401 && isEnvelope(body) && body.error.code === 'UNAUTHENTICATED') {
       onUnauthenticated?.();
     }
-    if (isEnvelope(body)) throw new ApiClientError(body.error.code, body.error.message, res.status);
+    if (isEnvelope(body)) {
+      const { field } = body.error;
+      throw new ApiClientError(body.error.code, body.error.message, res.status, typeof field === 'string' ? field : undefined);
+    }
     throw new ApiClientError('HTTP_ERROR', `HTTP ${res.status}`, res.status);
   }
   return { status: res.status, body: body as T };

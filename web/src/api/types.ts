@@ -3,7 +3,7 @@ export type Side = 'DEBIT' | 'CREDIT';
 export type Routing = 'AUTO' | 'NEEDS_REVIEW' | null;
 
 export interface ApiError {
-  error: { code: string; message: string };
+  error: { code: string; message: string; field?: string };
 }
 
 export interface EntityDTO {
@@ -28,8 +28,10 @@ export interface PeriodDTO {
   ended: boolean;
 }
 export interface PeriodRollupDTO { kind: 'QUARTER' | 'YEAR'; label: string; from: string; to: string; hasOpen: boolean }
+export interface PeriodSettingsDTO { timezone: string; firstPeriod: string; fiscalYearStartMonth: number; editable: boolean }
+export type PeriodSettingsChange = Partial<Omit<PeriodSettingsDTO, 'editable'>>;
 export interface PeriodsDTO {
-  settings: { timezone: string; firstPeriod: string; fiscalYearStartMonth: number; editable: boolean };
+  settings: PeriodSettingsDTO;
   activePeriodId: string;
   /** Ascending. */
   periods: PeriodDTO[];
@@ -516,6 +518,8 @@ export interface TrialBalanceResponseDTO {
   tieOut: TbTieOutDTO;
   meta: ReportMetaDTO;
   drift: LockedDriftDTO | null;
+  /** A month of the range is not locked. The server always sends it; `?` for the same older fixtures as below. */
+  hasOpen?: boolean;
 }
 
 export interface RollForwardRowDTO {
@@ -547,6 +551,7 @@ export interface RollForwardResponseDTO {
   // fixture (src/test/mascot-governance.test.tsx) constructs this DTO literal without it. Follow-up
   // (tracked): tighten to required + update that fixture once it is in scope — TB's drift is required.
   drift?: LockedDriftDTO | null;
+  hasOpen?: boolean;
 }
 
 // ── Auth (identity & tenancy) ────────────────────────────────────────────────

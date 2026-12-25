@@ -10,7 +10,7 @@ import type {
   AccountDTO, MeDTO, LoginChallengeDTO,
   MembersResponse, AddressRowDTO,
   ReconciliationResponse, CloseCockpitResponse, ReopenRequestsResponse,
-  ChainViewDTO, ChainTxResultDTO, ClientIntent, PeriodsDTO,
+  ChainViewDTO, ChainTxResultDTO, ClientIntent, PeriodsDTO, PeriodSettingsChange,
 } from './types';
 
 const enc = encodeURIComponent;
@@ -50,10 +50,8 @@ export async function listEntities(): Promise<EntityDTO[]> {
   return (body['entities'] as unknown[]).map(readEntity);
 }
 
-// GET /entities/:id/periods
-export async function getPeriods(entityId: string): Promise<PeriodsDTO> {
-  const body = await fetchJson<unknown>(`/entities/${enc(entityId)}/periods`);
-  need(isObj(body) && isStr(body['activePeriodId']) && isList(body['periods']) && isObj(body['settings']));
+function readPeriods(body: unknown): PeriodsDTO {
+  need(isObj(body) && isStr(body['activePeriodId']) && isList(body['periods']) && isObj(body['settings']) && isList(body['rollups']));
   for (const p of body['periods'] as unknown[]) {
     need(isObj(p) && isStr(p['periodId']) && isStr(p['startDate']) && isStr(p['endDate'])
       && ['LOCKED', 'ACTIVE', 'FUTURE'].includes(p['status'] as string)
@@ -62,6 +60,16 @@ export async function getPeriods(entityId: string): Promise<PeriodsDTO> {
   // The screen starts from the active month; a list without it is unreadable, not a reason to pick another.
   need((body['periods'] as Array<Record<string, unknown>>).some((p) => p['periodId'] === body['activePeriodId']));
   return body as unknown as PeriodsDTO;
+}
+
+// GET /entities/:id/periods
+export async function getPeriods(entityId: string): Promise<PeriodsDTO> {
+  return readPeriods(await fetchJson<unknown>(`/entities/${enc(entityId)}/periods`));
+}
+
+// PATCH /entities/:id/period-settings — answers the month list as it is after the change. Not a signed approval.
+export async function patchPeriodSettings(entityId: string, change: PeriodSettingsChange): Promise<PeriodsDTO> {
+  return readPeriods(await fetchJson<unknown>(`/entities/${enc(entityId)}/period-settings`, { method: 'PATCH', body: JSON.stringify(change) }));
 }
 
 // 2. POST /entities/:id/ingest
@@ -344,8 +352,11 @@ export function rejectProposal(proposalId: number, note?: string): Promise<unkno
 
 // ---- Tenancy: company creation, members, invitations (none of these are signed approvals) ----
 
-export async function createEntity(displayName: string): Promise<EntityDTO> {
-  const res = await fetchJson<unknown>('/entities', { method: 'POST', body: JSON.stringify({ displayName }) });
+/** A setting left out is the server's choice (a first month left out is the current one). */
+export interface NewCompany { displayName: string; timezone?: string; firstPeriod?: string }
+
+export async function createEntity(company: NewCompany): Promise<EntityDTO> {
+  const res = await fetchJson<unknown>('/entities', { method: 'POST', body: JSON.stringify(company) });
   need(isObj(res));
   return readEntity(res['entity']);
 }

@@ -64,7 +64,7 @@ function CloseWorkspace() {
 
 function Workspace() {
   const { activeWorkspace } = useWorkspace();
-  const { entity, periodId, period, activePeriodId } = useEntityCtx();
+  const { entity, periodId, period, periods, rollups, activePeriodId, setPeriodId } = useEntityCtx();
   if (activeWorkspace === 'close') return <CloseWorkspace />;
   if (activeWorkspace === 'exceptions') return <ExceptionsWorkspace />;
   if (activeWorkspace === 'audit') return <AuditWorkspace />;
@@ -73,7 +73,7 @@ function Workspace() {
   if (activeWorkspace === 'policy') return <PolicyWorkspace />;
   if (activeWorkspace === 'onboarding') return <OnboardingWorkspace />;
   if (activeWorkspace === 'settings') return <SettingsWorkspace />;
-  if (activeWorkspace === 'reports') return <ReportsWorkspace entityId={entity?.id ?? ''} periodId={periodId} period={period} />;
+  if (activeWorkspace === 'reports') return <ReportsWorkspace entityId={entity?.id ?? ''} periodId={periodId} period={period} periods={periods} rollups={rollups} onPickMonth={setPeriodId} />;
   const meta = WORKSPACES.find((w) => w.id === activeWorkspace);
   return (
     <EmptyState
