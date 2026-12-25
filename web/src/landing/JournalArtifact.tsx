@@ -1,9 +1,8 @@
+import { shortHash } from '../lib/shortId';
 import { sampleEntry, totals } from './sampleEntry';
 
 const fmt = (n: number) =>
   n === 0 ? '' : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-const truncate = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
 
 export function JournalArtifact() {
   const { debit, credit } = totals(sampleEntry.lines);
@@ -11,7 +10,7 @@ export function JournalArtifact() {
     <figure className="landing-journal" aria-label="Example journal entry generated from a Sui transaction">
       <div className="landing-journal__src">
         <span className="landing-journal__label">Sui tx</span>
-        <code className="landing-journal__hash">{truncate(sampleEntry.txDigest)}</code>
+        <code className="landing-journal__hash">{shortHash(sampleEntry.txDigest)}</code>
       </div>
       <div className="landing-journal__memo">{sampleEntry.memo}</div>
       <table className="landing-journal__table">

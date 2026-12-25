@@ -7,7 +7,7 @@
  *   1. the page itself never scrolls sideways;
  *   2. nothing that is drawn inside a card sticks out of it (unless it sits in its own sideways scroller).
  *
- * One event's coinType is a full 66-character address: that is what used to break the Classify step.
+ * One event's coinType is a full 66-character address: that is what used to break the Classify step (it is shown short now).
  *
  * Screenshots are opt-in: RWD_SHOTS_DIR=<dir> [RWD_PHASE=before|after] writes <phase>-<screen>-<width>.png.
  */
@@ -191,7 +191,9 @@ test('RWD: an open period with books', async ({ page }) => {
   await post('/events', eventOf(id, { ...receipt, eventId: 'evt-long-coin', rawPayloadHash: 'h-long', txDigest: 'D-long', coinType: LONG_COIN, assetDecimals: 6 }));
 
   const steps = await openClassify(page);
-  await expect(steps.getByText(LONG_COIN)).toBeVisible();
+  // Shown short; the whole type is still in the step, for a screen reader and Copy.
+  await expect(steps.getByText(`0x${'ab'.repeat(2)}…abab::COIN`)).toBeVisible();
+  await expect(steps.getByText(LONG_COIN)).toHaveClass('sr-only');
   await check(page, 'step-classify');
 
   await steps.getByRole('button', { name: /Go to review/ }).click();
@@ -302,7 +304,7 @@ test('RWD: an open period with books', async ({ page }) => {
 
   await openWorkspace(page, 'Onboarding');
   await expect(page.locator('.ar-table')).toBeVisible();
-  await page.getByLabel('Coin type').fill(UNREGISTERED_COIN);
+  await page.getByLabel('Coin type', { exact: true }).fill(UNREGISTERED_COIN);
   await page.getByRole('button', { name: 'Probe' }).click();
   await expect(page.locator('.ar-manual')).toBeVisible();
   await check(page, 'onboarding-manual');
@@ -366,7 +368,7 @@ test('RWD: states only a stubbed answer can produce', async ({ page }) => {
   await stub(page, /\/assets$/, 'POST', { entityId: id, coinType: LONG_COIN, decimals: 6, symbol: 'COIN', displayName: 'Coin', source: 'chain',
     chainObjectId: `0x${'56'.repeat(32)}`, metadataCapState: 'CLAIMED', fetchedAt: '2026-06-30T00:00:00Z', decidedBy: null, reason: null, createdAt: '2026-06-30T00:00:00Z' }, 201);
   await openWorkspace(page, 'Onboarding');
-  await page.getByLabel('Coin type').fill(LONG_COIN);
+  await page.getByLabel('Coin type', { exact: true }).fill(LONG_COIN);
   await page.getByRole('button', { name: 'Probe' }).click();
   await expect(page.getByTestId('ar-chain-hit')).toBeVisible();
   await check(page, 'onboarding-chain-hit');

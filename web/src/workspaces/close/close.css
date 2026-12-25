@@ -211,9 +211,6 @@
    text — without a cap it forces the whole page to scroll horizontally at 390px. */
 .reval-price-form .policy-field select { max-width: 100%; }
 .reval-superseded-chip { margin-left: 8px; }
-/* History lines carry the unbreakable canonical coinType token — without this the row forces
-   the whole page to scroll horizontally at 390px (same fix as .stale-anchor-chip). */
-.reval-price-history .policy-history-row { overflow-wrap: anywhere; }
 
 /* ── Reopen card ── */
 .reopen-card { container-type: inline-size; display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); }

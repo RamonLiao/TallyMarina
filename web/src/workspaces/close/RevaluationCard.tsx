@@ -11,6 +11,7 @@ import { useRevaluation } from '../../data/useRevaluation';
 import { fmtMinor } from '../../lib/fmtMinor';
 import { PriceEntryForm } from './PriceEntryForm';
 import { PriceHistoryCard } from './PriceHistoryCard';
+import { coinSymbol } from '../../lib/shortId';
 import '../policy/policy.css';
 import './close.css';
 
@@ -70,7 +71,7 @@ export function RevaluationCard({
   const assetOf = (coinType: string): EntityAssetDTO | undefined =>
     assets.find((a) => coinKey(a.coinType) === coinKey(coinType));
   const symbolOf = (coinType: string): string =>
-    assetOf(coinType)?.symbol ?? coinType.split('::').pop() ?? coinType;
+    assetOf(coinType)?.symbol ?? coinSymbol(coinType);
   const qtyOf = (qtyMinor: string, coinType: string): string => {
     const dec = assetOf(coinType)?.decimals;
     // Registry unavailable / unknown asset → raw minor units, never a defaulted scale (spec D6).

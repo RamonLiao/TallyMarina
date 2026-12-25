@@ -64,9 +64,6 @@
   border: 1px dashed var(--paper-line);
 }
 
-/* A 66-character coin address breaks inside its column instead of pushing every amount out of view. */
-.reports-rollforward td:first-child { min-width: 180px; overflow-wrap: anywhere; }
-
 .reports-rollforward ul {
   margin: var(--s-1) 0 0;
   padding-left: var(--s-3);
