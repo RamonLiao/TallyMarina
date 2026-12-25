@@ -6,6 +6,7 @@
  */
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { defaultScheduler, notifyManager } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@mysten/dapp-kit-react', async () => (await import('./identityMocks')).dappKitMock);
@@ -31,12 +32,16 @@ const q = (path: string, m: string) => new RegExp(`${path}\\?periodId=${m}$`);
 
 const cockpit = (m: string, over: Record<string, unknown> = {}) => ({
   lights: [{ key: 'je', status: 'green', label: `${tag(m)} light`, real: true }],
-  status: m === '2026-05' ? 'LOCKED' : 'OPEN', anchored: false, staleAnchor: false, closeable: m !== '2026-05', reopenCount: 0,
+  status: m === '2026-05' ? 'LOCKED' : 'OPEN', anchored: false, staleAnchor: false, closeable: true, reopenCount: 0,
   restatementReason: null, reasonCode: null, anchorStaleness: null, pendingReview: false, ...over,
 });
 const event = (m: string, status: string, id = tag(m)) => ({
   id, entityId: 'e1', status, normalized: { wallet: '0xw', eventType: 'DIGITAL_ASSET_RECEIPT', eventTime: `${m}-15T00:00:00Z` }, ai: null, final: null, routing: null,
 });
+/** With a suggested type and purpose the Approve form is filled, so nothing but the month can switch it off. */
+const AI = { eventType: 'DIGITAL_ASSET_RECEIPT', purpose: 'CUSTOMER_PAYMENT', counterparty: null, confidence: 0.5, reasoning: 'r' };
+const inReview = (m: string) => exception(m, { category: 'CLASSIFY_REVIEW', exceptionId: `CLASSIFY_REVIEW:${tag(m)}`, ai: AI });
+const proposal = (m: string) => ({ id: 1, exceptionId: `RULES_FAILED:${tag(m)}`, eventId: tag(m), entityId: 'e1', periodId: m, action: 'deferred', reasonCode: 'PENDING_DOC', reasonNote: null, rationale: 'r', confidence: 0.9, status: 'proposed', model: 'm', createdAt: 0 });
 const journalEntry = (m: string) => ({
   id: `je-${m}`, eventId: tag(m), idempotencyKey: `k-${m}`, leafHash: 'h',
   je: { idempotencyKey: `k-${m}`, lineageHash: 'l', reversalOf: null, lines: [{ account: `${tag(m)}-account`, side: 'DEBIT', amountMinor: '100', origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'L1' }] },
@@ -76,7 +81,7 @@ const READS: Array<[string, Body]> = [
   ['/exceptions', (m) => ({ ...exceptionsBody([exception(m)]), summary: { open: Number(m.slice(5)), blocking: 0, byCategory: {} } })],
   ['/events', (m) => ({ events: [event(m, 'AUTO')] })],
   ['/journal', (m) => ({ journal: [journalEntry(m)] })],
-  ['/review-queue', (m) => ({ events: [event(m, 'NEEDS_REVIEW')] })],
+  ['/review-queue', (m) => ({ events: [{ ...event(m, 'NEEDS_REVIEW'), ai: AI }] })],
   ['/reconciliation', (m) => recon([reconRow(m)])],
   ['/period/reopen-requests', () => ({ requests: [], viewer: { isRequester: false, approvalWouldBe: null, joinedSinceLock: [] } })],
 ];
@@ -117,9 +122,17 @@ async function openJournal() {
   await userEvent.click(screen.getByText('Step-by-step close flow'));
   await userEvent.click(await screen.findByRole('button', { name: 'Resolve →' }));
 }
-const redJournalLight = (m: string) => on('GET', q('/close-cockpit', m), json(cockpit(m, {
-  lights: [{ key: 'je', status: 'red', label: `${tag(m)} light`, real: true }], closeable: false,
+const redLight = (m: string, key: string, over: Record<string, unknown> = {}) => on('GET', q('/close-cockpit', m), json(cockpit(m, {
+  // closeable stays true: a test that expects the lock off must have the month as the only thing switching it off.
+  lights: [{ key, status: 'red', label: `${tag(m)} light`, real: true }], ...over,
 })));
+const redJournalLight = (m: string) => redLight(m, 'je');
+/** The Review step is where the cockpit's classification light sends the user. */
+async function openReview() {
+  await userEvent.click(screen.getByText('Step-by-step close flow'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Resolve →' }));
+  await screen.findByRole('button', { name: 'Approve' });
+}
 
 async function open() {
   script();
@@ -360,6 +373,7 @@ describe('a locked month', () => {
     await switchTo('2026-05');
     await screen.findByText('TAG05 light');
     expect(document.getElementById('period-notice')).toHaveTextContent('2026-05 is locked');
+    await screen.findByText('No revaluable positions in 2026-05.'); // the trial is in: that is not what holds Run back
     expect(screen.getByRole('button', { name: 'Run revaluation' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run revaluation' })).toHaveAccessibleDescription('2026-05 is locked');
     expect(screen.getByRole('button', { name: 'Period locked' })).toBeDisabled();
@@ -374,7 +388,7 @@ describe('a locked month', () => {
 
   it('that is not anchored still takes exception, proposal and reconciliation decisions, but no type approval', async () => {
     await open();
-    on('GET', q('/exceptions', '2026-05'), json(exceptionsBody([exception('2026-05', { category: 'CLASSIFY_REVIEW', exceptionId: 'CLASSIFY_REVIEW:TAG05' })])));
+    on('GET', q('/exceptions', '2026-05'), json(exceptionsBody([inReview('2026-05')])));
     await switchTo('2026-05');
     await nav('Exceptions');
     await userEvent.click(await screen.findByRole('button', { name: /Classify review/ }));
@@ -382,11 +396,37 @@ describe('a locked month', () => {
     expect(screen.getByRole('button', { name: 'Dismiss…' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Defer' })).toBeEnabled();
     const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(screen.getByRole('textbox', { name: 'Final event type' })).toHaveValue('DIGITAL_ASSET_RECEIPT');
     expect(approve).toBeDisabled();
     expect(approve).toHaveAccessibleDescription('2026-05 is locked');
     await nav('Reconciliation');
     await userEvent.click(await screen.findByText('TAG05'));
     expect(screen.getByRole('button', { name: 'Resolve' })).toBeEnabled();
+  });
+
+  it('that is not anchored still takes a proposal decision', async () => {
+    await open();
+    on('GET', /\/triage\/proposals$/, json({ proposals: [proposal('2026-05')] }));
+    await switchTo('2026-05');
+    await nav('Exceptions');
+    await userEvent.click(await screen.findByRole('button', { name: /Rule failed/ }));
+    expect(screen.getByRole('button', { name: /^Accept —/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Reject…' })).toBeEnabled();
+  });
+
+  it('the Review step’s Approve is off and says why', async () => {
+    script();
+    redLight('2026-05', 'classification');
+    await openShell();
+    await screen.findByRole('button', { name: /^Accounting month:/ });
+    await switchTo('2026-05');
+    await screen.findByText('TAG05 light');
+    await openReview();
+    expect(screen.getByRole('textbox', { name: 'Final event type' })).toHaveValue('DIGITAL_ASSET_RECEIPT');
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    expect(approve).toBeDisabled();
+    expect(approve).toHaveAttribute('title', '2026-05 is locked');
+    expect(approve).toHaveAccessibleDescription('2026-05 is locked');
   });
 
   it('that is anchored is read-only for decisions', async () => {
@@ -395,11 +435,13 @@ describe('a locked month', () => {
     on('GET', q('/reconciliation', '2026-04'), json(recon([reconRow('2026-04')])));
     on('GET', q('/events', '2026-04'), json({ events: [] }));
     on('GET', q('/journal', '2026-04'), json({ journal: [] }));
+    on('GET', /\/triage\/proposals$/, json({ proposals: [proposal('2026-04')] }));
     await switchTo('2026-04');
     await nav('Exceptions');
     await userEvent.click(await screen.findByRole('button', { name: /Rule failed/ }));
     expect(screen.getByText(/Period anchored — exceptions are informational/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^(Resolve|Defer|Dismiss…)$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Accept —|Reject…)/ })).toBeNull();
     await nav('Reconciliation');
     await userEvent.click(await screen.findByText('TAG04'));
     expect(screen.getByText(/reconciliation read-only/)).toBeInTheDocument();
@@ -410,18 +452,22 @@ describe('a locked month', () => {
 describe('a future month', () => {
   it('no posting, revaluation or lock; the price form stays; no trial valuation is asked for', async () => {
     await open();
-    redJournalLight('2026-07');
+    // A reopen on record would bring the Reopen card up, were the month not a future one.
+    redLight('2026-07', 'je', { reopenCount: 1 });
     await switchTo('2026-07');
     await screen.findByText('TAG07 light');
     expect(document.getElementById('period-notice')).toHaveTextContent('Close 2026-06 first');
     expect(screen.getByRole('button', { name: 'Run revaluation' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Run revaluation' })).toHaveAccessibleDescription('Close 2026-06 first');
+    // No trial is asked for, so it is off either way: the month must still be the reason given.
+    expect(screen.getByRole('button', { name: 'Run revaluation' })).toHaveAttribute('title', 'Close 2026-06 first');
     expect(screen.queryByRole('button', { name: 'Preview revaluation' })).toBeNull();
     expect(screen.queryByText('No preview yet.')).toBeNull();
     expect(sent.filter((s) => s.includes('revaluation/preview?periodId=2026-07'))).toEqual([]);
     expect(screen.getByRole('button', { name: 'Lock the period' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Lock the period' })).toHaveAccessibleDescription('Close 2026-06 first');
     expect(screen.queryByText(/Locked out by/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Reopen' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reopen…' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Save price' })).toBeEnabled();
     await openJournal();
@@ -430,7 +476,7 @@ describe('a future month', () => {
 
   it('exception and reconciliation decisions are hidden, a proposal cannot be decided, and Go to returns', async () => {
     await open();
-    on('GET', /\/triage\/proposals$/, json({ proposals: [{ id: 1, exceptionId: 'RULES_FAILED:TAG07', eventId: 'TAG07', entityId: 'e1', periodId: '2026-07', action: 'deferred', reasonCode: 'PENDING_DOC', reasonNote: null, rationale: 'r', confidence: 0.9, status: 'proposed', model: 'm', createdAt: 0 }] }));
+    on('GET', /\/triage\/proposals$/, json({ proposals: [proposal('2026-07')] }));
     await switchTo('2026-07');
     await nav('Exceptions');
     await userEvent.click(await screen.findByRole('button', { name: /Rule failed/ }));
@@ -447,9 +493,39 @@ describe('a future month', () => {
   });
 });
 
+describe('a future month takes a type approval', () => {
+  it('in Exceptions', async () => {
+    await open();
+    on('GET', q('/exceptions', '2026-07'), json(exceptionsBody([inReview('2026-07')])));
+    await switchTo('2026-07');
+    await nav('Exceptions');
+    await userEvent.click(await screen.findByRole('button', { name: /Classify review/ }));
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+  });
+
+  it('in the Review step', async () => {
+    script();
+    redLight('2026-07', 'classification');
+    await openShell();
+    await screen.findByRole('button', { name: /^Accounting month:/ });
+    await switchTo('2026-07');
+    await screen.findByText('TAG07 light');
+    await openReview();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+  });
+});
+
 // ---------- the active month ----------
 
 describe('the active month', () => {
+  // The same fixtures as the locked and future cases: here they enable the controls, so there only the month stops them.
+  it('can be revalued and locked', async () => {
+    await open();
+    await screen.findByText('No revaluable positions in 2026-06.');
+    expect(screen.getByRole('button', { name: 'Run revaluation' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Lock the period' })).toBeEnabled();
+  });
+
   it('that has not ended cannot be locked, and says from when', async () => {
     script();
     on('GET', /\/periods$/, json(periodsBody([APRIL, MAY, { ...JUNE, ended: false }, JULY])));
@@ -529,6 +605,65 @@ describe('the active month', () => {
     expect(screen.queryByText('Books balanced ⚖')).toBeNull();
     expect(screen.getAllByText('No statement').length).toBeGreaterThan(0);
     for (const name of ['Resolve', 'Defer', 'Dismiss']) expect(screen.getByRole('button', { name })).toBeEnabled();
+  });
+});
+
+// ---------- after an approved reopen ----------
+
+describe('after approving a reopen', () => {
+  const request = (status: 'OPEN' | 'APPROVED') => ({
+    requests: [{
+      id: 'r1', periodId: '2026-05', status, reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot', affectedAmountEstimate: null,
+      requestedBy: 'two@x.co', requestedAt: 0, decidedBy: status === 'OPEN' ? null : 'me@x.co', decidedAt: status === 'OPEN' ? null : 1,
+      separation: status === 'OPEN' ? null : 'SEPARATED', membersRemovedSinceLock: status === 'OPEN' ? null : [], membersJoinedSinceLock: status === 'OPEN' ? null : [],
+    }],
+    viewer: { isRequester: false, approvalWouldBe: status === 'OPEN' ? 'SEPARATED' : null, joinedSinceLock: [] },
+  });
+  const reopened = periodsBody([APRIL, { ...MAY, status: 'ACTIVE' }, { ...JUNE, status: 'FUTURE' }, JULY], '2026-05');
+
+  // react-query settles a refetch before it tells React about the answer. The delay is widened here so that a card
+  // which stops being busy in that gap is seen every time, not once in a dozen runs.
+  beforeEach(() => { notifyManager.setScheduler((run) => { setTimeout(run, 30); }); });
+  afterEach(() => { notifyManager.setScheduler(defaultScheduler); });
+
+  // WHY: the card must not offer to reopen the month it has just reopened while the screen still reads it as locked.
+  it.each(['cockpit', 'month list'])('Reopen… is not offered before both re-reads are in (the %s answers first)', async (first) => {
+    await open();
+    on('GET', q('/period/reopen-requests', '2026-05'), json(request('OPEN')));
+    await switchTo('2026-05');
+    await screen.findByRole('button', { name: 'Approve & reopen' });
+    setActionSigner(async () => ({ signature: 's', address: 'a' }));
+    const lateCockpit = held(cockpit('2026-05', { status: 'OPEN', reopenCount: 1 }));
+    const lateList = held(reopened);
+    on('POST', /\/reopen-requests\/r1\/approve$/, () => {
+      on('GET', q('/period/reopen-requests', '2026-05'), json(request('APPROVED')));
+      on('GET', q('/close-cockpit', '2026-05'), lateCockpit.reply);
+      on('GET', /\/periods$/, lateList.reply);
+      return new Response(JSON.stringify({ nonce: 'n', statement: 's' }));
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Approve & reopen' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign and approve' }));
+    await screen.findByText('Period reopened.');
+    const offered = () => screen.queryByRole('button', { name: 'Reopen…' });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(offered()).toBeNull();
+    // Any read of the cockpit started from here on is answered later still: one begun while the awaited one is
+    // pending must not let the card go on with the answer the screen will ignore.
+    const laterCockpit = held(cockpit('2026-05', { status: 'OPEN', reopenCount: 1 }));
+    on('GET', q('/close-cockpit', '2026-05'), laterCockpit.reply);
+    // Long enough for the delayed notification, so the screen has each answer before the next is given.
+    const onScreen = () => act(async () => { await new Promise((r) => setTimeout(r, 80)); });
+    await (first === 'cockpit' ? lateCockpit : lateList).release();
+    await onScreen();
+    expect(offered()).toBeNull();
+    await (first === 'cockpit' ? lateList : lateCockpit).release();
+    expect(offered()).toBeNull(); // at once: the card must not be idle before the screen has the answers
+    await onScreen();
+    expect(offered()).toBeNull();
+    await laterCockpit.release();
+    await screen.findByRole('button', { name: 'Accounting month: 2026-05 · Active' });
+    expect(document.querySelector('.period-ribbon .status-chip')).toHaveTextContent('Active');
+    expect(offered()).toBeNull();
   });
 });
 

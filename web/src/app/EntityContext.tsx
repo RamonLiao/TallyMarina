@@ -1,3 +1,4 @@
+import { notifyManager } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { EntityDTO, PeriodDTO } from '../api/types';
 import { usePeriods } from '../data/usePeriods';
@@ -67,7 +68,13 @@ export function EntityProvider({ children }: { children: ReactNode }) {
     setStep('ingest');
   }, [entity, periodId]);
 
-  const refetchPeriods = useCallback(async () => !(await refetch()).isError, [refetch]);
+  const refetchPeriods = useCallback(async () => {
+    const { isError } = await refetch();
+    // react-query settles the promise before it tells its subscribers: resolve only once the screen has the list, or
+    // a caller that then stops being busy shows one frame of the old status.
+    await new Promise<void>((resolve) => notifyManager.schedule(() => resolve()));
+    return !isError;
+  }, [refetch]);
 
   const value = useMemo<EntityCtx>(() => ({
     entity,

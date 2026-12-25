@@ -1,5 +1,5 @@
 // web/src/workspaces/close/CloseCockpit.tsx
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCloseCockpit } from '../../data/useCloseCockpit';
 import { useWorkspace } from '../../app/WorkspaceContext';
 import { useEntityCtx } from '../../app/EntityContext';
@@ -29,13 +29,25 @@ export function CloseCockpit({ entityId }: { entityId: string }) {
   const locked = cockpitLocked || listLocked;
   const disagreement = data && period && cockpitLocked !== listLocked ? `${cockpitLocked}|${listLocked}` : null;
   const reread = useRef<string | null>(null);
-  // A lock just made here is already reading both; a second read would cancel the one the offer waits for.
-  const lockStillReading = offer !== null && !listLocked;
+  // A lock or a reopen made here is already reading both. A second read would replace the one being waited for: the
+  // cockpit's earlier answer is then ignored, and whoever awaits it goes on with the old status still on screen.
+  const [reopenReading, setReopenReading] = useState(false);
+  const alreadyReading = reopenReading || (offer !== null && !listLocked);
   useEffect(() => {
-    if (lockStillReading || disagreement === reread.current) return;
+    if (alreadyReading || disagreement === reread.current) return;
     reread.current = disagreement;
     if (disagreement) { void refetch(); void refetchPeriods(); }
-  }, [disagreement, lockStillReading, refetch, refetchPeriods]);
+  }, [disagreement, alreadyReading, refetch, refetchPeriods]);
+
+  // The reopen card stays busy until this settles, so it cannot offer to reopen the month it has just reopened.
+  const readAfterReopen = useCallback(async () => {
+    setReopenReading(true);
+    try {
+      await Promise.all([refetch(), refetchPeriods()]);
+    } finally {
+      setReopenReading(false);
+    }
+  }, [refetch, refetchPeriods]);
 
   const readList = async () => { if (!(await refetchPeriods())) setOffer('failed'); };
   const onLocked = () => { setOffer('waiting'); void readList(); };
@@ -128,7 +140,7 @@ export function CloseCockpit({ entityId }: { entityId: string }) {
           periodId={periodId}
           status={status}
           reopenCount={data.reopenCount}
-          onChanged={() => { void refetch(); void refetchPeriods?.(); }}
+          onChanged={readAfterReopen}
           onOpenRequestChange={setReopenRequested}
         />
       )}
