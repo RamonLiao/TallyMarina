@@ -9,7 +9,7 @@ import type {
   TrialBalanceResponseDTO, RollForwardResponseDTO,
   AccountDTO, MeDTO, LoginChallengeDTO,
   MembersResponse, AddressRowDTO,
-  ReconciliationResponse, CloseCockpitResponse,
+  ReconciliationResponse, CloseCockpitResponse, ReopenRequestsResponse,
   ChainViewDTO, ChainTxResultDTO, ClientIntent,
 } from './types';
 
@@ -257,13 +257,40 @@ export function lockPeriod(entityId: string, periodId: string): Promise<unknown>
   });
 }
 
-// POST /entities/:id/period/reopen
-export function reopenPeriod(
+// GET /entities/:id/period/reopen-requests?periodId=  (not signed)
+export async function getReopenRequests(entityId: string, periodId: string): Promise<ReopenRequestsResponse> {
+  const body = await fetchJson<unknown>(`/entities/${enc(entityId)}/period/reopen-requests?periodId=${enc(periodId)}`);
+  need(isObj(body) && isList(body['requests']) && isObj(body['viewer']));
+  for (const r of body['requests'] as unknown[]) {
+    need(isObj(r) && isStr(r['id']) && isStr(r['status']) && isStr(r['requestedBy']) && isStr(r['restatementReason'])
+      && typeof r['requestedAt'] === 'number');
+  }
+  const v = body['viewer'] as Record<string, unknown>;
+  need(typeof v['isRequester'] === 'boolean' && [null, 'SEPARATED', 'SINGLE_MEMBER'].includes(v['approvalWouldBe'] as string | null));
+  return body as unknown as ReopenRequestsResponse;
+}
+
+// POST /entities/:id/period/reopen-requests
+export function requestReopen(
   entityId: string,
   body: { periodId: string; restatementReason: string; reasonCode: string; affectedAmountEstimate?: string },
 ): Promise<unknown> {
-  return signedFetchJson(`/entities/${enc(entityId)}/period/reopen`, {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/reopen-requests`, {
     method: 'POST', body: JSON.stringify(body),
+  });
+}
+
+// POST /entities/:id/period/reopen-requests/:requestId/approve
+export function approveReopen(entityId: string, requestId: string): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/reopen-requests/${enc(requestId)}/approve`, {
+    method: 'POST', body: JSON.stringify({}),
+  });
+}
+
+// POST /entities/:id/period/reopen-requests/:requestId/close  (withdraw by the requester, decline by anyone else)
+export function closeReopen(entityId: string, requestId: string): Promise<unknown> {
+  return signedFetchJson(`/entities/${enc(entityId)}/period/reopen-requests/${enc(requestId)}/close`, {
+    method: 'POST', body: JSON.stringify({}),
   });
 }
 
