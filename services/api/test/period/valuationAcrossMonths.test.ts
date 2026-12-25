@@ -301,7 +301,7 @@ describe('the quantity base', () => {
     expect([may2.seq, june.seq]).toEqual([2, 1]);
     impair(db, june, '40');
     impair(db, may1, '100');
-    supersedeValuationsOfRun(db, may1.id, may2.id);
+    supersedeValuationsOfRun(db, may1.id, may2.id, []);
     impair(db, may2, '100');
     expect(foldValuationStates(db, C, ['lot'], 'IFRS_COST').lot).toMatchObject({ qtyAtLastValuationMinor: '40', cumulativeImpairmentMinor: '2' });
   });

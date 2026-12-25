@@ -1,8 +1,9 @@
 /**
- * Two ways a month could become impossible to close, or its figures wrong without an error.
+ * Ways a month could become impossible to close, or its figures wrong without an error.
  * WHY: months lock in order, so one month that cannot be locked stops the whole company. Every expected amount below is
  * units times price written out in the test; nothing is computed with the product's own helpers.
  */
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import type { LightMyRequestResponse } from 'fastify';
 import type { Db } from '../../src/store/db.js';
@@ -12,6 +13,7 @@ import { registerTestAsset } from '../helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../../src/assets/normalize.js';
 import { setAiSuggestion } from '../../src/store/eventStore.js';
 import { insertLotMovement } from '../../src/store/lotMovementStore.js';
+import { executeRun } from '../../src/revaluation/orchestrate.js';
 import { encodeReconBreakId } from '../../src/reconciliation/breakId.js';
 import { collectBreaks } from '../../src/reconciliation/collect.js';
 import type { RollForward } from '../../src/reports/rollForward.js';
@@ -148,18 +150,18 @@ const sale = (units: number, wallet: string) => ({
   considerationAsset: USDC, considerationQtyMinor: '5', considerationDecimals: 0,
 });
 
-describe('a lot sold completely, then the month revalued again', () => {
-  /** 100 and 50 units, both at 10 each, valued at 9 in May, which is locked. */
-  async function afterMay(basis: Basis): Promise<Company> {
-    const co = await Company.open(basis);
-    await co.opening(100, 1000);
-    await co.opening(50, 500);
-    await co.revalue('2026-05', 9);
-    if (basis === 'GAAP_FV') await co.ties('2026-05', { opening: 0, additions: 1000 + 500, losses: 150 * 1, closing: 150 * 9 });
-    await co.lock('2026-05');
-    return co;
-  }
+/** 100 and 50 units, both at 10 each, valued at 9 in May, which is locked. */
+async function afterMay(basis: Basis): Promise<Company> {
+  const co = await Company.open(basis);
+  await co.opening(100, 1000);
+  await co.opening(50, 500);
+  await co.revalue('2026-05', 9);
+  if (basis === 'GAAP_FV') await co.ties('2026-05', { opening: 0, additions: 1000 + 500, losses: 150 * 1, closing: 150 * 9 });
+  await co.lock('2026-05');
+  return co;
+}
 
+describe('a lot sold completely, then the month revalued again', () => {
   it('fair value: June ties out and locks, and so does July', async () => {
     const co = await afterMay('GAAP_FV');
     await co.revalue('2026-06', 7);
@@ -243,6 +245,28 @@ describe('a lot sold completely, then the month revalued again', () => {
     await co.lock('2026-06');
   });
 
+  it('fair value: the month reopened after the sale, the rest sold, then bought again', async () => {
+    const co = await afterMay('GAAP_FV');
+    await co.revalue('2026-06', 7);
+    await co.sell('2026-06', 100);
+    await co.revalue('2026-06', 7);
+    await co.lock('2026-06');
+    const { request } = (await ok(co.c.requestReopen('2026-06'), 201)).json() as { request: { id: string } };
+    await ok(co.c.approveReopen(request.id));
+
+    await co.sell('2026-06', 50);
+    await co.revalue('2026-06', 7);
+    await co.ties('2026-06', { opening: 150 * 9, disposals: 150 * 7, losses: 150 * 2, closing: 0 });
+    await co.priceDay('2026-06', 6);
+    await co.post('2026-06', { quantityMinor: minor(30) });
+    await co.revalue('2026-06', 9);
+    await co.ties('2026-06', { opening: 150 * 9, additions: 30 * 6, disposals: 150 * 7, gains: 30 * 3, losses: 150 * 2, closing: 30 * 9 });
+    expect(co.perLot()).toEqual([0n, 0n, 270n]);
+    await co.lock('2026-06');
+    await co.revalue('2026-07', 9);
+    await co.lock('2026-07');
+  });
+
   // No roll-forward is required on cost; the ledger and the lots still have to say the same, and the month has to lock.
   it.each(['IFRS_COST', 'GAAP_COST'] as const)('%s: written down in May and June, the hundred sold, run again', async (basis) => {
     const co = await afterMay(basis);
@@ -257,6 +281,107 @@ describe('a lot sold completely, then the month revalued again', () => {
     await co.lock('2026-06');
     await co.revalue('2026-07', 8);
     await co.lock('2026-07');
+  });
+});
+
+describe('the earlier run booked nothing for a coin, because its lots moved by as much up as down', () => {
+  interface Entry { idempotencyKey: string; reversalOf: string | null; lineageHash: string; lines: Array<{ priceRef: string | null }> }
+  const reversals = (co: Company): Entry[] => (co.db.prepare(
+    "SELECT je_json AS j FROM journal_entries WHERE entity_id = ? AND idempotency_key LIKE 'reval-rev:%' ORDER BY rowid",
+  ).all(C) as Array<{ j: string }>).map((r) => JSON.parse(r.j) as Entry);
+  const juneEntries = (co: Company): string[] => (co.db.prepare(
+    "SELECT idempotency_key AS k FROM journal_entries WHERE entity_id = ? AND period_id = '2026-06' AND idempotency_key LIKE 'reval:%'",
+  ).all(C) as Array<{ k: string }>).map((r) => r.k);
+
+  /** June: May's 150 units stay at 9; the second wallet buys 20 at 8 and 20 at `second`, and all are valued at 9. */
+  async function june(second: number): Promise<Company> {
+    const co = await afterMay('GAAP_FV');
+    for (const price of [8, second]) {
+      await co.priceDay('2026-06', price);
+      await co.post('2026-06', { wallet: B, quantityMinor: minor(20) });
+    }
+    await co.revalue('2026-06', 9);
+    return co;
+  }
+
+  it('one of the lots sold: the month is revalued again, twice, and locks, and so does the next', async () => {
+    const co = await june(10); // 20 up, 20 down
+    expect(juneEntries(co)).toEqual([]);
+    await co.sell('2026-06', 20, B);
+    await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/revaluation/preview?periodId=2026-06` }));
+    await co.revalue('2026-06', 9);
+    const additions = 20 * 8 + 20 * 10;
+    await co.ties('2026-06', { opening: 150 * 9, additions, disposals: 20 * 9, gains: 20 * 1, losses: 20 * 1, closing: 170 * 9 });
+    expect(co.perLot()).toEqual([900n, 450n, 0n, 180n]);
+
+    // It takes back the kept lot's fall. There is no entry to name; the price it used is the one the first run read.
+    const [entry, ...more] = reversals(co);
+    expect(more).toEqual([]);
+    const { id: priceRef } = co.db.prepare("SELECT DISTINCT price_point_id AS id FROM lot_valuation WHERE entity_id = ? AND period_id = '2026-06' AND reason = 'REVALUE' AND seq = 1").get(C) as { id: string };
+    expect(entry!.reversalOf).toBeNull();
+    expect(entry!.lines.map((l) => l.priceRef)).toEqual([priceRef, priceRef]);
+    expect(entry!.lineageHash).toBe(createHash('sha256').update(`{"approvalIds":[],"consumedLots":[],"fxRefs":[],"priceRefs":["${priceRef}"]}`).digest('hex'));
+
+    await co.revalue('2026-06', 7);
+    await co.ties('2026-06', { opening: 150 * 9, additions, disposals: 20 * 9, gains: 20 * 1, losses: 150 * 2 + 20 * 3, closing: 170 * 7 });
+    await co.lock('2026-06');
+    await ok(co.c.post('snapshot', { periodId: '2026-06' })); // the entry without an original has a leaf like any other
+    await co.revalue('2026-07', 8);
+    await co.ties('2026-07', { opening: 170 * 7, gains: 170 * 1, closing: 170 * 8 });
+    await co.lock('2026-07');
+  });
+
+  it('straight to another price', async () => {
+    const co = await june(10);
+    await co.sell('2026-06', 20, B);
+    await co.revalue('2026-06', 7);
+    await co.ties('2026-06', {
+      opening: 150 * 9, additions: 20 * 8 + 20 * 10, disposals: 20 * 9, gains: 20 * 1, losses: 150 * 2 + 20 * 3, closing: 170 * 7,
+    });
+  });
+
+  it('when they do not cancel, the reversal names the entry it reverses', async () => {
+    const co = await june(11); // 20 up, 40 down
+    const [original, ...more] = juneEntries(co);
+    expect(more).toEqual([]);
+    await co.sell('2026-06', 20, B);
+    await co.revalue('2026-06', 9);
+    await co.ties('2026-06', { opening: 150 * 9, additions: 20 * 8 + 20 * 11, disposals: 20 * 9, gains: 20 * 1, losses: 20 * 2, closing: 170 * 9 });
+    expect(reversals(co).map((e) => e.reversalOf)).toEqual([original]);
+  });
+
+  /** The books after someone removed the entry of June's run. */
+  const loseEntry = (co: Company): void => {
+    const [key] = juneEntries(co);
+    expect(key).toBeDefined();
+    co.db.prepare("UPDATE lot_valuation SET je_id = NULL WHERE entity_id = ? AND period_id = '2026-06'").run(C);
+    co.db.prepare('DELETE FROM journal_entries WHERE entity_id = ? AND idempotency_key = ?').run(C, key);
+  };
+  const refusesToRun = (co: Company): void => {
+    const before = co.books();
+    expect(() => executeRun(co.db, C, '2026-06', co.app._auth.now())).toThrow(/no old reval JE/);
+    expect(co.books()).toEqual(before);
+  };
+
+  it('an entry that should be there and is not still stops the run', async () => {
+    const co = await june(11);
+    await co.sell('2026-06', 20, B);
+    await co.c.price('2026-06-30', '0.09');
+    await ok(co.c.post('prices', { coinType: USDC, asOf: '2026-06-30', price: '1.00' }), 201);
+    loseEntry(co);
+    refusesToRun(co);
+  });
+
+  // At cost a write-down and a write-back are booked side by side, never against each other: equal amounts still have an entry.
+  it('at cost, a write-back as large as a write-down does not excuse a missing entry', async () => {
+    const co = await afterMay('IFRS_COST');
+    await co.priceDay('2026-06', 15);
+    await co.post('2026-06', { wallet: B, quantityMinor: minor(30) });
+    await co.revalue('2026-06', 10); // 150 units back up by 1, 30 units down by 5
+    expect(co.ledger()).toBe(180n * 10n);
+    await co.c.price('2026-06-30', '0.08');
+    loseEntry(co);
+    refusesToRun(co);
   });
 });
 

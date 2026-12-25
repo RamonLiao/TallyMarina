@@ -61,7 +61,7 @@ describe('lot_valuation store: supersede excludes seq-0 (D6)', () => {
     insertValuation(db, valRow(run1.id, { seq: 0, reason: 'OPENING_FV' }));
     insertValuation(db, valRow(run1.id, { seq: 1, reason: 'REVALUE' }));
 
-    const n = supersedeValuationsOfRun(db, run1.id, run2.id);
+    const n = supersedeValuationsOfRun(db, run1.id, run2.id, []);
     expect(n).toBe(1); // only the seq=1 row
 
     const rows = db.prepare('SELECT seq, superseded_by FROM lot_valuation WHERE run_id = ? ORDER BY seq').all(run1.id) as
@@ -78,7 +78,7 @@ describe('lot_valuation store: supersede excludes seq-0 (D6)', () => {
     const run1 = insertRun(db, runRow());
     const run2 = insertRun(db, runRow());
     insertValuation(db, valRow(run1.id, { seq: 0, reason: 'OPENING_FV' }));
-    supersedeValuationsOfRun(db, run1.id, run2.id);
+    supersedeValuationsOfRun(db, run1.id, run2.id, []);
     const opening = db.prepare('SELECT superseded_by FROM lot_valuation WHERE run_id = ? AND seq = 0').get(run1.id) as
       { superseded_by: string | null };
     expect(opening.superseded_by).toBeNull();
@@ -108,7 +108,7 @@ describe('foldValuationStates', () => {
     const run1 = insertRun(db, runRow());
     insertValuation(db, valRow(run1.id, { seq: 1, reason: 'REVALUE', deltaMinor: '100' }));
     const run2 = insertRun(db, runRow());
-    supersedeValuationsOfRun(db, run1.id, run2.id);
+    supersedeValuationsOfRun(db, run1.id, run2.id, []);
     insertValuation(db, valRow(run2.id, { seq: 2, reason: 'REVALUE', deltaMinor: '5' }));
 
     const states = foldValuationStates(db, 'e1', ['lot-1'], 'GAAP_FV');
@@ -230,7 +230,7 @@ describe('pnlBuckets: exact P&L bucket per lot', () => {
     // Disposal released -20000 total, of which -10000 was the P&L share (stored).
     insertValuation(db, valRow(run1.id, { seq: 1, reason: 'DISPOSAL_RELEASE', deltaMinor: '-20000', pnlDeltaMinor: '-10000' }), 'evt-1');
     // Rerun: old REVALUE superseded (release survives), fresh REVALUE +30000 under run2.
-    supersedeValuationsOfRun(db, run1.id, run2.id);
+    supersedeValuationsOfRun(db, run1.id, run2.id, []);
     insertValuation(db, valRow(run2.id, { seq: 2, reason: 'REVALUE', deltaMinor: '30000' }));
 
     // Live rows: opening +20000 (not P&L), release pnl −10000, new REVALUE +30000 → bucket 20000.

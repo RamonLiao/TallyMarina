@@ -221,7 +221,7 @@ export function awaitsRerun(db: Db, entityId: string, periodId: string, lotIds: 
 // GAAP_FV: `soldOut` are the lots of the run with no units left. The rerun neither reverses nor books anything for them
 // (their value went into the disposal's entry), so their rows stay live next to the release that closes them: the pair is
 // what keeps such a lot at zero, and what the roll-forward shows as the month's gain or loss on the units before the sale.
-export function supersedeValuationsOfRun(db: Db, runId: string, byRunId: string, soldOut: string[] = []): number {
+export function supersedeValuationsOfRun(db: Db, runId: string, byRunId: string, soldOut: string[]): number {
   const result = db.prepare(
     `UPDATE lot_valuation SET superseded_by = ? WHERE run_id = ? AND seq > 0 AND (basis != 'GAAP_FV'
        OR (reason != 'DISPOSAL_RELEASE' AND lot_id NOT IN (SELECT value FROM json_each(?))))`,

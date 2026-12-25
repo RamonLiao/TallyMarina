@@ -32,7 +32,7 @@ import { ApiError } from '../http/errors.js';
 import { requirePeriod } from '../period/store.js';
 import { assertActivePeriod } from '../period/active.js';
 import {
-  revalueLots, leafHash,
+  revalueLots, leafHash, lineageHash,
   type PositionLot, type PricePoint, type ValuationBasis, type JournalEntry, type RevalueOutput,
 } from '../deps/rulesEngine.js';
 import { latestPricesAt, priceSetHash, type PricePointRow } from '../store/pricePointStore.js';
@@ -180,6 +180,9 @@ function reversalLinesForCoin(
 // surviving lots and identifies their coin (lot_valuation rows carry no coinType). The old JE is
 // still read — for its idempotencyKey (reversalOf, contract #7) and lineageHash — but its LINES
 // are discarded in favor of the rebuilt per-lot amount.
+// A GAAP_FV run books no JE for a coin whose lots moved by as much up as down (bookedNothing). Once one of those lots is
+// sold out, the others' share is no longer zero: it is reversed with reversalOf null, there being no entry to name, and the
+// lineageHash the old run's entry would have had. A JE missing for any other reason is corruption and throws.
 function reversalDrafts(
   db: Db, entityId: string, oldRun: RevaluationRunRow,
   reverseCoins: Set<string>, survivingCoinByLot: Map<string, string>,
@@ -217,13 +220,28 @@ function reversalDrafts(
     const lines = reversalLinesForCoin(coinType, a.net, a.impair, a.reverse, a.priceRef);
     if (lines.length === 0) continue; // surviving lots' shares net to zero → nothing to reverse
     const old = oldJeByCoin.get(coinType);
-    if (!old) throw new Error(`reversalDrafts: no old reval JE for coin ${coinType} despite surviving valued lots`);
+    if (!old && (a.priceRef === null || !bookedNothing(db, entityId, oldRun.id, coinType))) {
+      throw new Error(`reversalDrafts: no old reval JE for coin ${coinType} despite surviving valued lots`);
+    }
     let dr = 0n; let cr = 0n;
     for (const l of lines) { if (l.side === 'DEBIT') dr += BigInt(l.amountMinor); else cr += BigInt(l.amountMinor); }
     if (dr !== cr) throw new Error(`reversalDrafts: unbalanced reversal for coin ${coinType} (Dr ${dr} != Cr ${cr})`);
-    out.push({ idempotencyKey: `reval-rev:${oldRun.id}:${coinType}`, lineageHash: old.lineageHash, lines, reversalOf: old.key });
+    out.push({
+      idempotencyKey: `reval-rev:${oldRun.id}:${coinType}`,
+      lineageHash: old?.lineageHash ?? lineageHash({ priceRefs: [a.priceRef!], fxRefs: [], consumedLots: [], approvalIds: [] }),
+      lines, reversalOf: old?.key ?? null,
+    });
   }
   return out;
+}
+
+// Whether the run's valuations of a coin, over ALL its lots and not only those still held, cancel out, so that it booked no
+// entry. Only REVALUE rows are netted in an entry; a write-down and a write-back are booked side by side.
+function bookedNothing(db: Db, entityId: string, runId: string, coinType: string): boolean {
+  const lots = new Set((db.prepare('SELECT DISTINCT lot_id AS id FROM lot_movement WHERE entity_id = ? AND coin_type = ?')
+    .all(entityId, coinType) as Array<{ id: string }>).map((l) => l.id));
+  const rows = periodValuationRowsOfRun(db, entityId, runId).filter((r) => lots.has(r.lotId));
+  return rows.every((r) => r.reason === 'REVALUE') && rows.reduce((s, r) => s + BigInt(r.deltaMinor), 0n) === 0n;
 }
 
 interface GroupOutput { basis: ValuationBasis; lots: PositionLot[]; out: RevalueOutput }
@@ -245,7 +263,7 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
   // resurrect a skip into a reversal.
   const coinByRemainingLot = new Map(ctx.lots.map((l) => [l.lotId, l.coinType]));
   const reverseCoins = new Set<string>();
-  const soldOut: string[] = []; // not reversed, so not superseded either
+  const soldOut: string[] = []; // not reversed; on GAAP_FV not superseded either (on the cost bases they are, with their release)
   if (ctx.latest) {
     for (const lotId of valuedLotIdsOfRun(db, ctx.entityId, ctx.latest.id)) {
       const coin = coinByRemainingLot.get(lotId);
