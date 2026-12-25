@@ -920,8 +920,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const activeCoa = getActiveCoaMapping(db, req.params.id);
     const enginePolicy = toResolvedPolicySet(activePolicy.doc, periodOpen);
     const engineCoa = buildCoaMappingFromRules(activeCoa.rules);
-    // §4.4.1 (D9): negative-net GAS_FEE events cap their GasFeeExpense contra at the
-    // as-of-this-event cumulative balance, in event-time order (candidates are sorted
+    // §4.4.1 (D9): negative-net GAS_FEE events cap their GasFeeExpense contra at what is
+    // left of the cumulative balance, in event-time order (candidates are sorted
     // chronologically above). Maintain that running total across the loop.
     //
     // Task 8 review (Critical): the accumulator MUST also start from already-POSTED
@@ -935,7 +935,9 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     // of which batch each landed in.
     //
     // Design 1c §13: a rebate offsets the gas of its whole fiscal year, so the posted lines of
-    // the year's earlier months count too, locked or not. They are only read.
+    // the year's earlier months count too, locked or not. They are only read. A rebate may arrive after
+    // later-dated ones were posted; what those offset is no longer there for it. So the cap is the
+    // smallest running total from the event's place onward, not the total at that place.
     const { from: yearStart } = fiscalYearOf(periodId, getPeriodSettings(db, req.params.id).fiscalYearStartMonth);
     const gasExpenseAcct = engineCoa.resolve({ eventType: 'GAS_FEE', leg: 'NETWORK_FEE', coinType: '' });
     const postedGasContrib: Array<{ eventTime: string; eventId: string; delta: bigint }> = [];
@@ -977,6 +979,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         gasExpenseToDateMinor = (BigInt(gasExpenseToDateMinor) + next.delta).toString();
         postedGasPtr++;
       }
+      let running = BigInt(gasExpenseToDateMinor);
+      let offsettable = running;
+      for (const later of postedGasContrib.slice(postedGasPtr)) {
+        running += later.delta;
+        if (running < offsettable) offsettable = running;
+      }
       const asOf = eventDateOf(db, ev);
       let prices = priceCache.get(asOf);
       if (!prices) { prices = pricesForEvent(db, ev); priceCache.set(asOf, prices); }
@@ -986,7 +994,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
       const preLots = lotsForEvent(db, ev, activePolicy.doc);
       const output = evaluate(buildRuleInput(ev, {
         periodId, periodOpen, eventDate: asOf, lots: preLots, policySet: enginePolicy, coaMapping: engineCoa,
-        gasExpenseToDateMinor, prices,
+        gasExpenseToDateMinor: offsettable.toString(), prices,
       }));
       // JE-less POSTABLE outputs still carry lot movements that must persist — the old
       // `journalEntries.length === 0 → skip` guard is gone. Non-zero OPENING_LOT now posts

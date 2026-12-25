@@ -8,6 +8,7 @@ import type { Db } from '../../src/store/db.js';
 import { buildTestApp, addTestMember, type TestApp } from '../helpers/app.js';
 import { insertEntity } from '../../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../../src/store/eventStore.js';
+import { insertJournalEntry } from '../../src/store/journalStore.js';
 import { insertPricePoint } from '../../src/store/pricePointStore.js';
 import { lockThrough, withPeriods } from '../helpers/periods.js';
 
@@ -114,6 +115,58 @@ describe('C11: a gas rebate offsets the gas of its fiscal year', () => {
     co.rebate('2026-07-10', 60);
     await co.post('2026-07');
     expect(co.month('2026-07')).toEqual({ expense: -40n, income: 20n });
+  });
+
+  /** 100 of gas, 100 back on the 10th, and then another 100 back dated two days before it. */
+  async function lateRebateInMay(): Promise<Company> {
+    const co = await Company.open();
+    co.gas('2026-05-05', 100);
+    co.rebate('2026-05-10', 100);
+    await co.post('2026-05');
+    co.rebate('2026-05-08', 100);
+    await co.post('2026-05');
+    return co;
+  }
+  const amounts = (co: Company, month: string) => co.entries(month).flatMap((e) => e.lines).map((l) => l.amountMinor);
+
+  it('a rebate that arrives late does not offset gas a later-dated one already offset', async () => {
+    const co = await lateRebateInMay();
+    expect(co.month('2026-05')).toEqual({ expense: 0n, income: 100n });
+    co.lock('2026-05');
+    co.rebate('2026-06-10', 50);
+    await co.post('2026-06');
+    expect(co.entries('2026-06')).toEqual([{ event: 'rebate-2026-06-10', lines: [
+      expect.objectContaining({ account: 'DigitalAssets', side: 'DEBIT', amountMinor: '50' }),
+      expect.objectContaining({ account: 'GasRebateIncome', side: 'CREDIT', amountMinor: '50' }),
+    ] }]);
+    expect([...amounts(co, '2026-05'), ...amounts(co, '2026-06')].filter((a) => a.startsWith('-'))).toEqual([]);
+  });
+
+  it('a late rebate still offsets what the later-dated ones left', async () => {
+    const co = await Company.open();
+    co.gas('2026-05-05', 100);
+    co.rebate('2026-05-10', 70);
+    co.gas('2026-05-20', 500); // spent after both: not theirs to offset
+    await co.post('2026-05');
+    co.rebate('2026-05-08', 100);
+    await co.post('2026-05');
+    expect(co.month('2026-05')).toEqual({ expense: 500n, income: 70n });
+  });
+
+  // Books written before the cap looked ahead can hold a year that is already below zero.
+  it('when more was offset than was spent, a rebate is income in full and no line is negative', async () => {
+    const co = await lateRebateInMay();
+    co.lock('2026-05');
+    insertJournalEntry(co.db, {
+      id: 'over', entityId: E, eventId: 'rebate-2026-05-10', idempotencyKey: 'over', leafHash: 'over', periodId: '2026-05',
+      jeJson: JSON.stringify({ idempotencyKey: 'over', lineageHash: 'h', reversalOf: null, lines: [
+        { account: 'GasRebateIncome', side: 'DEBIT', amountMinor: '100', leg: 'x' }, { account: 'GasFeeExpense', side: 'CREDIT', amountMinor: '100', leg: 'x' },
+      ] }),
+    });
+    co.rebate('2026-06-10', 50);
+    await co.post('2026-06');
+    expect(co.month('2026-06')).toEqual({ expense: 0n, income: 50n });
+    expect(amounts(co, '2026-06')).toEqual(['50', '50']);
   });
 
   describe('June posted in two batches gives the entries of one', () => {

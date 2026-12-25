@@ -28,9 +28,10 @@ function buildNegativeNetMeasurements(ctx: PipelineCtx): Measurement[] {
   return [{ name: 'consideration_fv', amountMinor: fv, currency: ctx.input.policySet.functionalCurrency, track: 'FV' }];
 }
 
-// min(|淨額| FV, 同一會計年度已認列 GasFeeExpense 累計) — 貸方沖減 GasFeeExpense 之上限，不得使該
-// 科目轉為貸方淨額（§4.4.1 貸方順序）。
+// min(|淨額| FV, 同一會計年度尚可沖減的 GasFeeExpense) — 貸方沖減 GasFeeExpense 之上限，不得使該
+// 科目的年度累計轉為貸方淨額（§4.4.1 貸方順序）；累計已為負（舊帳）→ 無可沖減，全額列收入。
 function contraCapMinor(fv: string, gasExpenseToDate: string): string {
+  if (ltMinor(gasExpenseToDate, '0')) return '0';
   return ltMinor(fv, gasExpenseToDate) ? fv : gasExpenseToDate;
 }
 

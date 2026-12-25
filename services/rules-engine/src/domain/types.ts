@@ -136,8 +136,9 @@ export interface RunContext {
   // The event's date (YYYY-MM-DD) in the company's timezone: the day whose price and fx rate apply. Set by the
   // caller, which knows the timezone; the engine never derives it from eventTime.
   eventDate: string;
-  // §4.4.1 (D9): as-of-this-event cumulative GasFeeExpense recognized this fiscal year, in
-  // event-time order, NOT including the current event. Caller (api run-rules loop)
+  // §4.4.1 (D9): what is left to offset of the GasFeeExpense recognized this fiscal year, in
+  // event-time order, NOT including the current event: the total at the event, less what later-dated
+  // entries already posted have used of it. Caller (api run-rules loop)
   // maintains this per-event as an accumulator so a full replay of the same event set
   // reproduces the identical negative-gas contra/income split. Optional; defaults to '0'
   // (no prior gas expense recognized) when omitted.
