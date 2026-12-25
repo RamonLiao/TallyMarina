@@ -2,28 +2,26 @@
  * Monkey tests: one month is worked on at a time (design 1c §4, the five attack vectors of §10).
  * WHY: a posting, a revaluation or a lock in the wrong month gives wrong books with nothing on screen to say so, and a
  * month that can never be closed stops the company for good. So hostile requests are aimed at the rules one by one, and
- * then a fixed random sequence of everything a user can do is run, checking after every step that:
+ * then a fixed random sequence of everything a user can do is run. What each request must be answered is worked out first,
+ * from the stored rows and the rules of the design and not by the product's own functions; so a lock that should have been
+ * refused, a refusal nothing explains and a write into a locked month all fail. After every step:
  *   (1) the locked months are the first ones, and nothing but the month after them takes a posting, revaluation or lock;
- *   (2) nothing in a locked month changes, and a month is locked only with every event posted or decided;
+ *   (2) a locked month's events, prices, entries, lot movements and valuations are those it was locked with;
  *   (3) no month later than the active one has anything posted;
- *   (4) every month's trial balance balances, the roll-forward ties out, and the lots held are carried at what the
- *       ledger says, and no fiscal year offsets more gas than it spent;
+ *   (4) every month's trial balance is the sum of its journal entries, the roll-forward ties out, the lots held are carried
+ *       at what the ledger says, and no fiscal year offsets more gas than it spent;
  *   (5) no request answers 5xx;
- * and, now and then and at the end, that the active month really can be closed by steps the product allows.
+ * and every 75 steps and at the end the active month is really closed, by steps the product allows. FLOORS at the bottom
+ * lists the states the walk must have been in: it fails when it no longer gets there.
  */
 import { describe, it, expect } from 'vitest';
 import type { InjectOptions, LightMyRequestResponse } from 'fastify';
 import { buildTestApp, addTestMember, type TestApp } from './helpers/app.js';
-import { TEST_NOW } from './helpers/auth.js';
 import { C, monthsOf, SUI } from './helpers/month.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { withPeriods } from './helpers/periods.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
 import { insertEntity } from '../src/store/entityStore.js';
-import { localDate } from '../src/period/calendar.js';
-import { foldAllRemainingLots } from '../src/store/lotMovementStore.js';
-import { foldValuationStates } from '../src/store/revaluationStore.js';
-import { getDisposition } from '../src/store/dispositionStore.js';
 import { SESSION_ABSOLUTE_MS } from '../src/auth/session.js';
 import { encodeReconBreakId } from '../src/reconciliation/breakId.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
@@ -33,10 +31,13 @@ const USDC = canonicalCoinType('0xbeef::usdc::USDC');
 // Whole SUI: with prices in cents, a smaller quantity can be worth a fraction of a cent, which the engine refuses.
 const UNIT = 1_000_000_000n;
 
-/** A fixed sequence of numbers (LCG), so that a failure can be run again. */
+/**
+ * A fixed sequence of numbers (LCG), so that a failure can be run again. `Math.imul`, because the plain product passes
+ * 2^53 and loses its low digits: the sequence then repeats itself, from some seeds after a few hundred numbers.
+ */
 function numbers(seed: number) {
   const next = (max: number): number => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return Math.floor((seed / 2147483648) * max);
   };
   return { next, pick: <T>(xs: readonly T[]): T => xs[next(xs.length)]!, chance: (percent: number) => next(100) < percent };
@@ -243,99 +244,213 @@ describe('attack 5: something is posted between a reopen request and its approva
 
 // ── the random sequence ─────────────────────────────────────────────────────────────────────────────────────────
 
-/** Every refusal a random step may meet. Anything else is a finding. */
-const ALLOWED = new Set([
-  'PERIOD_NOT_ENDED', 'PERIOD_NOT_ACTIVE', 'PERIOD_LOCKED', 'PERIOD_LOCKED_FOR_DATE', 'LATER_PERIOD_POSTED',
-  'LIGHTS_NOT_GREEN', 'ILLEGAL_TRANSITION', 'PERIOD_SETTINGS_FIXED', 'PERIOD_NOT_FOUND', 'VALIDATION',
-  'OPENING_LOT_NOT_IN_FIRST_PERIOD', 'REVAL_STALE', 'REVAL_ALREADY_CURRENT', 'PRICE_MISSING', 'REOPEN_REQUEST_EXISTS',
-  'REOPEN_REQUEST_NOT_OPEN',
-]);
-
 const ZONES = ['UTC', 'Asia/Taipei', 'America/New_York', 'Pacific/Auckland'];
 const DAY = 86_400_000;
 const STEPS = 300;
-const FINAL_CLOCK = TEST_NOW;
+const IDLE = 'idle';
 
-interface Month { periodId: string; startDate: string; endDate: string; status: 'LOCKED' | 'ACTIVE' | 'FUTURE' }
-interface Periods { settings: { timezone: string; firstPeriod: string; fiscalYearStartMonth: number; editable: boolean }; activePeriodId: string; periods: Month[] }
 type Basis = 'IFRS_COST' | 'GAAP_FV';
+interface Settings { timezone: string; firstPeriod: string; fiscalYearStartMonth: number }
+interface Periods { settings: Settings; activePeriodId: string; periods: Array<{ periodId: string; status: string }> }
+interface Line { account: string; side: 'DEBIT' | 'CREDIT'; amountMinor: string; origCoinType: string | null; origQtyMinor: string | null }
+interface Entry { month: string; wallet: string; opening: boolean; lines: Line[] }
+
+// The rules below are written again here, from the design, on the stored rows: asking the product what is right would
+// prove nothing about the product.
+
+const days = new Map<string, Intl.DateTimeFormat>();
+/** 'YYYY-MM-DD' on the wall calendar of a timezone. */
+function localDay(at: number, timeZone: string): string {
+  if (!days.has(timeZone)) days.set(timeZone, new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  return days.get(timeZone)!.format(at);
+}
+const monthPlus = (month: string, n: number): string =>
+  new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)) - 1 + n, 1)).toISOString().slice(0, 7);
+const lastDay = (month: string): string => new Date(Date.parse(`${monthPlus(month, 1)}-01`) - DAY).toISOString().slice(0, 10);
+
+const isOpening = (type: string | null, raw: Json): boolean => (type ?? raw.eventType) === 'OPENING_LOT';
+const entriesOf = (db: Db): Entry[] => (db.prepare(
+  `SELECT j.period_id AS month, j.je_json AS je, e.raw_json AS raw, e.final_event_type AS type
+   FROM journal_entries j JOIN events e ON e.id = j.event_id WHERE j.entity_id = ?`,
+).all(C) as Array<{ month: string; je: string; raw: string; type: string | null }>).map((r) => {
+  const raw = JSON.parse(r.raw) as Json;
+  return { month: r.month, wallet: raw.wallet as string, opening: isOpening(r.type, raw), lines: (JSON.parse(r.je) as Json).lines as Line[] };
+});
+const netOf = (l: Line): bigint => (l.side === 'DEBIT' ? 1n : -1n) * BigInt(l.amountMinor);
+
+/** The lots with units left at the end of a month. */
+function lotsAt(db: Db, through: string): Map<string, { coin: string; qty: bigint; cost: bigint }> {
+  const lots = new Map<string, { coin: string; qty: bigint; cost: bigint }>();
+  for (const m of db.prepare(
+    'SELECT lot_id AS lot, coin_type AS coin, delta_qty_minor AS q, delta_cost_minor AS c FROM lot_movement WHERE entity_id = ? AND period_id <= ? ORDER BY rowid',
+  ).all(C, through) as Array<{ lot: string; coin: string; q: string; c: string }>) {
+    const lot = lots.get(m.lot) ?? { coin: m.coin, qty: 0n, cost: 0n };
+    lots.set(m.lot, { coin: m.coin, qty: lot.qty + BigInt(m.q), cost: lot.cost + BigInt(m.c) });
+  }
+  return new Map([...lots].filter(([, l]) => l.qty !== 0n));
+}
+
+/** Everything stored about one month that a lock is meant to fix. */
+const copyOf = (db: Db, month: string): Record<string, unknown[]> => ({
+  events: db.prepare('SELECT * FROM events WHERE entity_id = ? AND period_id = ? ORDER BY rowid').all(C, month),
+  prices: db.prepare('SELECT * FROM price_points WHERE entity_id = ? AND substr(as_of, 1, 7) = ? ORDER BY rowid').all(C, month),
+  ...Object.fromEntries(BOOKS.map((t) => [t, db.prepare(`SELECT * FROM ${t} WHERE entity_id = ? AND period_id = ? ORDER BY rowid`).all(C, month)])),
+});
+
+/** What is left out of an unclean close. */
+const PHASES = ['classify', 'review', 'post', 'settle', 'revalue', 'reconcile'] as const;
+type Phase = (typeof PHASES)[number];
 
 async function monkey(basis: Basis, seed: number, steps: number = STEPS) {
   const rng = numbers(seed);
+  serial = 0;
   const client: GeminiClient = {
     async generateJson(_model: string, prompt: string) {
-      const read = (key: string) => new RegExp(`"${key}"\\s*:\\s*"([A-Za-z_]+)"`).exec(prompt)?.[1];
+      const read = (key: string) => new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`).exec(prompt)?.[1];
+      // By the event, not by the next number: events are classified in the order of their ids, which are random.
+      const sure = Number(read('eventId')!.slice('raw-'.length)) % 4 !== 0;
       return {
-        eventType: read('eventType') ?? 'DIGITAL_ASSET_RECEIPT', economicPurpose: read('economicPurpose') ?? 'X',
-        counterparty: null, confidence: rng.chance(75) ? 0.92 : 0.5, reasoning: 'r',
+        eventType: read('eventType')!, economicPurpose: read('economicPurpose')!, counterparty: null,
+        confidence: sure ? 0.92 : 0.5, reasoning: 'r',
       } as never;
     },
   };
   const app = await buildTestApp(false, client);
   const db = app._db;
-  /** The clock moves by days; the test's session is kept alive across it. */
-  const setClock = (at: number) => {
-    app._auth.setNow(at);
-    db.prepare('UPDATE session SET last_seen_at = ?, expires_at = ?').run(at, at + SESSION_ABSOLUTE_MS);
-  };
-  setClock(Date.parse('2026-02-20T12:00:00Z'));
-  monthsOf(app, { first: '2026-01', timezone: 'America/New_York' });
-  registerTestAsset(db, C, USDC, 0);
-
+  let clock = 0;
   const trail: string[] = [];
   let step = 0;
   const context = () => `${basis}, seed ${seed}, step ${step}\n${trail.slice(-40).join('\n')}`;
   const tally: Record<string, number> = {};
   const count = (key: string, by = 1) => { tally[key] = (tally[key] ?? 0) + by; };
 
-  async function send(method: 'GET' | 'POST' | 'PATCH', url: string, payload?: Json): Promise<LightMyRequestResponse> {
-    const r = await app.inject({ method, url, ...(payload ? { payload } : {}) });
-    if (method !== 'GET') trail.push(`#${step} ${method} ${url} ${JSON.stringify(payload ?? {})} -> ${r.statusCode} ${code(r) ?? ''}`);
-    expect(r.statusCode, `5xx: ${method} ${url} ${r.body}\n${context()}`).toBeLessThan(500);
-    if (r.statusCode >= 400) {
-      expect(ALLOWED.has(code(r) ?? ''), `unexpected refusal ${r.statusCode} ${r.body}\n${context()}`).toBe(true);
-      count(`refused ${code(r)}`);
-    }
-    return r;
-  }
-  const post = (path: string, payload: Json = {}) => send('POST', `/entities/${C}/${path}`, payload);
-  const get = async (path: string): Promise<Json> => {
-    const r = await send('GET', `/entities/${C}/${path}`);
-    expect(r.statusCode, `GET ${path} ${r.body}\n${context()}`).toBe(200);
-    return r.json() as Json;
+  /** The clock moves by days; the test's session is kept alive across it. */
+  const setClock = (at: number) => {
+    clock = at;
+    app._auth.setNow(at);
+    db.prepare('UPDATE session SET last_seen_at = ?, expires_at = ?').run(at, at + SESSION_ABSOLUTE_MS);
+    trail.push(`#${step} clock -> ${new Date(at).toISOString()}`);
   };
-  const periods = async () => await get('periods') as unknown as Periods;
+  setClock(Date.parse('2026-02-20T12:00:00Z'));
+  monthsOf(app, { first: '2026-01', timezone: 'America/New_York' });
+  registerTestAsset(db, C, USDC, 0);
+
+  /** Sends a request whose answer is known beforehand: 'ok', or the code it must be refused with. */
+  async function send(method: 'GET' | 'POST' | 'PATCH', url: string, want: string | readonly string[], payload?: Json): Promise<{ told: string; body: Json }> {
+    const r = await app.inject({ method, url, ...(payload ? { payload } : {}) });
+    const told = r.statusCode < 300 ? 'ok' : code(r) ?? String(r.statusCode);
+    if (method !== 'GET') trail.push(`#${step} ${method} ${url} ${JSON.stringify(payload ?? {})} -> ${r.statusCode} ${told}`);
+    expect(r.statusCode, `5xx: ${method} ${url} ${r.body}\n${context()}`).toBeLessThan(500);
+    expect([want].flat(), `${method} ${url} answered ${r.statusCode} ${r.body}\n${context()}`).toContain(told);
+    if (told !== 'ok') count(`refused ${told}`);
+    return { told, body: r.json() as Json };
+  }
+  const post = (path: string, want: string | readonly string[], payload: Json = {}) => send('POST', `/entities/${C}/${path}`, want, payload);
+  const get = async (path: string): Promise<Json> => (await send('GET', `/entities/${C}/${path}`, 'ok')).body;
 
   if (basis === 'GAAP_FV') {
-    const r = await send('PATCH', '/policy/policy-set', { entity: C, reason: 'r', changes: { accountingStandard: 'US_GAAP', asu202308Applies: { [SUI]: true, [USDC]: true } } });
-    expect(r.statusCode, r.body).toBe(200);
+    await send('PATCH', '/policy/policy-set', 'ok', { entity: C, reason: 'r', changes: { accountingStandard: 'US_GAAP', asu202308Applies: { [SUI]: true, [USDC]: true } } });
   }
 
-  let now = await periods();
-  const requests: string[] = [];
-  const tz = () => now.settings.timezone;
-  const dateOf = (instant: number) => localDate(new Date(instant).toISOString(), tz());
+  // ── what the rules say, read from the stored rows ──
+  let settings = (await get('periods') as unknown as Periods).settings;
+  const today = () => localDay(clock, settings.timezone);
+  const months = (): string[] => {
+    const all: string[] = [];
+    for (let m = settings.firstPeriod; m <= today().slice(0, 7); m = monthPlus(m, 1)) all.push(m);
+    return all;
+  };
+  const isLocked = (month: string) => lockedMonths(db).includes(month);
+  const activeMonth = (): string => { const locked = lockedMonths(db); return months().find((m) => !locked.includes(m))!; };
+  const hasBooks = (month: string) => BOOKS.some((t) => db.prepare(`SELECT 1 FROM ${t} WHERE entity_id = ? AND period_id = ? LIMIT 1`).get(C, month) !== undefined);
+  const priceRow = (coin: string, asOf: string) => (db.prepare(
+    'SELECT max(rowid) AS r FROM price_points WHERE entity_id = ? AND coin_type = ? AND as_of = ?',
+  ).get(C, coin, asOf) as { r: number | null }).r;
 
-  const price = async (coinType: string, asOf: string) => {
+  /** What a revaluation of the month would be made from: the lots held at its end and their latest prices there. */
+  const valuationInput = (month: string) => {
+    const lots = lotsAt(db, month);
+    const coins = [...new Set([...lots.values()].map((l) => l.coin))].sort();
+    return {
+      held: lots.size > 0,
+      unpriced: coins.some((c) => priceRow(c, lastDay(month)) === null),
+      input: JSON.stringify([[...lots].map(([id, l]) => `${id} ${l.qty}`).sort(), coins.map((c) => priceRow(c, lastDay(month)))]),
+    };
+  };
+  /** By month, the input of its latest revaluation. */
+  const valued = new Map<string, string>();
+
+  /** What still stands in the way of locking a month (design §4, §8). */
+  const holding = (month: string): string[] => {
+    const decided = (category: string, id: string) => (db.prepare(
+      'SELECT state FROM exception_disposition WHERE category = ? AND event_id = ?',
+    ).get(category, id) as { state: string } | undefined)?.state;
+    const out: string[] = [];
+    for (const e of db.prepare('SELECT id, status FROM events WHERE entity_id = ? AND period_id = ? ORDER BY rowid').all(C, month) as Array<{ id: string; status: string }>) {
+      if (e.status === 'INGESTED') out.push('unclassified');
+      if (e.status === 'NEEDS_REVIEW' && decided('CLASSIFY_REVIEW', e.id) !== 'dismissed') out.push('in review');
+      if (['AUTO', 'APPROVED'].includes(e.status) && !['dismissed', 'resolved'].includes(decided('RULES_FAILED', e.id) ?? '')) out.push('unposted');
+    }
+    const moved = new Set(entriesOf(db).filter((e) => e.month === month && !e.opening)
+      .flatMap((e) => e.lines.filter((l) => l.origCoinType && l.origQtyMinor && l.origQtyMinor !== '0').map((l) => `${e.wallet}|${l.origCoinType}`)));
+    const explained = new Set((db.prepare(
+      "SELECT wallet, coin_type AS coin FROM recon_break_disposition WHERE entity_id = ? AND period_id = ? AND state IN ('resolved', 'dismissed')",
+    ).all(C, month) as Array<{ wallet: string; coin: string }>).map((d) => `${d.wallet}|${d.coin}`));
+    if ([...moved].some((key) => !explained.has(key))) out.push('unreconciled');
+    const { held, input } = valuationInput(month);
+    if (held && valued.get(month) !== input) out.push('unvalued');
+    return out;
+  };
+
+  const workAnswer = (month: string): string => (isLocked(month) ? 'PERIOD_LOCKED' : month !== activeMonth() ? 'PERIOD_NOT_ACTIVE' : 'ok');
+  const lockAnswer = (month: string): string => {
+    if (isLocked(month)) return 'ILLEGAL_TRANSITION';
+    if (month !== activeMonth()) return 'PERIOD_NOT_ACTIVE';
+    if (today().slice(0, 7) <= month) return 'PERIOD_NOT_ENDED';
+    return holding(month).length > 0 ? 'LIGHTS_NOT_GREEN' : 'ok';
+  };
+  const reopenAnswer = (month: string): string => {
+    if (!isLocked(month)) return 'ILLEGAL_TRANSITION';
+    const active = activeMonth();
+    return monthPlus(month, 1) !== active || hasBooks(active) ? 'LATER_PERIOD_POSTED' : 'ok';
+  };
+
+  // ── what a user can do. A step with nothing to work on is IDLE, and another is chosen ──
+  /** The events as they came in: ids are random, so anything picked by the numbers is put in this order first. */
+  const arrival = new Map<string, number>();
+  const byArrival = <T>(xs: T[], id: (x: T) => string): T[] => [...xs].sort((a, b) => arrival.get(id(a))! - arrival.get(id(b))!);
+
+  const price = async (coinType: string, asOf: string): Promise<string> => {
     const cents = 50 + rng.next(200);
-    await post('prices', { coinType, asOf, price: `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}` });
+    return (await post('prices', isLocked(asOf.slice(0, 7)) ? 'PERIOD_LOCKED' : 'ok',
+      { coinType, asOf, price: `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}` })).told;
   };
   const priceBoth = async (asOf: string) => { await price(SUI, asOf); await price(USDC, asOf); };
 
-  /** An instant in one of the company's months: mostly the active one, sometimes on a boundary, a locked or a later one. */
-  const eventInstant = (): number => {
-    const month = rng.chance(70) ? now.periods.find((p) => p.status === 'ACTIVE')! : rng.pick(now.periods);
-    const start = Date.parse(`${month.startDate}T00:00:00Z`);
-    const days = Number(month.endDate.slice(8));
-    const t = rng.chance(5) ? start + rng.pick([-1, 0, 1]) * DAY / 2 : start + rng.next(days) * DAY + rng.next(DAY);
-    return Math.min(t, app._auth.now());
+  const instants = new Set<number>();
+  /** An instant in the month, now and then half a day around its start; never later than now, and never the same twice. */
+  const instantIn = (month: string): number => {
+    const start = Date.parse(`${month}-01`);
+    const end = Math.min(Date.parse(`${monthPlus(month, 1)}-01`), clock);
+    let t = rng.chance(8) ? start + (rng.pick([-1, 0, 1]) * DAY) / 2 : start + rng.next(Math.max(end - start, 1));
+    t = Math.min(t, clock);
+    while (instants.has(t)) t -= 1;
+    instants.add(t);
+    return t;
   };
 
-  async function ingest(): Promise<void> {
-    const t = eventInstant();
+  async function ingest(into?: string): Promise<string> {
+    const active = activeMonth();
+    const starting = active === settings.firstPeriod;
+    const kind = into === undefined && rng.chance(starting ? 40 : 3) ? 'opening'
+      : rng.pick(['receipt', 'receipt', 'receipt', 'sale', 'sale', 'sale', 'sale', 'payment', 'move', 'gas', 'gas', 'rebate'] as const);
+    const where = rng.next(100);
+    const month = into ?? (kind === 'opening' && rng.chance(80) ? settings.firstPeriod
+      : where < 60 ? active : rng.pick(months().filter((m) => where >= 80 || m >= active)));
+    const t = instantIn(month);
     const wallet = rng.chance(75) ? '0xw' : '0xw2';
     const units = (max: number) => String(BigInt(1 + rng.next(max)) * UNIT);
-    const kind = rng.pick(['receipt', 'receipt', 'receipt', 'sale', 'sale', 'payment', 'move', 'gas', 'gas', 'rebate', 'opening'] as const);
+    const held = 1 + rng.next(60);
     const over: Json = {
       receipt: { quantityMinor: units(30) },
       sale: {
@@ -349,239 +464,356 @@ async function monkey(basis: Basis, seed: number, steps: number = STEPS) {
       },
       gas: { eventType: 'GAS_FEE', economicPurpose: 'NETWORK_FEE', quantityMinor: units(3) },
       rebate: { eventType: 'GAS_FEE', economicPurpose: 'NETWORK_FEE_REBATE', quantityMinor: units(4) },
-      opening: { eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', quantityMinor: units(100), openingCostMinor: String(rng.next(2000)) },
+      opening: { eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', quantityMinor: String(BigInt(held) * UNIT), openingCostMinor: String(rng.chance(10) ? 0 : held * (50 + rng.next(200))) },
     }[kind];
-    const r = await post('events', { event: rawEvent(new Date(t).toISOString(), { wallet, ...over }) });
-    if (r.statusCode === 201) {
+    const day = localDay(t, settings.timezone);
+    const falls = day.slice(0, 7);
+    const want = falls < settings.firstPeriod ? 'PERIOD_NOT_FOUND' : isLocked(falls) ? 'PERIOD_LOCKED_FOR_DATE'
+      : kind === 'opening' && falls !== settings.firstPeriod ? 'OPENING_LOT_NOT_IN_FIRST_PERIOD' : 'ok';
+    const { told, body } = await post('events', want, { event: rawEvent(new Date(t).toISOString(), { wallet, ...over }) });
+    if (told === 'ok') {
+      expect(body.periodId, context()).toBe(falls);
+      arrival.set(body.eventId, serial);
       count(`event ${kind}`);
-      if (rng.chance(90)) await priceBoth(dateOf(t)); // now and then an event has no price and cannot post
+      if (rng.chance(90)) await priceBoth(day); // now and then an event has no price and cannot post
     }
+    return told;
   }
 
-  async function decide(periodId?: string): Promise<void> {
-    const waiting = (await get(`review-queue${periodId ? `?periodId=${periodId}` : ''}`)).events as Json[];
-    if (waiting.length === 0) return;
-    for (const ev of periodId ? waiting : [rng.pick(waiting)]) {
-      const raw = JSON.parse((db.prepare('SELECT raw_json AS j FROM events WHERE id = ?').get(ev.id) as { j: string }).j) as Json;
-      const r = await send('POST', `/reviews/${ev.id}/decide`, { finalEventType: raw.eventType, finalPurpose: raw.economicPurpose });
-      if (r.statusCode === 200) count('decided');
-    }
-  }
-
-  async function dismiss(periodId: string, all: boolean): Promise<void> {
-    const open = ((await get(`exceptions?periodId=${periodId}`)).exceptions as Json[])
-      .filter((e) => e.category !== 'LOW_CONFIDENCE_AUTO' && !['dismissed', 'resolved'].includes(e.disposition?.state));
-    if (open.length === 0) return;
-    for (const e of all ? open : [rng.pick(open)]) {
-      const r = await send('POST', `/exceptions/${encodeURIComponent(e.exceptionId)}/disposition`,
-        { state: 'dismissed', reasonCode: 'RECLASSIFIED', periodId });
-      if (r.statusCode === 200) count('dismissed');
-    }
-  }
-
-  async function reconcile(periodId: string, all: boolean): Promise<void> {
-    const open = ((await get(`reconciliation?periodId=${periodId}`)).rows as Json[])
-      .filter((b) => b.material && !['dismissed', 'resolved'].includes(b.disposition?.state));
-    if (open.length === 0) return;
-    for (const b of all ? open : [rng.pick(open)]) {
-      const r = await post(`recon-breaks/${encodeURIComponent(encodeReconBreakId(b.wallet, b.coinType))}/disposition`,
-        { state: 'resolved', reasonCode: 'timing', periodId });
-      if (r.statusCode === 200) count('reconciled');
-    }
-  }
-
-  async function runRules(periodId: string): Promise<LightMyRequestResponse> {
-    const r = await post('run-rules', { periodId });
-    if (r.statusCode === 200) count('posted', (r.json() as { posted: number }).posted);
-    return r;
-  }
-  async function revalue(periodId: string): Promise<LightMyRequestResponse> {
-    const month = now.periods.find((p) => p.periodId === periodId);
-    if (month) await priceBoth(month.endDate);
-    const r = await post('revaluation/run', { periodId });
-    if (r.statusCode === 201) count('revalued');
-    return r;
-  }
-
-  /** At the moment of a lock: nothing in the month is left to be done. */
-  const lockedCleanly = async (periodId: string) => {
-    const rows = db.prepare('SELECT id, status FROM events WHERE entity_id = ? AND period_id = ?').all(C, periodId) as Array<{ id: string; status: string }>;
-    const left = rows.filter((e) => e.status === 'INGESTED'
-      || (e.status === 'NEEDS_REVIEW' && getDisposition(db, 'CLASSIFY_REVIEW', e.id)?.state !== 'dismissed')
-      || (['AUTO', 'APPROVED'].includes(e.status) && !['dismissed', 'resolved'].includes(getDisposition(db, 'RULES_FAILED', e.id)?.state ?? '')));
-    expect(left, `${periodId} was locked over unfinished events\n${context()}`).toEqual([]);
+  const decide = async (id: string, want: string): Promise<string> => {
+    const { j } = db.prepare('SELECT raw_json AS j FROM events WHERE id = ?').get(id) as { j: string };
+    const raw = JSON.parse(j) as Json;
+    return (await send('POST', `/reviews/${id}/decide`, want, { finalEventType: raw.eventType, finalPurpose: raw.economicPurpose })).told;
   };
-  async function lock(periodId: string): Promise<LightMyRequestResponse> {
-    const r = await post('period/lock', { periodId });
-    if (r.statusCode === 200) { count('locked'); await lockedCleanly(periodId); }
-    return r;
+  const dismiss = async (exceptionId: string, month: string) => {
+    const { told } = await send('POST', `/exceptions/${encodeURIComponent(exceptionId)}/disposition`,
+      month > activeMonth() ? 'PERIOD_NOT_ACTIVE' : 'ok', { state: 'dismissed', reasonCode: 'RECLASSIFIED', periodId: month });
+    if (told === 'ok') count('dismissed');
+  };
+  const waiting = async (month?: string) => byArrival(
+    (await get(`review-queue${month ? `?periodId=${month}` : ''}`)).events as Array<{ id: string }>, (e) => e.id);
+  const undecided = async (month: string) => byArrival(
+    ((await get(`exceptions?periodId=${month}`)).exceptions as Json[])
+      .filter((e) => e.category !== 'LOW_CONFIDENCE_AUTO' && !['dismissed', 'resolved'].includes(e.disposition?.state)), (e) => e.eventId);
+
+  const anyWith = (month: string | null, ...statuses: string[]) => db.prepare(
+    `SELECT 1 FROM events WHERE entity_id = ? AND period_id = ifnull(?, period_id) AND status IN (${statuses.map(() => '?').join(',')}) LIMIT 1`,
+  ).get(C, month, ...statuses) !== undefined;
+  async function classify(): Promise<unknown> {
+    return anyWith(null, 'INGESTED') ? post('ingest', 'ok') : IDLE;
+  }
+  async function reviewOne(): Promise<unknown> {
+    const events = await waiting();
+    if (events.length === 0) return IDLE;
+    await decide(rng.pick(events).id, 'ok');
+    return count('decided');
+  }
+  async function dismissOne(month: string): Promise<unknown> {
+    const open = await undecided(month);
+    return open.length > 0 ? dismiss(rng.pick(open).exceptionId, month) : IDLE;
+  }
+  async function reconcile(month: string, all: boolean): Promise<unknown> {
+    const open = ((await get(`reconciliation?periodId=${month}`)).rows as Json[])
+      .filter((b) => b.material && !['dismissed', 'resolved'].includes(b.disposition?.state))
+      .map((b) => encodeReconBreakId(b.wallet, b.coinType)).sort();
+    if (open.length === 0) return IDLE;
+    for (const id of all ? open : [rng.pick(open)]) {
+      await post(`recon-breaks/${encodeURIComponent(id)}/disposition`, 'ok', { state: 'resolved', reasonCode: 'timing', periodId: month });
+      count('reconciled');
+    }
+    return undefined;
+  }
+  /** How many entries it posted. */
+  async function runRules(month: string): Promise<number> {
+    const { told, body } = await post('run-rules', workAnswer(month), { periodId: month });
+    if (told !== 'ok') return 0;
+    count('posted', body.posted);
+    return body.posted as number;
+  }
+  async function postOne(month: string): Promise<unknown> {
+    return month === activeMonth() && !anyWith(month, 'AUTO', 'APPROVED') ? IDLE : runRules(month);
+  }
+  async function revalue(month: string, reprice = true): Promise<void> {
+    if (reprice) await priceBoth(lastDay(month));
+    const { unpriced, input } = valuationInput(month);
+    const work = workAnswer(month);
+    const { told } = await post('revaluation/run',
+      work !== 'ok' ? work : unpriced ? 'PRICE_MISSING' : valued.get(month) === input ? 'REVAL_ALREADY_CURRENT' : 'ok', { periodId: month });
+    if (told === 'ok') { valued.set(month, input); count('revalued'); }
   }
 
-  /**
-   * The active month is closed by the steps the product allows. Failing to is a finding: the company would be stuck.
-   * In a hurry, nothing is posted first: the lock may then be refused, and must be if anything is left unbooked.
-   */
-  async function close(hurried = false): Promise<void> {
-    now = await periods();
-    const periodId = now.activePeriodId;
-    const month = now.periods.find((p) => p.periodId === periodId)!;
-    const ended = Date.parse(`${month.endDate}T00:00:00Z`) + 2 * DAY; // past local midnight in every zone used here
-    if (app._auth.now() < ended) {
-      if (ended > FINAL_CLOCK) return; // the test's clock has run out: the month has not ended
-      setClock(ended);
-      trail.push(`#${step} clock -> ${new Date(ended).toISOString()}`);
-      now = await periods();
+  /** By locked month, what was stored about it when it was locked. */
+  const copies = new Map<string, Record<string, unknown[]>>();
+  /** A lock is refused exactly while something holds the month, so both answers are checked. */
+  async function lock(month: string, how: string, mayReopen = true): Promise<void> {
+    const want = lockAnswer(month);
+    const left = want === 'LIGHTS_NOT_GREEN' ? holding(month) : [];
+    trail.push(`#${step} ${how} lock of ${month}, held by [${left.join(', ')}]`);
+    const watched = month === activeMonth();
+    const unfinished = watched ? holding(month).filter((h) => ['unclassified', 'in review', 'unposted'].includes(h)) : [];
+    const lights = watched ? (await get(`close-cockpit?periodId=${month}`)).lights as Json[] : [];
+    await post('period/lock', want, { periodId: month });
+    // What the person locking was shown: the journal's own light is red over any event that is not done with.
+    if (watched) {
+      expect(lights.find((l) => l.key === 'je')?.status, `journal light of ${month}, left: [${unfinished.join(', ')}]\n${context()}`)
+        .toBe(unfinished.length > 0 ? 'red' : 'green');
     }
-    await post('ingest');
-    await decide(periodId);
-    // What is still waiting for review cannot be approved (a misplaced opening lot): it is dismissed.
-    await dismiss(periodId, true);
-    for (const ev of db.prepare('SELECT raw_json AS j FROM events WHERE entity_id = ? AND period_id = ?').all(C, periodId) as Array<{ j: string }>) {
-      const asOf = localDate((JSON.parse(ev.j) as Json).eventTime, tz());
-      for (const coin of [SUI, USDC]) {
-        if (!db.prepare('SELECT 1 FROM price_points WHERE entity_id = ? AND coin_type = ? AND as_of = ?').get(C, coin, asOf)) await price(coin, asOf);
-      }
+    if (left.length > 0) {
+      count(`${how} lock refused`);
+      const reasons = new Set(left);
+      if (reasons.size === 1) count(`lock refused only for ${left[0]}`); // nothing else would have stopped it
     }
-    if (!hurried) {
-      if ((await runRules(periodId)).statusCode === 409) { // REVAL_STALE: the month has to be revalued first
-        await revalue(periodId);
-        await runRules(periodId);
-      }
-      await dismiss(periodId, true);
-    }
-    await revalue(periodId);
-    await reconcile(periodId, true);
-    const r = await lock(periodId);
-    if (hurried) return;
-    expect(r.statusCode, `the active month ${periodId} cannot be closed: ${r.body}\n${context()}`).toBe(200);
-    count('closed');
-    // Right after a close nothing is booked in the next month, which is when a reopen can still be had.
-    if (rng.chance(25)) await requestReopen(periodId, true);
+    if (want !== 'ok') return;
+    copies.set(month, copyOf(db, month));
+    count('locked');
+    count(`${how} lock locked`);
+    if (!mayReopen) return;
+    // Right after a lock nothing is booked in the next month, which is when a reopen can still be had.
+    if (rng.chance(60)) await requestReopen(month, rng.chance(15));
+    else if (rng.chance(40)) await requestReopen(rng.pick(lockedMonths(db)), false);
   }
 
-  const snapshots = new Map<string, string>();
-  async function check(): Promise<void> {
-    now = await periods();
-    const ids = now.periods.map((p) => p.periodId);
+  const endMonth = (month: string) => {
+    const ended = Date.parse(lastDay(month)) + 2 * DAY; // past local midnight in every zone used here
+    if (clock < ended) setClock(ended);
+  };
+  /** The steps the product allows for finishing the active month, except the one left out. */
+  async function finish(month: string, leaveOut?: Phase): Promise<void> {
+    endMonth(month);
+    if (leaveOut !== 'classify') await post('ingest', 'ok');
+    if (leaveOut !== 'review') {
+      for (const { id } of await waiting(month)) {
+        if (rng.chance(20)) await dismiss(`CLASSIFY_REVIEW:${id}`, month); // a duplicate: it stays in review for good
+        else if (await decide(id, 'ok') === 'ok') count('decided');
+      }
+    }
+    for (const { j } of db.prepare('SELECT raw_json AS j FROM events WHERE entity_id = ? AND period_id = ? ORDER BY rowid').all(C, month) as Array<{ j: string }>) {
+      const raw = JSON.parse(j) as Json;
+      if (raw.eventType === 'REVALUATION_RUN') continue;
+      const asOf = localDay(Date.parse(raw.eventTime), settings.timezone);
+      for (const coin of [SUI, USDC]) if (priceRow(coin, asOf) === null) await price(coin, asOf);
+    }
+    // Until nothing more posts: a sale dated before the units it takes finds them only in the next run.
+    if (leaveOut !== 'post') while (await runRules(month) > 0);
+    if (leaveOut !== 'settle') {
+      for (const e of await undecided(month)) if (e.category === 'RULES_FAILED') await dismiss(e.exceptionId, month);
+    }
+    if (leaveOut !== 'revalue') await revalue(month);
+    if (leaveOut !== 'reconcile') await reconcile(month, true);
+  }
+  /** The active month is closed by the steps the product allows. Failing to is a finding: the company would be stuck. */
+  async function close(mayReopen = true): Promise<string> {
+    const month = activeMonth();
+    await finish(month);
+    expect(holding(month), `${month} still cannot be closed\n${context()}`).toEqual([]);
+    await lock(month, 'closing', mayReopen);
+    return month;
+  }
+  /** A close that must end with the month locked, whatever state the walk has left the books in. */
+  async function mustClose(what: 'forced' | 'final'): Promise<void> {
+    const month = await close(false);
+    expect(isLocked(month), `the ${what} close did not lock ${month}\n${context()}`).toBe(true);
+    count(`${what} close`);
+  }
+  /** The same with one thing left undone, or with an event that comes in at the last moment. */
+  async function uncleanClose(): Promise<void> {
+    const month = activeMonth();
+    const left = rng.pick([...PHASES, 'late event', 'late event'] as const);
+    await finish(month, left === 'late event' ? undefined : left);
+    if (left === 'late event') {
+      await ingest(month);
+      if (rng.chance(65)) await post('ingest', 'ok');
+    }
+    await lock(month, 'unclean');
+  }
+  /** Somebody locks the month as soon as it is over without looking at what is open, at most with its revaluation run. */
+  async function earlyLock(): Promise<void> {
+    const month = activeMonth();
+    endMonth(month);
+    if (rng.chance(50)) await revalue(month);
+    await lock(month, 'early');
+  }
+
+  const requests: Array<{ id: string; month: string; step: number }> = [];
+  async function approve(request: (typeof requests)[number]): Promise<void> {
+    const { month } = request;
+    const want = reopenAnswer(month);
+    const late = request.step < step ? 'later' : 'immediate';
+    await post(`period/reopen-requests/${request.id}/approve`, want);
+    if (want === 'ok') {
+      copies.delete(month);
+      count(`${late} approval reopened`);
+      return;
+    }
+    if (monthPlus(month, 1) === activeMonth()) count(`${late} approval refused over a new posting`);
+    else count(`${late} approval refused, a month was locked since`);
+    if (rng.chance(50)) requests.push(request); // still open: it may be tried again
+  }
+  async function requestReopen(month: string, approveNow: boolean): Promise<void> {
+    const open = db.prepare("SELECT 1 FROM reopen_request WHERE entity_id = ? AND period_id = ? AND status = 'OPEN'").get(C, month) !== undefined;
+    const possible = reopenAnswer(month);
+    const { told, body } = await post('period/reopen-requests', possible === 'ok' && open ? 'REOPEN_REQUEST_EXISTS' : possible,
+      { periodId: month, restatementReason: 'late invoice', reasonCode: 'ERROR_CORRECTION' });
+    if (told === 'LATER_PERIOD_POSTED' && !hasBooks(activeMonth())) count('reopen of an earlier month refused, nothing posted');
+    if (told !== 'ok') return;
+    const request = { id: body.request.id as string, month, step };
+    if (approveNow) await approve(request);
+    else requests.push(request);
+  }
+  async function askReopen(): Promise<void> {
     const locked = lockedMonths(db);
-    // (1) the locked months are the first ones and exactly one month is active: the one after them
+    await requestReopen(locked.length > 0 && rng.chance(90) ? (rng.chance(50) ? locked.at(-1)! : rng.pick(locked)) : rng.pick(months()), false);
+  }
+  async function approveWaiting(): Promise<unknown> {
+    return requests.length > 0 ? approve(requests.shift()!) : IDLE;
+  }
+
+  /** Something new for a month that is locked. */
+  async function writeIntoLocked(): Promise<unknown> {
+    const locked = lockedMonths(db);
+    if (locked.length === 0) return IDLE;
+    const month = rng.pick(locked);
+    const inReview = byArrival(db.prepare(
+      "SELECT e.id FROM events e JOIN period_lock l ON l.entity_id = e.entity_id AND l.period_id = e.period_id AND l.status = 'LOCKED' WHERE e.entity_id = ? AND e.status = 'NEEDS_REVIEW'",
+    ).all(C) as Array<{ id: string }>, (e) => e.id);
+    const kind = rng.pick(['event', 'price', ...(inReview.length > 0 ? ['type decision'] as const : [])] as const);
+    if (kind === 'event') { if (await ingest(month) === 'PERIOD_LOCKED_FOR_DATE') count('locked month refused event'); }
+    if (kind === 'price') { if (await price(SUI, rng.chance(50) ? lastDay(month) : `${month}-15`) === 'PERIOD_LOCKED') count('locked month refused price'); }
+    if (kind === 'type decision') { if (await decide(rng.pick(inReview).id, 'PERIOD_LOCKED') === 'PERIOD_LOCKED') count('locked month refused type decision'); }
+    return undefined;
+  }
+  /** What is open in a month whose turn has not come may be seen, not decided. */
+  async function decideLater(): Promise<unknown> {
+    for (const month of months().filter((m) => m > activeMonth())) {
+      const open = await undecided(month);
+      if (open.length === 0) continue;
+      await dismiss(rng.pick(open).exceptionId, month);
+      return count('later month refused decision');
+    }
+    return IDLE;
+  }
+
+  /** By hours, days or to a month's edge; now and then by weeks, so that the books fall behind and later months fill up. */
+  const moveClock = () => {
+    const next = Date.parse(`${monthPlus(today().slice(0, 7), 1)}-01`);
+    const to = rng.pick([
+      clock + rng.next(DAY), clock + (1 + rng.next(12)) * DAY, clock + (20 + rng.next(40)) * DAY, next + rng.pick([-1, 0]) * DAY / 2,
+    ]);
+    setClock(Math.max(to, clock));
+  };
+  async function changeSettings(): Promise<void> {
+    const change = rng.pick([
+      { timezone: rng.pick(ZONES) }, { fiscalYearStartMonth: rng.pick([1, 4, 7]) }, { firstPeriod: monthPlus(today().slice(0, 7), -rng.next(4)) },
+    ]);
+    const fixed = months().some(hasBooks) || db.prepare('SELECT 1 FROM period_lock WHERE entity_id = ?').get(C) !== undefined;
+    const { told, body } = await send('PATCH', `/entities/${C}/period-settings`,
+      fixed ? 'PERIOD_SETTINGS_FIXED' : ['ok', 'VALIDATION', 'PERIOD_NOT_FOUND', 'OPENING_LOT_NOT_IN_FIRST_PERIOD'], change);
+    if (told === 'ok') { settings = (body as unknown as Periods).settings; count('settings changed'); }
+  }
+
+  // ── what must hold after every step ──
+  async function check(): Promise<void> {
+    const ids = months();
+    const active = activeMonth();
+    const locked = lockedMonths(db);
+    // (1) the locked months are the first ones, and the one after them is the only one being worked on
     expect(locked, `locked months are not the first ones\n${context()}`).toEqual(ids.slice(0, locked.length));
-    expect(now.periods.map((p) => p.status), context())
-      .toEqual(ids.map((_, i) => (i < locked.length ? 'LOCKED' : i === locked.length ? 'ACTIVE' : 'FUTURE')));
-    expect(now.activePeriodId, context()).toBe(ids[locked.length]);
-    // (2) a locked month's books are what they were when it was locked
-    for (const id of [...snapshots.keys()]) if (!locked.includes(id)) snapshots.delete(id);
-    for (const id of locked) {
-      const books = booksOf(db, id);
-      if (!snapshots.has(id)) snapshots.set(id, books);
-      expect(books, `locked month ${id} changed\n${context()}`).toBe(snapshots.get(id));
+    const listed = await get('periods') as unknown as Periods;
+    expect(listed.periods.map((p) => [p.periodId, p.status]), context())
+      .toEqual(ids.map((id, i) => [id, i < locked.length ? 'LOCKED' : i === locked.length ? 'ACTIVE' : 'FUTURE']));
+    expect(listed.activePeriodId, context()).toBe(active);
+    // (2) a locked month is what it was when it was locked
+    expect([...copies.keys()].sort(), `locked months and the copies taken at their locks\n${context()}`).toEqual(locked);
+    for (const [month, copy] of copies) {
+      const stored = copyOf(db, month);
+      for (const what of Object.keys(copy)) expect(stored[what], `${what} of the locked month ${month} changed\n${context()}`).toEqual(copy[what]);
     }
     // (3) nothing is booked after the active month
     for (const table of BOOKS) {
-      const later = db.prepare(`SELECT DISTINCT period_id AS p FROM ${table} WHERE entity_id = ? AND period_id > ?`).all(C, now.activePeriodId);
-      expect(later, `${table} has rows after the active month ${now.activePeriodId}\n${context()}`).toEqual([]);
+      const later = db.prepare(`SELECT DISTINCT period_id AS p FROM ${table} WHERE entity_id = ? AND period_id > ?`).all(C, active);
+      expect(later, `${table} has rows after the active month ${active}\n${context()}`).toEqual([]);
     }
-    // (4) the reports
+    // (4) the reports: every month's trial balance is the journal's own sums, and the lots are carried at what the ledger says
+    const entries = entriesOf(db);
+    const credited = new Set((db.prepare("SELECT name FROM accounts WHERE entity_id = ? AND class IN ('liability', 'equity', 'income')").all(C) as Array<{ name: string }>).map((a) => a.name));
     for (const id of ids) {
+      const sums = new Map<string, { opening: bigint; debit: bigint; credit: bigint }>();
+      for (const e of entries) {
+        if (e.month > id) continue;
+        for (const l of e.lines) {
+          const s = sums.get(l.account) ?? { opening: 0n, debit: 0n, credit: 0n };
+          sums.set(l.account, s);
+          if (e.month < id || e.opening) s.opening += netOf(l); // an opening lot is what the company had before
+          else if (l.side === 'DEBIT') s.debit += BigInt(l.amountMinor);
+          else s.credit += BigInt(l.amountMinor);
+        }
+      }
       const tb = await get(`trial-balance?from=${id}&to=${id}`);
-      expect(tb.tieOut.failures, `trial balance ${id}\n${context()}`).toEqual([]);
-      expect(tb.tieOut.balanced).toBe(true);
+      const shown = (tb.rows as Json[]).map((r) => [r.account, r.openingMinor, r.debitMinor, r.creditMinor, r.closingMinor]);
+      const summed = [...sums].map(([account, s]) => {
+        const sign = credited.has(account) ? -1n : 1n;
+        return [account, String(sign * s.opening), String(s.debit), String(s.credit), String(sign * (s.opening + s.debit - s.credit))];
+      });
+      expect(shown.sort(), `trial balance of ${id} is not the sum of its journal entries\n${context()}`).toEqual(summed.sort());
+      const all = [...sums.values()];
+      expect(all.reduce((t, s) => t + s.debit - s.credit, 0n), `${id} does not balance\n${context()}`).toBe(0n);
+      expect(tb.tieOut.balanced, `trial balance of ${id}: ${JSON.stringify(tb.tieOut)}\n${context()}`).toBe(true);
       const rf = await get(`roll-forward?from=${id}&to=${id}`);
       expect(rf.identitiesOk, `roll-forward ${id}: ${JSON.stringify(rf)}\n${context()}`).toBe(true);
       expect(rf.notApplicable, context()).toBe(basis === 'IFRS_COST');
     }
     const ledger = new Map<string, bigint>();
     const gas = new Map<number, bigint>();
-    const fyStart = now.settings.fiscalYearStartMonth;
-    for (const row of db.prepare('SELECT je_json AS j, period_id AS p FROM journal_entries WHERE entity_id = ?').all(C) as Array<{ j: string; p: string }>) {
-      const year = Number(row.p.slice(0, 4)) - (Number(row.p.slice(5)) < fyStart ? 1 : 0);
-      for (const l of (JSON.parse(row.j) as Json).lines as Json[]) {
-        const net = l.side === 'DEBIT' ? BigInt(l.amountMinor) : -BigInt(l.amountMinor);
-        if (l.account === 'DigitalAssets') ledger.set(l.origCoinType, (ledger.get(l.origCoinType) ?? 0n) + net);
-        if (l.account === 'GasFeeExpense') gas.set(year, (gas.get(year) ?? 0n) + net);
+    for (const e of entries) {
+      const year = Number(e.month.slice(0, 4)) - (Number(e.month.slice(5)) < settings.fiscalYearStartMonth ? 1 : 0);
+      for (const l of e.lines) {
+        if (l.account === 'DigitalAssets') ledger.set(l.origCoinType!, (ledger.get(l.origCoinType!) ?? 0n) + netOf(l));
+        if (l.account === 'GasFeeExpense') gas.set(year, (gas.get(year) ?? 0n) + netOf(l));
       }
     }
-    const lots = foldAllRemainingLots(db, C);
-    const valued = foldValuationStates(db, C, lots.map((l) => l.lotId), basis);
+    const lots = lotsAt(db, ids.at(-1)!);
     const carried = new Map<string, bigint>();
-    for (const l of lots) {
-      carried.set(l.coinType, (carried.get(l.coinType) ?? 0n) + BigInt(l.costMinor) + BigInt(valued[l.lotId]?.cumulativeDeltaMinor ?? '0'));
+    for (const [id, lot] of lots) {
+      expect(lot.qty > 0n && lot.cost >= 0n, `lot ${id} holds ${lot.qty} at ${lot.cost}\n${context()}`).toBe(true);
+      const revalued = (db.prepare('SELECT delta_minor AS d FROM lot_valuation WHERE entity_id = ? AND lot_id = ? AND superseded_by IS NULL').all(C, id) as Array<{ d: string }>)
+        .reduce((s, v) => s + BigInt(v.d), 0n);
+      carried.set(lot.coin, (carried.get(lot.coin) ?? 0n) + lot.cost + revalued);
     }
     for (const coin of new Set([...ledger.keys(), ...carried.keys()])) {
       expect(carried.get(coin) ?? 0n, `lots and ledger disagree on ${coin}\n${context()}`).toBe(ledger.get(coin) ?? 0n);
     }
     for (const [year, spent] of gas) expect(spent >= 0n, `fiscal year ${year} offsets more gas than it spent: ${spent}\n${context()}`).toBe(true);
     // (1) again, from outside: a month other than the active one takes nothing
-    const others = ids.filter((id) => id !== now.activePeriodId);
-    const probed = step % 25 === 0 ? others : others.length > 0 ? [rng.pick(others)] : [];
-    for (const id of probed) {
-      for (const path of step % 25 === 0 ? ['run-rules', 'revaluation/run', 'period/lock'] : [rng.pick(['run-rules', 'revaluation/run', 'period/lock'])]) {
+    const others = ids.filter((id) => id !== active);
+    const all = step % 25 === 0;
+    for (const id of all ? others : others.length > 0 ? [rng.pick(others)] : []) {
+      for (const path of all ? ['run-rules', 'revaluation/run', 'period/lock'] : [rng.pick(['run-rules', 'revaluation/run', 'period/lock'])]) {
         const before = booksOf(db);
-        const r = await post(path, { periodId: id });
-        expect(r.statusCode, `${path} ${id} while ${now.activePeriodId} is active\n${context()}`).toBe(409);
-        expect(booksOf(db)).toBe(before);
+        await post(path, path === 'period/lock' ? lockAnswer(id) : workAnswer(id), { periodId: id });
+        expect(booksOf(db), context()).toBe(before);
       }
     }
   }
 
-  const moveClock = () => {
-    const at = app._auth.now();
-    const nextStart = Date.parse(`${dateOf(at).slice(0, 7)}-01T00:00:00Z`) + 31 * DAY;
-    const to = rng.pick([
-      at + rng.next(DAY), at + (1 + rng.next(12)) * DAY, at + (1 + rng.next(12)) * DAY,
-      Date.parse(`${dateOf(nextStart).slice(0, 7)}-01T00:00:00Z`) + rng.pick([-1, 0]) * DAY / 2,
-    ]);
-    setClock(Math.min(Math.max(to, at), FINAL_CLOCK));
-    trail.push(`#${step} clock -> ${new Date(app._auth.now()).toISOString()}`);
-  };
-
-  async function changeSettings(): Promise<void> {
-    const back = (n: number) => {
-      const [y, m] = dateOf(app._auth.now()).split('-').map(Number) as [number, number];
-      return new Date(Date.UTC(y, m - 1 - n, 1)).toISOString().slice(0, 7);
-    };
-    const change = rng.pick([
-      { timezone: rng.pick(ZONES) }, { fiscalYearStartMonth: rng.pick([1, 4, 7]) }, { firstPeriod: back(rng.next(4)) },
-    ]);
-    const r = await send('PATCH', `/entities/${C}/period-settings`, change);
-    if (r.statusCode === 200) count('settings changed');
-  }
-
-  const approve = async (id: string) => {
-    const r = await post(`period/reopen-requests/${id}/approve`);
-    if (r.statusCode === 200) count('reopened');
-  };
-  async function requestReopen(periodId: string, approveNow: boolean): Promise<void> {
-    const r = await post('period/reopen-requests', { periodId, restatementReason: 'late invoice', reasonCode: 'ERROR_CORRECTION' });
-    if (r.statusCode !== 201) return;
-    const { id } = (r.json() as { request: { id: string } }).request;
-    if (approveNow) await approve(id);
-    else requests.push(id);
-  }
-
-  /** Asks for a reopen, or approves one asked for earlier: what was posted in between is what decides it. */
-  async function reopen(): Promise<void> {
-    if (requests.length > 0 && rng.chance(50)) return approve(requests.shift()!);
-    const locked = lockedMonths(db);
-    const periodId = locked.length > 0 && rng.chance(85) ? locked[locked.length - 1]! : rng.pick(now.periods).periodId;
-    await requestReopen(periodId, rng.chance(50));
-  }
-
-  const anyMonth = () => (rng.chance(75) ? now.activePeriodId : rng.pick(now.periods).periodId);
+  const anyMonth = () => (rng.chance(75) ? activeMonth() : rng.pick(months()));
   const STEP_KINDS: Array<[string, number, () => Promise<unknown>]> = [
-    ['ingest', 30, ingest],
-    ['classify', 8, () => post('ingest')],
-    ['decide', 8, () => decide()],
-    ['post', 12, () => runRules(anyMonth())],
-    ['revalue', 8, () => revalue(anyMonth())],
-    ['dismiss', 6, () => dismiss(anyMonth(), false)],
-    ['reconcile', 6, () => reconcile(anyMonth(), rng.chance(50))],
-    ['lock', 5, () => lock(anyMonth())],
-    ['reopen', 8, reopen],
-    ['settings', 3, changeSettings],
-    ['clock', 8, async () => moveClock()],
-    ['close', 5, () => close()],
-    ['hurried close', 4, () => close(true)],
+    ['ingest', 28, () => ingest()],
+    ['classify', 8, classify],
+    ['decide', 8, reviewOne],
+    ['post', 8, () => postOne(anyMonth())],
+    ['revalue', 6, () => revalue(anyMonth(), rng.chance(70))],
+    ['dismiss', 4, () => dismissOne(anyMonth())],
+    ['reconcile', 5, () => reconcile(anyMonth(), rng.chance(50))],
+    ['lock', 4, () => lock(anyMonth(), 'plain')],
+    ['early lock', 10, earlyLock],
+    ['unclean close', 11, uncleanClose],
+    ['close', 3, () => close()],
+    ['ask reopen', 4, askReopen],
+    ['approve reopen', 24, approveWaiting],
+    ['write into locked', 6, writeIntoLocked],
+    ['decide later month', 8, decideLater],
+    ['settings', 2, changeSettings],
+    ['clock', 11, async () => moveClock()],
   ];
   // The first steps only bring data in and move the settings around: once anything is booked the settings are fixed.
   const EARLY = new Set(['ingest', 'classify', 'decide', 'settings', 'clock']);
@@ -592,26 +824,51 @@ async function monkey(basis: Basis, seed: number, steps: number = STEPS) {
     return open.find(([, w]) => (n -= w) < 0)!;
   };
 
+  /** Everything but the clock: whether a step did anything. */
+  const stored = () => everything(db) + JSON.stringify(['exception_disposition', 'recon_break_disposition'].map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()));
   for (step = 1; step <= steps; step++) {
-    const [kind, , run] = choose();
-    count(`step ${kind}`);
-    await run();
+    const [data, at] = [stored(), clock];
+    for (let done = false; !done;) {
+      const [kind, , run] = choose();
+      done = await run() !== IDLE;
+      if (done) count(`step ${kind}`);
+    }
+    if (stored() !== data || clock !== at) count('steps that changed something');
     await check();
-    if (step % 75 === 0) { await close(); await check(); }
+    if (step % 75 === 0) { await mustClose('forced'); await check(); }
   }
-  await close();
+  await mustClose('final');
   await check();
+  count('opening lots posted', (db.prepare(
+    "SELECT count(DISTINCT e.id) AS n FROM events e JOIN lot_movement m ON m.event_id = e.id WHERE e.entity_id = ? AND e.final_event_type = 'OPENING_LOT'",
+  ).get(C) as { n: number }).n);
+  count('rebates posted', (db.prepare(
+    "SELECT count(DISTINCT e.id) AS n FROM events e JOIN journal_entries j ON j.event_id = e.id WHERE e.entity_id = ? AND json_extract(e.raw_json, '$.economicPurpose') = 'NETWORK_FEE_REBATE'",
+  ).get(C) as { n: number }).n);
+  // A sale out of a lot whose value was changed by a revaluation takes its share of the change along.
+  count('sales out of revalued lots', (db.prepare(
+    "SELECT count(DISTINCT je_id) AS n FROM lot_valuation WHERE entity_id = ? AND reason = 'DISPOSAL_RELEASE'",
+  ).get(C) as { n: number }).n);
   await app.close();
-  return { tally, months: now.periods.length, locked: lockedMonths(db).length };
+  return { tally, months: months().length, locked: lockedMonths(db).length };
 }
+
+/** The states the walk is for, and how often it must at least reach each. A walk that stops reaching one proves nothing about it. */
+const FLOORS: ReadonlyArray<[string, number]> = [
+  ['steps that changed something', 150], ['posted', 20], ['revalued', 5], ['decided', 3], ['dismissed', 3], ['reconciled', 3],
+  ['settings changed', 1], ['opening lots posted', 1], ['rebates posted', 1], ['sales out of revalued lots', 1],
+  ['forced close', 4], ['final close', 1],
+  ['unclean lock refused', 1], ['lock refused only for unclassified', 1], ['lock refused only for in review', 1], ['lock refused only for unposted', 1],
+  ['later approval reopened', 1], ['later approval refused over a new posting', 1], ['reopen of an earlier month refused, nothing posted', 1],
+  ['locked month refused event', 1], ['locked month refused price', 1], ['locked month refused type decision', 1], ['later month refused decision', 1],
+];
 
 describe(`monkey: ${STEPS} random steps over several months`, () => {
   it.each([['IFRS_COST', 20261225], ['GAAP_FV', 1225]] as const)('%s, seed %i', async (basis, seed) => {
     const { tally, months, locked } = await monkey(basis, seed);
     console.log(`[monkey.periods] ${basis} seed ${seed}: ${months} months, ${locked} locked ${JSON.stringify(tally)}`);
-    // Guard against a run that never got anywhere.
-    for (const [what, least] of [['posted', 20], ['revalued', 5], ['locked', 4], ['reopened', 1], ['decided', 3], ['dismissed', 3], ['reconciled', 3], ['settings changed', 1]] as const) {
-      expect(tally[what] ?? 0, what).toBeGreaterThanOrEqual(least);
-    }
+    // A lock outside the full closing sequence that found nothing in its way.
+    expect(['plain', 'early', 'unclean'].reduce((n, how) => n + (tally[`${how} lock locked`] ?? 0), 0), 'random locks that locked').toBeGreaterThanOrEqual(1);
+    for (const [what, least] of FLOORS) expect(tally[what] ?? 0, what).toBeGreaterThanOrEqual(least);
   }, 120_000);
 });
