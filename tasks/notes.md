@@ -226,3 +226,4 @@ spec v2 path 同上；待使用者 review 後進 writing-plans。
 - 只揭露，不擋核准。Why：剛到職的會計可能需要核准；兩人公司擋了會卡死。
 - 已知限制：鎖帳前就備好第二個帳號的人看不出來。
 - review（`1febe2c..7328afa`）：Ship with B-nits。逐 task 審查 C0；security-review 0；外部（獨立 opus，只給程式碼）C0/B1/A2；沒有 Move 改動，不需 Sui 合約審查。
+- 外部 review B1 已修（`4a1a1fa`，使用者核可，設計 §12 B5 同步修訂）：改動前核准的舊紀錄顯示「Joins after the lock were not recorded」。Why：空白會被讀成「查過，沒有人」。scoped re-review C0。
