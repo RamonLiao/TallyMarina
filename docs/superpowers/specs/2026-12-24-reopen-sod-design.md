@@ -144,3 +144,41 @@ Reopen history
 ## 11. 留給實作者
 
 元件內部拆分、SQL 寫法、CSS 細節、測試檔內的 helper 結構。
+
+## 12. 增補：標出鎖帳後才加入的人（2026-12-25，方向經使用者核可）
+
+Branch：`feat/joined-after-lock`（自 main `1febe2c`）。計畫：`docs/superpowers/plans/2026-12-25-joined-after-lock.md`。
+
+**為什麼**：鎖帳後邀自己的第二個 email 進來，不論用它申請或用它核准，紀錄都是 `SEPARATED`，看不出來。
+
+**做法**：核准時從 `membership_log` 取 `action = 'accept'`、`at >= period_lock.locked_at`、`subject_email` 為申請人或核准人的 email，去重、依時間排序，存進申請單的新欄位 `members_joined_json`。
+
+| 做法 | 取捨 | 結果 |
+|---|---|---|
+| 核准時查 `membership_log` | 與 `members_removed_json` 同一套；申請人已離開也查得到 | **採用** |
+| 查 `membership.joined_at` | 申請人已離開就沒有資料列 | 不採用 |
+| 擋下鎖帳後才加入的核准人 | 剛到職的會計無法核准，兩人公司可能卡死 | 不採用 |
+
+- 只揭露，不擋核准；`separation` 的判定不變。
+- 只列這張單的申請人與核准人，不列其他新成員〔C〕：其他人沒有參與這次決定。
+- 離開後又加回來的人也列〔C〕：紀錄只陳述事實。
+- 欄位只在核准時寫入。NULL＝沒有記錄（非核准，或本次改動前的核准），API 回 `null`；空陣列＝查過，沒有。舊紀錄不回填。
+- GET 的 `viewer` 加 `joinedSinceLock`：以目前觀看者當核准人算出的同一份名單；沒有 OPEN 申請時為 `[]`。核准時後端重新計算，不採用前端的值。
+- 畫面：歷史列加一行 `Joined after the lock: <email>, <email>`；按 `Approve & reopen` 後的確認框加一句 `The record will show who joined after the lock: <email>.`。退回與撤回的確認框不加。
+
+攻擊向量：
+1. 用第二帳號申請、本人核准 → 申請人也查。
+2. 申請後離開再核准 → 查異動紀錄，不查成員表。
+3. 別家公司的加入紀錄混入 → 查詢帶 `entity_id`。
+4. 上一次鎖帳期間的加入算到這次 → 以目前這次的 `locked_at` 為界。
+5. 前端竄改名單 → 名單只由後端在寫入的 transaction 內計算。
+
+已知限制（接受）：鎖帳前就備好第二個帳號的人，仍然看不出來。
+
+驗收：
+- B1 鎖帳後加入的人核准 → 200、`SEPARATED`、名單含核准人。
+- B2 鎖帳後加入的人申請、原成員核准 → 名單含申請人；申請人在核准前離開也一樣。
+- B3 鎖帳前加入的人不列；沒參與這張單的新成員不列。
+- B4 已有 `reopen_request` 的舊資料庫啟動後列不變、新欄位為 NULL。
+- B5 畫面：歷史列與核准確認框出現名單；`null` 與 `[]` 都不顯示該行。
+- B6 上列每個攻擊向量至少一個測試；api、web 全量綠、typecheck 0、build 0；e2e 不多於已知的 4 條紅。
