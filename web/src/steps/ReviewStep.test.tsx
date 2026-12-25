@@ -1,13 +1,15 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { EntityProvider } from '../app/EntityContext';
+import { EntityProvider, useEntityCtx } from '../app/EntityContext';
 import { ReviewStep } from './ReviewStep';
 import * as endpoints from '../api/endpoints';
 import { ApiClientError } from '../api/client';
 import { StubSigningCredentialProvider, type StubSigningProps } from '../signing/testUtils';
 import { periodsBody } from '../test/periodFixtures';
 
+afterEach(() => { sessionStorage.clear(); });
 beforeEach(() => { vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody()); });
 
 function wrap(ui: React.ReactNode, signing: Partial<StubSigningProps> = {}) {
@@ -145,6 +147,38 @@ it('renders queue-clear message when reviewQueue is empty', async () => {
   render(wrap(<ReviewStep />));
   await screen.findByText(/review queue clear/i);
   expect(screen.getByRole('button', { name: /post the journal/i })).toBeInTheDocument();
+});
+
+// A month that takes no approval still has to lead on: a locked month is anchored from the last step, and the step rail
+// only goes back.
+/** The close flow as it stands on its third step, showing which step it is on. */
+function OnReview() {
+  const { step, setStep } = useEntityCtx();
+  useEffect(() => { setStep('review'); }, [setStep]);
+  return <><ReviewStep /><p data-testid="step">{step}</p></>;
+}
+it.each([
+  ['locked', '2026-05'],
+  ['future', '2026-07'],
+])('an empty queue in a %s month leads on to the journal step', async (_name, month) => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
+  vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([]);
+  sessionStorage.setItem(`tally.period.${ENTITY.id}`, month);
+
+  render(wrap(<OnReview />));
+  await screen.findByText(`Nothing to review in ${month}.`);
+  expect(screen.queryByRole('button', { name: /post the journal/i })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Go to journal →' }));
+  expect(screen.getByTestId('step')).toHaveTextContent('journal');
+});
+
+it('the active month still offers to post', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
+  vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([]);
+  render(wrap(<OnReview />));
+  await userEvent.click(await screen.findByRole('button', { name: 'Post the journal →' }));
+  expect(screen.getByTestId('step')).toHaveTextContent('journal');
+  expect(screen.queryByRole('button', { name: 'Go to journal →' })).toBeNull();
 });
 
 // ---- the signing credential on the sign-off path ----

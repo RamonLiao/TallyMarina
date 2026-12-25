@@ -3,6 +3,7 @@ import { useEntities, useReviewQueue, useCopilot, useDecide } from '../api/hooks
 import { ApiClientError, describeApprovalError } from '../api/client';
 import { useEntityCtx } from '../app/EntityContext';
 import { CopilotDock } from '../components/chrome/CopilotDock';
+import { Button } from '../components/ui/Button';
 import { LoadFailed } from '../components/chrome/LoadFailed';
 import { lockedReason } from '../lib/periodLabel';
 import { DecideForm } from '../components/data/DecideForm';
@@ -65,6 +66,10 @@ export function ReviewStep() {
     return (
       <div className="card" style={{ padding: 'var(--s-6)' }}>
         <p className="font-body">Nothing to review in {periodId}.</p>
+        {/* A locked month is anchored from the last step, and the step rail only goes back. */}
+        <div style={{ textAlign: 'right' }}>
+          <Button variant="ghost" onClick={() => goNext()}>Go to journal →</Button>
+        </div>
       </div>
     );
   }
