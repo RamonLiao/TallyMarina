@@ -9,12 +9,13 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../src/store/db.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { insertSnapshot, setSnapshotStatus } from '../src/store/snapshotStore.js';
+import { markLocked } from './helpers/periods.js';
 
 const EID = TEST_ENTITY_ID;
 
 /** Seed a CLASSIFY_REVIEW exception (NEEDS_REVIEW event) and return its exceptionId URL param. */
 function seedClassifyReview(db: Db, id: string): string {
-  insertEvent(db, { id, entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+  insertEvent(db, { id, entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: 'X', aiPurpose: 'p', aiCounterparty: null,
     aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
@@ -33,7 +34,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'OTHER', reasonNote: bigNote },
+      payload: { state: 'dismissed', reasonCode: 'OTHER', reasonNote: bigNote, periodId: '2026-06' },
     });
     // The audit log must capture the full auditor note — truncating it would corrupt the audit trail.
     expect(r.statusCode).toBe(200);
@@ -48,7 +49,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r1 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'dismissed', reasonCode: 'IMMATERIAL_WAIVED' },
+      payload: { state: 'dismissed', reasonCode: 'IMMATERIAL_WAIVED', periodId: '2026-06' },
     });
     expect(r1.statusCode).toBe(200);
 
@@ -57,7 +58,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r2 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED' },
+      payload: { state: 'deferred', reasonCode: 'PENDING_DOC', periodId: '2026-06' },
     });
     expect(r2.statusCode).toBe(409);
     expect((r2.json() as { error: { code: string } }).error.code).toBe('ILLEGAL_TRANSITION');
@@ -69,7 +70,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${weirdId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED' },
+      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
     });
     // Must reject as not-found (no matching event), not silently succeed or 500.
     expect(r.statusCode).toBe(404);
@@ -80,7 +81,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${encodeURIComponent('NOCATEGORY')}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED' },
+      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
@@ -90,7 +91,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${encodeURIComponent(':')}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED' },
+      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
     });
     // Empty category + empty eventId: event lookup returns null → 404
     expect([400, 404]).toContain(r.statusCode);
@@ -101,7 +102,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved' },
+      payload: { state: 'resolved', periodId: '2026-06' },
     });
     // Without reasonCode the audit log entry would be incomplete.
     expect(r.statusCode).toBe(400);
@@ -113,7 +114,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'INVENTED_CODE' },
+      payload: { state: 'resolved', reasonCode: 'INVENTED_CODE', periodId: '2026-06' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
@@ -126,7 +127,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     //     → evaluate() returns REJECTED → RULES_FAILED
     // Both exceptions share the same eventId; the composite PK (category, eventId) must
     // ensure disposing one leaves the other's disposition untouched.
-    insertEvent(app._db, { id: 'ev-mono-2cat', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(app._db, { id: 'ev-mono-2cat', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(app._db, 'ev-mono-2cat', {
       aiEventType: 'UNKNOWN_TYPE', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'AUTO',
@@ -134,7 +135,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
 
     // Verify BOTH categories surface before any disposition.
     const listBefore = await app.inject({
-      method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-Q2`,
+      method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-06`,
     });
     type ExRow = { category: string; eventId: string; disposition: null | { state: string } };
     const bodyBefore = listBefore.json() as { exceptions: ExRow[] };
@@ -150,14 +151,14 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r1 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId1}/disposition`,
-      payload: { state: 'deferred', reasonCode: 'PENDING_DOC' },
+      payload: { state: 'deferred', reasonCode: 'PENDING_DOC', periodId: '2026-06' },
     });
     expect(r1.statusCode).toBe(200);
     expect((r1.json() as { disposition: { category: string } }).disposition.category).toBe('LOW_CONFIDENCE_AUTO');
 
     // RULES_FAILED disposition must still be null — composite PK (category, eventId) is independent.
     const listAfter = await app.inject({
-      method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-Q2`,
+      method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-06`,
     });
     const bodyAfter = listAfter.json() as { exceptions: ExRow[] };
     const lcaAfter = bodyAfter.exceptions.find((e) => e.category === 'LOW_CONFIDENCE_AUTO' && e.eventId === 'ev-mono-2cat');
@@ -166,10 +167,11 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     expect(rfAfter?.disposition).toBeNull();
   });
 
-  it('disposition on an anchored entity returns 409 ANCHORED_READ_ONLY — spec §4 enforcement', async () => {
-    // Insert a snapshot and mark it ANCHORED to simulate a completed period anchor.
+  it('disposition in a locked and anchored month returns 409 ANCHORED_READ_ONLY — spec §4 enforcement', async () => {
+    // Lock the month, insert a snapshot and mark it ANCHORED to simulate a completed period anchor.
+    markLocked(app._db, EID, '2026-06');
     insertSnapshot(app._db, {
-      id: 'snap-anchored-test', entityId: EID, periodId: '2025-Q4',
+      id: 'snap-anchored-test', entityId: EID, periodId: '2026-06',
       manifestJson: '{}', manifestHash: '0xabc', merkleRoot: '0xdef',
       leafCount: 1, supersedesSeq: null, seq: 1,
     });
@@ -179,7 +181,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED' },
+      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
     });
     // Once anchored, the audit trail is immutable — disposition writes must be rejected
     // to preserve the integrity of the on-chain commitment.
@@ -192,7 +194,7 @@ describe('monkey: exceptions disposition — extreme inputs', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', decidedBy: 'evil-actor' },
+      payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', decidedBy: 'evil-actor', periodId: '2026-06' },
     });
     // Even if a client sends decidedBy, the audit log must record the server-assigned actor.
     // This prevents actor impersonation in the append-only audit trail.

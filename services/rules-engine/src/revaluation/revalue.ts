@@ -1,6 +1,6 @@
 import type { PositionLot, PricePoint, JournalEntry, JeLine, RuleException } from '../domain/types.js';
 import { lineageHash } from '../core/idempotency.js';
-import { valueOfQty } from './value.js';
+import { takenShare, valueOfQty } from './value.js';
 import type { RevalueInput, RevalueOutput, LotValuationDraft, ValuationBasis, ValuationState } from './types.js';
 
 function groupBy<T, K>(xs: T[], key: (x: T) => K): Map<K, T[]> {
@@ -34,15 +34,19 @@ function draft(
   };
 }
 
-// 減損軌：cumulativeImpairment 按剩餘數量比例攤（floor）；無 valuation 或 qtyAtLastValuation 為 0 → 比例視為 1。
+// 減損軌：上次估值後少掉的數量帶走其減損份額（takenShare），其餘留在剩餘數量上；無 valuation 或 qtyAtLastValuation 為 0 → 全額。
+// api 的 fold 已逐筆扣除處分帶走的減損與數量（兩者同步），所以處分後 qtyAtLast 仍等於剩餘數量，這裡不再重複扣；
+// 自有錢包轉帳轉入已估值的批次時，fold 會把 qtyAtLast 重設為轉入後的數量並加上帶來的減損，所以兩者仍相等。
+// 剩餘多於 qtyAtLast 時沒有數量離開，減損全額留在該批次。
 // carrying 與 cap2 共用同一計算，確保兩者始終一致（mutation-check：移除此比例會同時使 carrying 與雙上限失真）。
 function attributedImpairment(lot: PositionLot, v: ValuationState | undefined): bigint {
   const cumImpair = BigInt(v?.cumulativeImpairmentMinor ?? '0');
   if (cumImpair === 0n) return 0n;
   const qtyAtLast = v?.qtyAtLastValuationMinor;
   if (!v || qtyAtLast === undefined || qtyAtLast === '0') return cumImpair;
-  const remainingQty = BigInt(lot.remainingQtyMinor);
-  return (cumImpair * remainingQty) / BigInt(qtyAtLast);
+  const goneQty = BigInt(qtyAtLast) - BigInt(lot.remainingQtyMinor);
+  if (goneQty <= 0n) return cumImpair;
+  return cumImpair - BigInt(takenShare(cumImpair.toString(), goneQty.toString(), qtyAtLast));
 }
 
 function impairmentJe(
@@ -128,9 +132,9 @@ function gaapFvJe(input: RevalueInput, coinType: string, netDelta: bigint, price
 
 // ASU 2023-08 過渡：一次性 cumulative-effect JE，opening_fv 對 cost 的差額計入 RetainedEarnings（CPA S1）。
 // idempotencyKey 刻意不含 periodId/runSeq（與期末重估 JE 格式不同，spec 逐字）：過渡只發生一次，per entity+coin 恆定 key。
-// Caller contract（api 層必須保證）：transitionMode 只在該 entity 首次 GAAP_FV run 為 true。本模組的檢查是
-// per-lot（!hasOpeningSeq0）；若 api 在後續 run 對已過渡的 coin 再送 transitionMode=true 且出現新的無 seq-0 lot，
-// 第二張過渡 JE 會撞同一 key 被 ledger dedup 吞掉（金額不入帳且無 exception）——exactly-once 由 api 端把關。
+// Caller contract（api 層必須保證）：transitionMode 只在該 coin 的採用月、且過渡尚未入帳時為 true（適用於 input 的所有 coin）；
+// 引擎不自行推斷。本模組的檢查是 per-lot（!hasOpeningSeq0）；若 api 對已過渡的 coin 再送 transitionMode=true 且出現新的
+// 無 seq-0 lot，第二張過渡 JE 會撞同一 key 被 ledger 拒絕（整個 run 失敗）——exactly-once 由 api 端把關。
 function transitionJe(input: RevalueInput, coinType: string, netOpenDelta: bigint, pricePointId: string): JournalEntry {
   const amount = (netOpenDelta < 0n ? -netOpenDelta : netOpenDelta).toString();
   const lines: JeLine[] = netOpenDelta > 0n

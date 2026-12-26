@@ -26,5 +26,5 @@ it('shows an aria-live verdict counting blocking lights', () => {
 
 it('renders the period status chip', () => {
   render(<CloseCockpit entityId="e1" />);
-  expect(screen.getByText('OPEN')).toBeInTheDocument();
+  expect(screen.getByText('Active')).toBeInTheDocument();
 });

@@ -27,7 +27,7 @@ describe('human decision feeds the posting path (F2)', () => {
       payload: { finalEventType: 'DIGITAL_ASSET_PAYMENT', finalPurpose: 'VENDOR_SETTLEMENT' },
     });
     expect(d.statusCode).toBe(200);
-    const r = await app.inject({ method: 'POST', url: `/entities/${ENTITY}/run-rules`, payload: { periodId: '2026-Q2' } });
+    const r = await app.inject({ method: 'POST', url: `/entities/${ENTITY}/run-rules`, payload: { periodId: '2026-06' } });
     expect(r.statusCode).toBe(200);
     const { journal } = r.json() as { journal: { eventId: string; je: unknown }[] };
     const je = journal.find((j) => j.eventId === 'evt-001');

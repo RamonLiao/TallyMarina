@@ -16,6 +16,7 @@ import { SourceTable } from '../workspaces/onboarding/SourceTable';
 import { ReconDetail } from '../workspaces/recon/ReconDetail';
 import { ReconTable } from '../workspaces/recon/ReconTable';
 import { RollForwardTable } from '../workspaces/reports/RollForwardTable';
+import { periodsBody } from './periodFixtures';
 
 vi.mock('../data/useChainBalance', () => ({ useChainBalance: () => ({ state: 'idle' }) }));
 vi.mock('../data/usePersonalWalletOwnership', () => ({ usePersonalWalletOwnership: () => ({ account: null, status: 'idle', verify: vi.fn() }) }));
@@ -57,7 +58,7 @@ it('price history', async () => {
 it('price entry: the option is text with the short type, and the chosen asset can be read and copied before a price is entered', async () => {
   const other = `0xbbbb${'0'.repeat(56)}2222::usdc::USDC`;
   const asset = (coinType: string) => ({ coinType, symbol: 'USDC', decimals: 6 }) as never;
-  const { container } = render(<PriceEntryForm entityId="e1" periodId="2026-Q2" assets={[asset(COIN), asset(other)]} onSaved={() => {}} />);
+  const { container } = render(<PriceEntryForm entityId="e1" period={periodsBody().periods[2]} assets={[asset(COIN), asset(other)]} onSaved={() => {}} />);
   expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([`USDC — ${SHORT_COIN}`, 'USDC — 0xbbbb…2222::usdc::USDC']);
   expect(screen.getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).toEqual([COIN, other]);
   await screen.findByText(SHORT_COIN);
@@ -78,6 +79,7 @@ it('roll-forward coin column', async () => {
 it('classify: the amount is unchanged, the coin is short, a missing coin stays a dash', async () => {
   const entity: EntityDTO = { id: 'e1', displayName: 'E', chainObjectId: '0x1', originalPackageId: '0x3' };
   const event = (id: string, normalized: Record<string, unknown>) => ({ id, entityId: 'e1', status: 'INGESTED' as const, normalized, ai: null, final: null, routing: null });
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   vi.spyOn(endpoints, 'listEvents').mockResolvedValue([event('ev-1', { amount: '5000000000', coinType: COIN }), event('ev-2', { amount: '7' })]);
   function Seed() {
     const { setEntity } = useEntityCtx();
@@ -93,14 +95,14 @@ it('classify: the amount is unchanged, the coin is short, a missing coin stays a
 });
 
 const reconRow = {
-  wallet: WALLET, coinType: COIN, decimals: 6, symbol: 'USDC', assetSource: 'chain', unregisteredAsset: false,
+  wallet: WALLET, coinType: COIN, decimals: 6, symbol: 'USDC', assetSource: 'chain', unregisteredAsset: false, statement: 'MOCK',
   precision: null, openingMinor: '0', movementMinor: '0', computedMinor: '0', statementMinor: '0', breakMinor: '0',
   thresholdMinor: '1', material: false, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
   provenance: { computed: 'book', statement: 'mock', chain: 'n/a' }, disposition: null,
 } as unknown as ReconRowDTO;
 
 it('recon detail heading', async () => {
-  const { container } = render(<ReconDetail entityId="e1" row={reconRow} realWallet={null} anchored={false} onDisposed={() => {}} />);
+  const { container } = render(<ReconDetail entityId="e1" periodId="2026-06" row={reconRow} realWallet={null} anchored={false} onDisposed={() => {}} />);
   const heading = container.querySelector('h3')!;
   expect(visible(heading)).toBe(`USDC${SHORT_COIN} · ${SHORT_WALLET}`);
   await reachable(COIN, 'Copy coin type');

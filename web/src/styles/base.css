@@ -427,7 +427,10 @@ p {
   text-overflow: ellipsis; /* a long company name ends in … instead of mid-letter */
   flex-shrink: 1;
 }
-.period-pill {
+/* Accounting month (PeriodSwitcher): a button and the listbox it opens. */
+.period-switcher { position: relative; flex: 0 0 auto; }
+.period-toggle {
+  display: inline-flex; align-items: center; gap: var(--space-1); white-space: nowrap; cursor: pointer;
   background: color-mix(in srgb, var(--paper) 8%, transparent);
   color: var(--paper);
   border: 1px solid var(--austere-border);
@@ -436,6 +439,54 @@ p {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
 }
+.period-text, .period-month, .period-status, .period-anchored { white-space: nowrap; }
+.period-toggle:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.period-loading { color: var(--paper); opacity: 0.7; font-family: var(--font-body); }
+.period-chevron { flex-shrink: 0; color: var(--paper); transition: transform 140ms ease-out; }
+.period-toggle[aria-expanded="true"] .period-chevron { transform: rotate(180deg); }
+.period-mark { flex-shrink: 0; }
+.period-toggle .period-mark--active { color: var(--brass-fill); }
+.period-toggle .period-mark--locked { color: var(--paper); }
+.period-toggle .period-mark--anchored { color: var(--aqua-bright); }
+.period-toggle .period-mark--upcoming { color: var(--austere-dim); }
+.period-pop {
+  position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 100; width: 280px;
+  margin: 0; padding: var(--space-1); list-style: none; display: flex; flex-direction: column; gap: 2px;
+  max-height: min(360px, 60dvh); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--paper-card); border: 1px solid var(--paper-line); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  animation: period-pop-in 140ms ease-out;
+}
+/* The highlighted row shows where focus is. */
+.period-pop:focus { outline: none; }
+@keyframes period-pop-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+.period-option {
+  display: grid; grid-template-columns: 16px 9ch 1fr; align-items: center; column-gap: var(--space-1);
+  flex-shrink: 0; min-height: 36px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); cursor: pointer;
+  color: var(--ink);
+}
+.period-option-month { font-family: var(--font-mono); font-size: var(--text-sm); }
+.period-option-status { font-family: var(--font-body); font-size: var(--text-sm); color: var(--ink-soft); }
+.period-option .period-mark--active { color: var(--brass); }
+.period-option .period-mark--locked, .period-option .period-mark--upcoming { color: var(--ink-soft); }
+.period-option .period-mark--anchored { color: var(--aqua); }
+.period-option[aria-selected="true"] { background: var(--brass-fill); }
+.period-option[aria-selected="true"] .period-mark, .period-option[aria-selected="true"] .period-option-status { color: var(--ink); }
+.period-option[aria-selected="true"] .period-option-month { font-weight: 600; }
+.period-option.is-active { outline: 2px solid var(--ink); outline-offset: -2px; }
+@media (hover: hover) {
+  .period-option:not([aria-selected="true"]):hover { background: color-mix(in srgb, var(--brass-fill) 18%, var(--paper-card)); }
+}
+
+/* A month that is not the one to work on: why the controls are off, and the way back. */
+.period-notice {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-2);
+  margin: 0 0 var(--space-3); padding: var(--space-1) var(--space-2);
+  border-left: 3px solid var(--ink-soft); border-radius: var(--radius-sm);
+  background: var(--paper-card); color: var(--ink); font-size: var(--text-sm);
+}
+.period-notice--future { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, var(--paper-card)); }
+.month-reason { margin: 0; color: var(--ink-soft); font-size: var(--text-sm); }
 
 /* 769px and up: one row, always (the "Waiting for you" control used to push the account onto a second row at
    tablet width). Only the account email gives way: it ellipsizes, its full value stays in its title and text. */
@@ -450,8 +501,19 @@ p {
   .topbar-inner { column-gap: var(--space-2); }
   .topbar-brand-name { font-size: var(--text-lg); }
   .approvals-toggle { padding: 2px var(--space-2); font-size: var(--text-xs); }
-  .period-pill { padding: var(--space-1) var(--space-2); }
+  .period-toggle { padding: var(--space-1) var(--space-2); }
   .entity-switcher { max-width: 120px; }
+}
+/* What gives way for the month's status words (measured, 1c design): "· Anchored" (the anchor mark still says it),
+   then the email (kept for screen readers; Sign out carries it as a title), then the brand name while approvals wait. */
+@media (max-width: 480px), (min-width: 769px) and (max-width: 1199px) {
+  .period-anchored { display: none; }
+}
+@media (min-width: 769px) and (max-width: 1199px) {
+  .topbar .account-menu-email { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+}
+@media (min-width: 769px) and (max-width: 899px) {
+  .topbar-inner:has(.topbar-approvals) .topbar-brand-name { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 }
 
 /* Mobile (single 768px breakpoint — was 640px, which left 641–768px in a
@@ -474,7 +536,7 @@ p {
     min-width: 0;
   }
   .entity-switcher,
-  .period-pill {
+  .period-toggle {
     background: transparent;
     border: 0;
     padding: 0;
@@ -489,21 +551,14 @@ p {
     background-position: right center;
     max-width: 60vw;
   }
-  /* A hairline, not a middot: the left side is an interactive <select>, the
-     right side is static text. A list separator would imply both are the
-     same kind of thing and invite clicks on the period. */
-  .period-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    flex: 0 0 auto;
-  }
-  .period-pill::before {
-    content: "";
-    width: 1px;
-    height: 1em;
-    background: var(--austere-border);
-  }
+  /* A hairline, not a middot, between the company and the month. The padding makes the touch height; the negative
+     margin keeps the bar's. */
+  .period-toggle { padding: var(--space-1) 0; margin-block: calc(-1 * var(--space-1)); }
+  .period-toggle::before { content: ""; width: 1px; height: 1em; background: var(--austere-border); }
+  /* The list hangs from the whole row: from the button it would leave the screen with a long or a short company name. */
+  .topbar-context { position: relative; }
+  .period-switcher { position: static; }
+  .period-pop { right: auto; left: 0; width: min(320px, 100%); text-transform: none; letter-spacing: normal; }
 }
 /* Phones: menu, brand and "Waiting for you" stay on the first of the two rows. */
 @media (max-width: 480px) {
@@ -582,6 +637,8 @@ p {
 
 /* The page title. --text-xl is the size tokens.css reserves for "workspace
    title"; the brand steps down to --text-lg on mobile so these never tie. */
+.workspace-title:focus { outline: none; }
+.workspace-title:focus-visible { outline: 2px solid var(--brass); outline-offset: 4px; }
 .workspace-title {
   font-family: var(--font-display);
   font-size: var(--text-xl);

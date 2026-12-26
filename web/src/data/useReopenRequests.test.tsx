@@ -15,18 +15,18 @@ const answer = (id: string) =>
 it('reads the requests of one period of one company', async () => {
   const fetchMock = vi.fn(async (_url: string) => answer('r1'));
   vi.stubGlobal('fetch', fetchMock);
-  const { result } = renderHook(() => useReopenRequests('acme:1', '2026-Q2'));
+  const { result } = renderHook(() => useReopenRequests('acme:1', '2026-06'));
   await waitFor(() => expect(result.current.data?.requests[0]?.id).toBe('r1'));
-  expect(String(fetchMock.mock.calls[0]![0])).toMatch(/\/entities\/acme%3A1\/period\/reopen-requests\?periodId=2026-Q2$/);
+  expect(String(fetchMock.mock.calls[0]![0])).toMatch(/\/entities\/acme%3A1\/period\/reopen-requests\?periodId=2026-06$/);
 });
 
 it('a late answer for the previous period is never exposed', async () => {
   // WHY: an approve button bound to another period's request would reopen the wrong books.
   const pending: Array<(r: Response) => void> = [];
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((res) => { pending.push(res); })));
-  let periodId = '2026-Q1';
+  let periodId = '2026-05';
   const { result, rerender } = renderHook(() => useReopenRequests('e1', periodId));
-  periodId = '2026-Q2';
+  periodId = '2026-06';
   rerender();
   await act(async () => { pending[1]!(answer('q2')); });
   await waitFor(() => expect(result.current.data?.requests[0]?.id).toBe('q2'));
@@ -36,10 +36,10 @@ it('a late answer for the previous period is never exposed', async () => {
 
 it('hides the previous period data on the same render the period changes', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => answer('r1')));
-  let periodId = '2026-Q1';
+  let periodId = '2026-05';
   const { result, rerender } = renderHook(() => useReopenRequests('e1', periodId));
   await waitFor(() => expect(result.current.data).toBeDefined());
-  periodId = '2026-Q2';
+  periodId = '2026-06';
   rerender();
   expect(result.current.data).toBeUndefined();
 });

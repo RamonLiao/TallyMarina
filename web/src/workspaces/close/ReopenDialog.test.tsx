@@ -13,7 +13,7 @@ const submit = () => screen.getByRole('button', { name: 'Request reopen' });
 
 function renderDialog() {
   const onStart = vi.fn(); const onSettled = vi.fn(async () => {}); const onClose = vi.fn();
-  render(<ReopenDialog entityId="e1" periodId="2026-Q3" onStart={onStart} onSettled={onSettled} onClose={onClose} />);
+  render(<ReopenDialog entityId="e1" periodId="2026-07" onStart={onStart} onSettled={onSettled} onClose={onClose} />);
   return { onStart, onSettled, onClose };
 }
 /** The text the card would show for what the form reported. */
@@ -44,7 +44,7 @@ describe('ReopenDialog', () => {
     expect(finalCalls()).toHaveLength(1);
     expect(String(finalCalls()[0]![0])).toMatch(/\/entities\/e1\/period\/reopen-requests$/);
     expect(JSON.parse(finalCalls()[0]![1].body as string)).toEqual(
-      { periodId: '2026-Q3', restatementReason: 'misposted lot', reasonCode: 'ERROR_CORRECTION' });
+      { periodId: '2026-07', restatementReason: 'misposted lot', reasonCode: 'ERROR_CORRECTION' });
     expect(finalCalls()[0]![1].headers).toMatchObject({ 'x-action-nonce': 'n1', 'x-action-address': '0xabc' });
   });
 

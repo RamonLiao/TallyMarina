@@ -5,7 +5,7 @@ import { SqliteSnapshotRepo } from '../src/store/sqliteSnapshotRepo.js';
 import { getSnapshot } from '../src/store/snapshotStore.js';
 import { SnapshotError } from '@subledger/snapshot-svc';
 
-const E = 'ent-1', P = '2026-Q2';
+const E = 'ent-1', P = '2026-06';
 function manifest(root: string) {
   return {
     manifestVersion: 1, entityId: E, periodId: P, merkleRoot: root, leafCount: 3,

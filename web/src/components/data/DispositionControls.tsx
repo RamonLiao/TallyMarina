@@ -75,10 +75,14 @@ function ReasonSelect({
 export function DispositionControls({
   exception,
   entityId,
+  periodId,
+  closedReason,
   demoted,
 }: {
   exception: ExceptionDTO;
   entityId: string;
+  periodId: string;
+  closedReason?: string;
   demoted?: boolean;
 }) {
   const dispose = useDisposition(entityId);
@@ -96,7 +100,8 @@ export function DispositionControls({
     );
   }
 
-  const valid = LEGAL[cur];
+  // An event still waiting for review cannot be marked resolved (409 STILL_IN_REVIEW): deciding its type clears it.
+  const valid = exception.category === 'CLASSIFY_REVIEW' ? LEGAL[cur].filter((s) => s !== 'resolved') : LEGAL[cur];
   if (valid.length === 0) {
     return (
       <p className="font-body" style={{ color: 'var(--ink-soft)', fontSize: 'var(--text-sm)', margin: 0 }}>
@@ -104,6 +109,8 @@ export function DispositionControls({
       </p>
     );
   }
+
+  if (closedReason) return <p className="month-reason">{closedReason}</p>;
 
   function togglePanel(panel: ActivePanel) {
     if (activePanel === panel) {
@@ -122,6 +129,7 @@ export function DispositionControls({
       state,
       reasonCode,
       reasonNote: note || undefined,
+      periodId,
     });
   }
 

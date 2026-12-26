@@ -78,7 +78,7 @@ describe('recon fixture openingMinor ties to the ledger OPENING_LOT seed', () =>
   // Without this, a renamed or unparseable fixture would make `it.fails` pass and the drift
   // guard would evaporate silently.
   it(`${ENTITY}: both fixtures load and cover the same four wallet|coinType keys`, () => {
-    const reconRows = loadReconFixture(ENTITY);
+    const reconRows = loadReconFixture(ENTITY, '2026-06');
     const lots = openingLotQtyByKey(ENTITY);
 
     expect(reconRows.length).toBeGreaterThan(0);
@@ -94,7 +94,7 @@ describe('recon fixture openingMinor ties to the ledger OPENING_LOT seed', () =>
   // QUARANTINED — see STATUS in the file header. Turns red once the seed is reconciled; when it
   // does, delete `.fails`, do not re-quarantine.
   it.fails(`${ENTITY}: every wallet|coinType opening balance is backed by an equal OPENING_LOT`, () => {
-    const reconRows = loadReconFixture(ENTITY);
+    const reconRows = loadReconFixture(ENTITY, '2026-06');
     const lots = openingLotQtyByKey(ENTITY);
     const keys = unionKeys(reconRows, lots);
 

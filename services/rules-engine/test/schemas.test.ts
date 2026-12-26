@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizedEventSchema } from '../src/domain/schemas.js';
+import { normalizedEventSchema, runContextSchema } from '../src/domain/schemas.js';
 
 const valid = {
   schemaVersion: '1', eventId: 'e1', eventType: 'DIGITAL_ASSET_RECEIPT',
@@ -20,5 +20,16 @@ describe('normalizedEventSchema', () => {
   });
   it('rejects unknown event type', () => {
     expect(() => normalizedEventSchema.parse({ ...valid, eventType: 'AIRDROP' })).toThrow();
+  });
+});
+
+describe('runContextSchema', () => {
+  const rc = { runId: 'r', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'POST', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01' };
+  it('accepts a dated context', () => {
+    expect(runContextSchema.parse(rc).eventDate).toBe('2026-06-01');
+  });
+  // why: a caller that forgot the local date must be refused, not priced at some other day
+  it.each([[undefined], [''], ['2026-06-01T00:00:00Z']])('rejects eventDate %j', (eventDate) => {
+    expect(() => runContextSchema.parse({ ...rc, eventDate })).toThrow();
   });
 });

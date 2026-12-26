@@ -8,9 +8,12 @@ import { computeBreak, RECON_REASON_CODES, encodeReconBreakId, type ReconReasonC
 import { useChainBalance } from '../../data/useChainBalance';
 import { describeApprovalError } from '../../api/client';
 import { disposeReconBreak } from '../../api/endpoints';
+import { refreshOnMonthRefusal } from '../../data/cockpitSignal';
 
 export function ReconDetail({
   entityId,
+  periodId,
+  closedReason,
   row,
   realWallet,
   anchored,
@@ -18,6 +21,9 @@ export function ReconDetail({
   clientMovements = {},
 }: {
   entityId: string;
+  periodId: string;
+  /** Why nothing here can be decided yet (a month after the active one). */
+  closedReason?: string;
   row: ReconRowDTO;
   realWallet: string | null;
   anchored: boolean;
@@ -42,10 +48,10 @@ export function ReconDetail({
     setBusy(true); setErr(undefined);
     try {
       await disposeReconBreak(entityId, encodeReconBreakId(row.wallet, row.coinType), {
-        state, reasonCode, reasonNote: reasonNote || null,
+        state, reasonCode, reasonNote: reasonNote || null, periodId,
       });
       onDisposed();
-    } catch (e) { setErr(describeApprovalError(e)); }
+    } catch (e) { refreshOnMonthRefusal(e, entityId); setErr(describeApprovalError(e)); }
     finally { setBusy(false); }
   }
 
@@ -53,6 +59,8 @@ export function ReconDetail({
   // refuses a null scale). The red "Unregistered asset" block below explains the missing scale.
   const d = (m: string) => (row.decimals === null ? m : fmtMinor(m, row.decimals));
   const dBig = (v: bigint) => d(v.toString());
+  // Without a statement there is no balance to differ from: the server's '0' is a placeholder.
+  const noStatement = row.statement === 'NONE';
   return (
     <section className="recon-detail">
       {anchored && <div className="recon-anchored-ribbon">Period anchored — reconciliation read-only ⚓</div>}
@@ -77,9 +85,9 @@ export function ReconDetail({
             </td>
           </tr>
           <tr className="recon-eq-rule"><td>= Computed ending (book)</td><td>{dBig(clientComputed)}<sup>B</sup></td></tr>
-          <tr><td>Statement ending (mock)</td><td>{d(row.statementMinor)}<sup>M</sup></td></tr>
-          <tr className="recon-eq-rule"><td>Break (computed − statement)</td><td>{dBig(clientBreak)} {b.material ? '⛔' : b.direction === 'balanced' ? '✓' : '⚠'}</td></tr>
-          <tr><td colSpan={2} className="recon-eq-note">threshold ±{d(row.thresholdMinor)} · {b.material ? '|break| ≥ threshold → blocking' : 'within tolerance'}</td></tr>
+          <tr><td>Statement ending (mock)</td><td>{noStatement ? 'No statement' : <>{d(row.statementMinor)}<sup>M</sup></>}</td></tr>
+          <tr className="recon-eq-rule"><td>Break (computed − statement)</td><td>{noStatement ? '—' : <>{dBig(clientBreak)} {row.material ? '⛔' : b.direction === 'balanced' ? '✓' : '⚠'}</>}</td></tr>
+          {!noStatement && <tr><td colSpan={2} className="recon-eq-note">threshold ±{d(row.thresholdMinor)} · {row.material ? '|break| ≥ threshold → blocking' : 'within tolerance'}</td></tr>}
           <tr><td colSpan={2} className="recon-eq-note">control: Σdebit {d(row.control.debitMinor)} · Σcredit {d(row.control.creditMinor)} · leg count: {row.control.legs}</td></tr>
           <tr>
             <td>Chain ending (live)</td>
@@ -102,7 +110,8 @@ export function ReconDetail({
           <a href="#/onboarding">Register asset →</a>
         </div>
       )}
-      {!anchored && b.material && !row.unregisteredAsset && (
+      {!anchored && row.material && !row.unregisteredAsset && closedReason && <p className="month-reason">{closedReason}</p>}
+      {!anchored && row.material && !row.unregisteredAsset && !closedReason && (
         <div className="recon-disp">
           <label>Classification:&nbsp;
             <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value as ReconReasonCode)}>

@@ -3,8 +3,10 @@ import type { Db } from '../store/db.js';
 import { listEventsByPeriod } from '../store/eventStore.js';
 import type { EventRow } from '../store/eventStore.js';
 import { buildRuleInput } from '../http/buildRuleInput.js';
+import { isMisplacedOpeningLot } from '../http/ingestEvent.js';
 import { lotsForEvent } from '../http/lotsForEvent.js';
-import { pricesForEvent } from '../http/pricesForEvent.js';
+import { valuedLotRefusal } from '../http/valuedLots.js';
+import { eventDateOf, pricesForEvent } from '../http/pricesForEvent.js';
 import { evaluate } from '../deps/rulesEngine.js';
 import { getPeriodLock } from '../periodLock/store.js';
 import { getActivePolicy, getActiveCoaMapping, toResolvedPolicySet, buildCoaMappingFromRules } from '../store/policyStore.js';
@@ -63,14 +65,16 @@ export function collectExceptions(db: Db, entityId: string, periodId: string, lo
     if (e.status === 'APPROVED' || e.status === 'AUTO') {
       let reason = '';
       try {
-        const eventTime = (JSON.parse(e.rawJson) as { eventTime: string }).eventTime;
-        const asOf = eventTime.slice(0, 10);
+        const asOf = eventDateOf(db, e);
         let prices = priceCache.get(asOf);
         if (!prices) { prices = pricesForEvent(db, e); priceCache.set(asOf, prices); }
-        const o = evaluate(buildRuleInput(e, { periodId, periodOpen, lots: lotsForEvent(db, e, activePolicy.doc), policySet: enginePolicy, coaMapping: engineCoa, prices }));
+        const o = evaluate(buildRuleInput(e, { periodId, periodOpen, eventDate: asOf, lots: lotsForEvent(db, e, activePolicy.doc), policySet: enginePolicy, coaMapping: engineCoa, prices }));
         if (o.decision !== 'POSTABLE' || o.journalEntries.length === 0) {
           reason = o.exceptions[0]?.code ?? (o.decision === 'POSTABLE' ? 'NO_JOURNAL_ENTRIES' : o.decision);
         }
+        // run-rules refuses these itself: the engine knows neither the lots units arrive in nor the company's first month.
+        if (periodOpen) reason = valuedLotRefusal(db, e, o.lotMovements) ?? reason;
+        if (periodOpen && isMisplacedOpeningLot(db, e)) reason = 'OPENING_LOT_NOT_IN_FIRST_PERIOD';
       } catch (err) {
         reason = `EVAL_THREW: ${(err as Error).message}`;
       }

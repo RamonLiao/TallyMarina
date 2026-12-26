@@ -6,8 +6,9 @@ import { insertProposal, getProposal, type ProposalRow } from '../src/store/prop
 import { lockPeriod } from '../src/periodLock/store.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import type { Db } from '../src/store/db.js';
+import { markLocked, withPeriods } from './helpers/periods.js';
 
-const P = '2026-Q2';
+const P = '2026-06';
 
 // buildTestApp(false) seeds NOTHING (not even the entity) and foreign_keys=ON,
 // so this helper self-seeds the entity idempotently before inserting the event.
@@ -15,6 +16,7 @@ function ensureEntity(db: Db) {
   db.prepare(
     "INSERT OR IGNORE INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES (?, 'd', '0xchain', '0xcap', '0xpkg')",
   ).run(TEST_ENTITY_ID);
+  withPeriods(db, TEST_ENTITY_ID);
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
@@ -71,14 +73,17 @@ describe('triage routes', () => {
     expect(again.json().error.code).toBe('PROPOSAL_NOT_OPEN');
   });
 
-  it('accept on anchored entity → 409 ANCHORED_READ_ONLY and proposal swept stale (B1/I2)', async () => {
+  it('accept in a locked and anchored month → 409 ANCHORED_READ_ONLY; the refusal leaves the proposal alone, the list expires it (B1/I2)', async () => {
     const app = await buildTestApp(false, triageClient);
     seedReviewEvent(app._db, 'ev-t3');
     const p = seedProposal(app._db, 'ev-t3');
+    markLocked(app._db, TEST_ENTITY_ID, P);
     seedSnapshot(app._db, { id: 's1', entityId: TEST_ENTITY_ID, periodId: P, status: 'ANCHORED' });
     const res = await app.inject({ method: 'POST', url: `/triage/proposals/${p.id}/accept` });
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe('ANCHORED_READ_ONLY');
+    expect(getProposal(app._db, p.id)?.status).toBe('proposed');
+    await app.inject({ method: 'GET', url: `/entities/${encodeURIComponent(TEST_ENTITY_ID)}/triage/proposals` });
     expect(getProposal(app._db, p.id)?.status).toBe('stale');
   });
 
@@ -139,12 +144,12 @@ describe('triage routes', () => {
     expect(missing.statusCode).toBe(404);
   });
 
-  it('run with bogus periodId → 400 VALIDATION (F1a: single-period demo, blocks lock-sweep-dodge probe)', async () => {
+  it('run with bogus periodId → 404 PERIOD_NOT_FOUND (F1a: blocks lock-sweep-dodge probe)', async () => {
     const app = await buildTestApp(false, triageClient);
     seedReviewEvent(app._db, 'ev-t8');
     const res = await app.inject({ method: 'POST', url: `/entities/${encodeURIComponent(TEST_ENTITY_ID)}/triage/run`, payload: { periodId: 'FAKE' } });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error.code).toBe('VALIDATION');
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('PERIOD_NOT_FOUND');
   });
 
   it('run with non-string periodId → 400 VALIDATION (F3)', async () => {
@@ -164,15 +169,15 @@ describe('triage routes', () => {
     expect(res.json().error.code).toBe('VALIDATION');
   });
 
-  it('accept a proposal whose period is locked → 409 PERIOD_LOCKED, proposal staled (F1b defense-in-depth)', async () => {
+  it('accept a proposal whose period is locked but not anchored → decided, like by hand (design 1c §4)', async () => {
     const app = await buildTestApp(false, triageClient);
     seedReviewEvent(app._db, 'ev-t11');
     const p = seedProposal(app._db, 'ev-t11');
     lockPeriod(app._db, { entityId: TEST_ENTITY_ID, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: Date.now() });
     const res = await app.inject({ method: 'POST', url: `/triage/proposals/${p.id}/accept` });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().error.code).toBe('PERIOD_LOCKED');
-    expect(getProposal(app._db, p.id)?.status).toBe('stale');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().disposition.state).toBe('deferred');
+    expect(getProposal(app._db, p.id)?.status).toBe('accepted');
   });
 
   it('run returns 409 TRIAGE_BUSY when a run is in flight', async () => {

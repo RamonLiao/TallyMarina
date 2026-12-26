@@ -10,6 +10,7 @@ import { normalizeFixture } from '../src/deps/ingestion.js';
 import { enabled, freeze, prep, exec, run, snap, anchorRows, fails } from './support/anchorFlow.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { StateError } from '../src/store/stateMachine.js';
+import { withPeriods } from './helpers/periods.js';
 
 const ENTITY = 'acme:pilot-001';
 const fakeClient = (resp: unknown): GeminiClient => ({
@@ -23,6 +24,7 @@ beforeEach(() => {
     id: ENTITY, displayName: 'A', chainObjectId: '0xchain',
     originalPackageId: '0xp',
   });
+  withPeriods(db, ENTITY);
 });
 
 // ---------------------------------------------------------------------------
@@ -86,7 +88,7 @@ describe('MONKEY: confidence NaN / out-of-range never auto-posts', () => {
 // ---------------------------------------------------------------------------
 describe('MONKEY: duplicate ingest / double-post', () => {
   it('inserting the same idempotency_key twice never doubles the ledger', () => {
-    insertEvent(db, { id: 'e1', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'e1', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     const row = { id: 'j', entityId: ENTITY, eventId: 'e1', jeJson: '{}', idempotencyKey: 'DUP', leafHash: 'h' };
     insertJournalEntry(db, row);
     insertJournalEntry(db, { ...row, id: 'j2' });
@@ -95,7 +97,7 @@ describe('MONKEY: duplicate ingest / double-post', () => {
   });
 
   it('re-classifying an already-AUTO event fails closed (no AUTO→AUTO)', () => {
-    insertEvent(db, { id: 'e2', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'e2', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(db, 'e2', {
       aiEventType: 'X', aiPurpose: 'Y', aiCounterparty: null,
       aiConfidence: 0.9, aiReasoning: 'r', nextStatus: 'AUTO',
@@ -118,7 +120,7 @@ describe('MONKEY: duplicate ingest / double-post', () => {
 // ---------------------------------------------------------------------------
 describe('MONKEY: TOCTOU concurrent insertJournalEntry', () => {
   it('concurrent inserts with the same idempotency_key → exactly one inserted, rest duplicate, no throw', async () => {
-    insertEvent(db, { id: 'e-toctou', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'e-toctou', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     const base = { entityId: ENTITY, eventId: 'e-toctou', jeJson: '{}', idempotencyKey: 'TOCTOU-KEY', leafHash: 'h0' };
 
     // better-sqlite3 is synchronous so we simulate "concurrency" by firing many
@@ -186,7 +188,7 @@ describe('MONKEY: foreign digest handed to confirmation', () => {
 // ---------------------------------------------------------------------------
 describe('MONKEY: extreme / adversarial inputs', () => {
   it('insertJournalEntry with a gigantic idempotency_key does not crash', () => {
-    insertEvent(db, { id: 'e-giant', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'e-giant', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     const bigKey = 'x'.repeat(100_000);
     const r1 = insertJournalEntry(db, { id: 'j-giant-1', entityId: ENTITY, eventId: 'e-giant', jeJson: '{}', idempotencyKey: bigKey, leafHash: 'h' });
     const r2 = insertJournalEntry(db, { id: 'j-giant-2', entityId: ENTITY, eventId: 'e-giant', jeJson: '{}', idempotencyKey: bigKey, leafHash: 'h' });
@@ -196,7 +198,8 @@ describe('MONKEY: extreme / adversarial inputs', () => {
 
   it('insertJournalEntry with unicode entityId / key does not corrupt data', () => {
     insertEntity(db, { id: 'unicode:エンティティ-001', displayName: 'U', chainObjectId: '0xu', originalPackageId: '0xp' });
-    insertEvent(db, { id: 'eu', entityId: 'unicode:エンティティ-001', rawJson: JSON.stringify({ eventTime: '2026-05-01T00:00:00Z' }) });
+    withPeriods(db, 'unicode:エンティティ-001');
+    insertEvent(db, { id: 'eu', entityId: 'unicode:エンティティ-001', rawJson: JSON.stringify({ eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     const r = insertJournalEntry(db, { id: 'ju', entityId: 'unicode:エンティティ-001', eventId: 'eu', jeJson: '{}', idempotencyKey: '🔑key', leafHash: 'h' });
     expect(r).toBe('inserted');
     expect(listJournal(db, 'unicode:エンティティ-001')).toHaveLength(1);

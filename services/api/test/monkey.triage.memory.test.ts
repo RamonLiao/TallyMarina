@@ -18,13 +18,15 @@ import { LocalMemory } from '../src/triage/memory/localMemory.js';
 import type { MemoryClient } from '../src/triage/memory/types.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { cfg } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 
 function mkDb(): Db {
   const db = openDb(':memory:');
   insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '', originalPackageId: '' });
+  withPeriods(db, E);
   return db;
 }
 
@@ -35,10 +37,10 @@ function mkDb(): Db {
  */
 function seedRulesFailedEvent(db: Db, id: string) {
   const unmappable = {
-    eventType: 'UNKNOWN_TYPE', bookId: 'b1', eventTime: '2026-04-01T00:00:00Z',
+    eventType: 'UNKNOWN_TYPE', bookId: 'b1', eventTime: '2026-06-01T00:00:00Z',
     coinType: '0x2::sui::SUI', wallet: 'wallet1', amountMinor: '1000',
   };
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(unmappable) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(unmappable) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: 'UNKNOWN_TYPE', aiPurpose: 'p', aiCounterparty: null, aiConfidence: 0.95, aiReasoning: 'r', nextStatus: 'AUTO',
   });

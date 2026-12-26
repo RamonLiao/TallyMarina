@@ -16,6 +16,7 @@ import { PKG, ORIGINAL_PKG, makeHarness, type Harness } from './support/chainHar
 import {
   E, P, sha, fails, prep, exec, run, view, chainId, enabled, twoPeople, threePeople, freeze, snap, anchorRows,
 } from './support/anchorFlow.js';
+import { markLocked, withPeriods } from './helpers/periods.js';
 
 const anchorOf = (h: Harness, id: string) => ({
   kind: 'proposeAnchor' as const, chainObjectId: chainId(h), baseSeq: h.fake.stateOf(chainId(h)).seq,
@@ -196,7 +197,7 @@ describe('C5: confirmation is bound to the chain, the hashes and the period', ()
     ['chain id of another chain', (e) => ({ ...e, chainId: normalizeAddress('0xbad') })],
     ['manifest hash', (e) => ({ ...e, manifestHash: new Uint8Array(32).fill(0xee) })],
     ['merkle root', (e) => ({ ...e, merkleRoot: new Uint8Array(32).fill(0xee) })],
-    ['period', (e) => ({ ...e, periodId: new TextEncoder().encode('2026-Q3') })],
+    ['period', (e) => ({ ...e, periodId: new TextEncoder().encode('2026-07') })],
   ];
   for (const [what, f] of cases) {
     it(`a SnapshotAnchored event with a different ${what} writes nothing (one-person proposal)`, async () => {
@@ -369,6 +370,7 @@ describe('legacy records (design §9): one-time migration', () => {
   function buildPreTask7(path: string, o: { originalPackageId?: string | null; enabledDigest?: string } = {}) {
     const db = openDb(path);
     insertEntity(db, { id: E, displayName: 'Old', chainObjectId: '0xold', originalPackageId: o.originalPackageId === undefined ? OLD_PKG : o.originalPackageId });
+    withPeriods(db, E);
     db.prepare("UPDATE entities SET cap_object_id = '0xoldcap', chain_enabled_digest = ? WHERE id = ?").run(o.enabledDigest ?? null, E);
     db.prepare(`INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
                 VALUES ('s-old', ?, ?, '{}', ?, ?, 1, 'ANCHORED', 1)`).run(E, P, sha('m:s-old'), sha('r:s-old'));
@@ -423,6 +425,7 @@ describe('legacy records (design §9): one-time migration', () => {
       const path = join(dir, 'x.db');
       let db = openDb(path);
       insertEntity(db, { id: E, displayName: 'New', chainObjectId: '0xc', originalPackageId: '0xp' });
+      withPeriods(db, E);
       db.close();
       db = openDb(path);
       expect(getEntity(db, E)!.chainObjectId).toBe('0xc');
@@ -475,7 +478,7 @@ describe('a compatible package upgrade (new call-target id, same original id) ch
     freeze(h, 's1', { seq: 1 });
     await run(h, alice, { kind: 'proposeAnchor', snapshotId: 's1' });
     h.db.prepare(`INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
-                  VALUES ('s-old', ?, '2025-Q4', '{}', ?, ?, 1, 'ANCHORED', 1)`).run(E, sha('m:s-old'), sha('r:s-old'));
+                  VALUES ('s-old', ?, '2025-12', '{}', ?, ?, 1, 'ANCHORED', 1)`).run(E, sha('m:s-old'), sha('r:s-old'));
     h.db.prepare(`INSERT INTO anchors (id, entity_id, snapshot_id, seq, link, digest, explorer_url, anchored_at, package_id)
                   VALUES ('anchor-old', ?, 's-old', 1, 'l', 'OldDigest', 'u', 'then', ?)`).run(E, '0x' + '6a'.repeat(32));
 
@@ -511,6 +514,7 @@ describe('monkey: anchoring inputs and repeats', () => {
 
   it('a snapshot whose stored hashes are not 32-byte hex is refused before sponsoring', async () => {
     const { h, alice } = await enabled();
+    markLocked(h.db, E, P);
     h.db.prepare(`INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
                   VALUES ('bad', ?, ?, '{}', 'mh', 'mr', 1, 'FROZEN', 1)`).run(E, P);
     const before = h.fake.sponsorCalls;

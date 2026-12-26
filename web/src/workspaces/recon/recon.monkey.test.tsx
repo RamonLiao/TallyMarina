@@ -28,7 +28,7 @@ describe('recon monkey', () => {
       // -750000000 @ 6dp has an integer part → whole-unit break (flat/first significant null).
       precision: { exactlyZero: false, flatToDecimal: null, firstSignificantDecimal: null, lastSignificantDecimal: 0 },
       openingMinor: '0', movementMinor: '0', computedMinor: '0', statementMinor: '750000000',
-      breakMinor: '-750000000', thresholdMinor: '100000', material: true,
+      breakMinor: '-750000000', thresholdMinor: '100000', statement: 'MOCK', material: true,
       control: { debitMinor: '0', creditMinor: '0', legs: 0 },
       provenance: { computed: 'book', statement: 'mock', chain: 'n/a' }, disposition: null,
     };

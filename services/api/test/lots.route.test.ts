@@ -12,9 +12,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const SUI = '0x2::sui::SUI';
 
 interface RawOver { [k: string]: unknown }
@@ -22,7 +23,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: '0x2::sui::SUI',
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-10T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -41,11 +42,12 @@ function payment(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase). Seed every date used below;
   // the value is irrelevant to the lot-fold assertions this file makes.
-  for (const asOf of ['2026-04-01', '2026-04-02', '2026-04-03', '2026-04-05', '2026-04-06', '2026-04-10']) {
+  for (const asOf of ['2026-06-01', '2026-06-02', '2026-06-03', '2026-06-05', '2026-06-06', '2026-06-10']) {
     insertPricePoint(app._db, {
       entityId: E, coinType: SUI, asOf, priceMinor: '100',
       quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
@@ -54,7 +56,7 @@ async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   return app;
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -62,8 +64,8 @@ function seedAuto(db: Db, id: string, raw: RawOver): void {
 }
 async function seedAndPost(app: FastifyInstance & { _db: Db }): Promise<void> {
   const db = app._db;
-  seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-  seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+  seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+  seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
   await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
 }
 
@@ -71,7 +73,7 @@ interface LotsBody {
   groups: Array<{ wallet: string; coinType: string; lots: Array<{ origin: string; costMinor: string; acquireJeId: string | null }> }>;
 }
 async function getLots(app: FastifyInstance & { _db: Db }): Promise<LotsBody> {
-  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
   expect(r.statusCode).toBe(200);
   return r.json() as LotsBody;
 }
@@ -84,7 +86,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     // so the DTO can report its scale; without a registry row decimals is null (unknown scale).
     registerTestAsset(app._db, E, '0x2::sui::SUI', 9);
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { groups: Array<{ wallet: string; coinType: string; decimals: number | null; lots: Array<Record<string, unknown>> }> };
     expect(body.groups).toHaveLength(1);
@@ -121,7 +123,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     // Persisted lot rows stay intact; only the sim replay hits a gap for this lot.
     db.prepare(`UPDATE events SET raw_json = json_remove(raw_json, '$.openingCostMinor') WHERE id = 'open1'`).run();
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as {
       simulationGaps: string[];
@@ -147,7 +149,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     expect(before).toBeTruthy();
     db.prepare(`DELETE FROM lot_movement WHERE lot_id = 'OPEN-open1'`).run();
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as {
       simulationGaps: string[];
@@ -177,7 +179,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
 
     const before = db.prepare('SELECT id, delta_qty_minor, delta_cost_minor, lot_seq FROM lot_movement ORDER BY id').all();
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { groups: Array<{ lots: Array<{ lotId: string; costMinor: string; drift: null | { recomputed: { qtyMinor: string; costMinor: string }; persisted: { qtyMinor: string; costMinor: string } } }> }> };
     const lot = body.groups[0]!.lots[0]!;
@@ -197,12 +199,12 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     // Opening lot (1000000000 qty) consumed by two payments that together exhaust it
     // exactly, in both the persisted fold and the sim replay. Neither side has anything
     // left — a lot both agree is gone must produce zero drift noise.
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z', quantityMinor: '400000000' }));
-    seedAuto(db, 'pay2', payment({ eventId: 'pay2', eventTime: '2026-04-06T00:00:00Z', quantityMinor: '600000000', txDigest: 'DIG2', eventIndex: 1 }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z', quantityMinor: '400000000' }));
+    seedAuto(db, 'pay2', payment({ eventId: 'pay2', eventTime: '2026-06-06T00:00:00Z', quantityMinor: '600000000', txDigest: 'DIG2', eventIndex: 1 }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as {
       simulationGaps: string[];
@@ -217,8 +219,9 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
   it('zero-events entity: empty groups, no 500', async () => {
     const app = await freshApp();
     insertEntity(app._db, { id: 'empty', displayName: 'Empty', chainObjectId: '0xe', originalPackageId: '0xp' });
+    withPeriods(app._db, 'empty');
     addTestMember(app._db, 'empty');
-    const r = await app.inject({ method: 'GET', url: `/entities/empty/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/empty/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     expect((r.json() as { groups: unknown[] }).groups).toEqual([]);
   });
@@ -229,9 +232,9 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
     // Receipt → derived lot; non-zero OPENING_LOT → JE-backed opening lot; zero-basis
     // OPENING_LOT → stays JE-less (Task 1+2). Distinct txDigest per event: the JE/movement
     // idempotency key derives from (txDigest, eventIndex) alone, never eventId.
-    seedAuto(db, 'r1', baseEvent({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'open1', opening({ eventId: 'open1', txDigest: 'DIG-OPEN1', eventTime: '2026-04-02T00:00:00Z' }));
-    seedAuto(db, 'open2', opening({ eventId: 'open2', txDigest: 'DIG-OPEN2', openingCostMinor: '0', eventTime: '2026-04-03T00:00:00Z' }));
+    seedAuto(db, 'r1', baseEvent({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', txDigest: 'DIG-OPEN1', eventTime: '2026-06-02T00:00:00Z' }));
+    seedAuto(db, 'open2', opening({ eventId: 'open2', txDigest: 'DIG-OPEN2', openingCostMinor: '0', eventTime: '2026-06-03T00:00:00Z' }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
 
     const body = await getLots(app);
@@ -246,7 +249,7 @@ describe('GET /entities/:id/lots (C4 Task 5)', () => {
 
   it('unknown entity → 404 (mirrors other GET routes)', async () => {
     const app = await freshApp();
-    const r = await app.inject({ method: 'GET', url: `/entities/ghost/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/ghost/lots?periodId=${P}` });
     expect(r.statusCode).toBe(404);
     expect((r.json() as { error: { code: string } }).error.code).toBe('ENTITY_NOT_FOUND');
   });

@@ -1,12 +1,13 @@
 export class ApiError extends Error {
-  constructor(public readonly statusCode: number, public readonly code: string, message: string) {
+  /** `field` names the input a form can show the message beside. */
+  constructor(public readonly statusCode: number, public readonly code: string, message: string, public readonly field?: string) {
     super(message);
     this.name = 'ApiError';
   }
 }
 
-export function toEnvelope(code: string, message: string): { error: { code: string; message: string } } {
-  return { error: { code, message } };
+export function toEnvelope(code: string, message: string, field?: string): { error: { code: string; message: string; field?: string } } {
+  return { error: { code, message, ...(field === undefined ? {} : { field }) } };
 }
 
 // Not-found errors shared by handlers and the access resolvers: a stranger probing another

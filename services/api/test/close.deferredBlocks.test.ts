@@ -21,12 +21,14 @@ import { loadReconFixture } from '../src/reconciliation/fixture.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 const EID = 'acme:pilot-001';
-const PERIOD = '2026-Q2';
+const PERIOD = '2026-06';
 
 function seedEntity(db: Db) {
   db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('acme:pilot-001','Acme','0x1','0x2','0x3')").run();
+  withPeriods(db, 'acme:pilot-001');
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
@@ -41,7 +43,7 @@ function lockPeriod(db: Db) {
 
 /** Put every fixture row into `state`. With no JEs posted, all four rows are material breaks. */
 function disposeAllBreaks(db: Db, state: 'deferred' | 'resolved' | 'dismissed') {
-  for (const row of loadReconFixture(EID)) {
+  for (const row of loadReconFixture(EID, PERIOD)) {
     applyReconDisposition(db, {
       entityId: EID, periodId: PERIOD, wallet: row.wallet, coinType: row.coinType,
       to: state, reasonCode: 'error', reasonNote: null, decidedBy: 'test', now: 1,
@@ -102,7 +104,7 @@ describe('monkey: a corrupted disposition state must not open the gate', () => {
     // actually come from — the DB has no CHECK constraint on `state`, so a bad migration, a manual
     // UPDATE, or a future enum value reaches blocksClose as a plain string. If the predicate were a
     // deny-list, every one of those would silently clear the close gate and get anchored on-chain.
-    const row = loadReconFixture(EID)[0]!;
+    const row = loadReconFixture(EID, PERIOD)[0]!;
     db.prepare(
       `INSERT INTO recon_break_disposition (entity_id, period_id, wallet, coin_type, state, reason_code, reason_note, decided_by, decided_at)
        VALUES (?, ?, ?, ?, 'escalated', 'error', NULL, 'corrupt', 1)`,
@@ -115,7 +117,7 @@ describe('monkey: a corrupted disposition state must not open the gate', () => {
   it('an empty-string state blocks close', () => {
     // `Number('')===0`-class bug, disposition edition: '' is falsy and would slip through any
     // truthiness-based check.
-    const row = loadReconFixture(EID)[0]!;
+    const row = loadReconFixture(EID, PERIOD)[0]!;
     db.prepare(
       `INSERT INTO recon_break_disposition (entity_id, period_id, wallet, coin_type, state, reason_code, reason_note, decided_by, decided_at)
        VALUES (?, ?, ?, ?, '', 'error', NULL, 'corrupt', 1)`,
@@ -143,7 +145,7 @@ describe('freeze gate honours deferred', () => {
 
   it('close-readiness counts deferred breaks as blocking', async () => {
     disposeAllBreaks(db, 'deferred');
-    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness` });
+    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06` });
     expect(res.json().recon.blocking).toBeGreaterThan(0);
     expect(res.json().closeable).toBe(false);
   });
@@ -153,13 +155,13 @@ describe('freeze gate honours deferred', () => {
   // probe that disagrees with the gate it probes is worse than having no probe.
   it('close-readiness counts a deferred blocking exception as blocking', async () => {
     disposeAllBreaks(db, 'resolved'); // clear the recon half so only the exception can block
-    insertEvent(db, { id: 'ev-deferred', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'ev-deferred', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(db, 'ev-deferred', {
       aiEventType: 'X', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
     }); // → a CLASSIFY_REVIEW exception, which is in BLOCKING_CATEGORIES
 
-    const open = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness` });
+    const open = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06` });
     expect(open.json().exceptions.blocking).toBe(1); // guard: the exception really is blocking
 
     applyDisposition(db, {
@@ -167,7 +169,7 @@ describe('freeze gate honours deferred', () => {
       reasonCode: 'PENDING_DOC', decidedBy: 'test', now: 1,
     });
 
-    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness` });
+    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06` });
     expect(res.json().exceptions.blocking).toBe(1);
     expect(res.json().closeable).toBe(false);
   });
@@ -175,7 +177,7 @@ describe('freeze gate honours deferred', () => {
   it('close-readiness reports closeable once the blocking exception is genuinely resolved', async () => {
     // The other side of the guard: blocksClose must not over-block, or the gate is unpassable.
     disposeAllBreaks(db, 'resolved');
-    insertEvent(db, { id: 'ev-resolved', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'ev-resolved', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(db, 'ev-resolved', {
       aiEventType: 'X', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
@@ -185,7 +187,7 @@ describe('freeze gate honours deferred', () => {
       reasonCode: 'PENDING_DOC', decidedBy: 'test', now: 1,
     });
 
-    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness` });
+    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06` });
     expect(res.json().exceptions.blocking).toBe(0);
     expect(res.json().closeable).toBe(true);
   });

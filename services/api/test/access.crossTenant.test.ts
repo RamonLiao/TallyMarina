@@ -14,14 +14,15 @@ import { collectBreaks } from '../src/reconciliation/collect.js';
 import type { Db } from '../src/store/db.js';
 import { insertSnapshot, getSnapshot } from '../src/store/snapshotStore.js';
 import { listAnchors } from '../src/store/anchorStore.js';
-import { hasAnchoredSnapshot } from '../src/store/snapshotStore.js';
+import { isAnchoredMonth } from '../src/store/snapshotStore.js';
+import { markLocked, withPeriods } from './helpers/periods.js';
 
 // Company EB (= the fixture entity, so it has events, exceptions and recon breaks) belongs to B.
 // Stranger A belongs only to EA. Everything A tries against EB must look exactly like "no such id",
 // and EB's data must not move by a single byte.
 const EB = TEST_ENTITY_ID;
 const EA = 'co-a';
-const P = '2026-Q2';
+const P = '2026-06';
 
 type App = Awaited<ReturnType<typeof buildTestApp>>;
 type Ids = { entity: string; event: string; exception: string; proposal: string; breakId: string };
@@ -29,18 +30,18 @@ type Req = { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; p
 type Case = { name: string; resolver: string; kind: 'read' | 'write'; req: (i: Ids) => Req };
 
 const q = encodeURIComponent;
-const decision = { state: 'resolved', reasonCode: 'PENDING_DOC' };
+const decision = { state: 'resolved', reasonCode: 'PENDING_DOC', periodId: '2026-06' };
 const CASES: Case[] = [
   // fromParam
   { name: 'GET /entities/:id/journal', resolver: 'param', kind: 'read', req: (i) => ({ method: 'GET', url: `/entities/${q(i.entity)}/journal` }) },
   { name: 'GET /entities/:id/events', resolver: 'param', kind: 'read', req: (i) => ({ method: 'GET', url: `/entities/${q(i.entity)}/events` }) },
   { name: 'GET /onboarding/:id', resolver: 'param', kind: 'read', req: (i) => ({ method: 'GET', url: `/onboarding/${q(i.entity)}` }) },
-  { name: 'GET /entities/:id/reconciliation', resolver: 'param', kind: 'read', req: (i) => ({ method: 'GET', url: `/entities/${q(i.entity)}/reconciliation` }) },
+  { name: 'GET /entities/:id/reconciliation?periodId=2026-06', resolver: 'param', kind: 'read', req: (i) => ({ method: 'GET', url: `/entities/${q(i.entity)}/reconciliation?periodId=2026-06` }) },
   { name: 'POST /entities/:id/ingest', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/ingest` }) },
   { name: 'POST /entities/:id/period/lock', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/period/lock`, payload: { periodId: P } }) },
   { name: 'POST /entities/:id/prices', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/prices`, payload: { coinType: '0x2::sui::SUI', asOf: '2026-06-03', price: '1.00' } }) },
   { name: 'POST /entities/:id/onboarding/challenge', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/onboarding/challenge`, payload: { wallet: '0xabc' } }) },
-  { name: 'POST /entities/:id/recon-breaks/:breakId/disposition', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/recon-breaks/${q(i.breakId)}/disposition`, payload: { state: 'dismissed', reasonCode: 'error' } }) },
+  { name: 'POST /entities/:id/recon-breaks/:breakId/disposition', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/recon-breaks/${q(i.breakId)}/disposition`, payload: { state: 'dismissed', reasonCode: 'error', periodId: '2026-06' } }) },
   { name: 'POST /entities/:id/triage/run', resolver: 'param', kind: 'write', req: (i) => ({ method: 'POST', url: `/entities/${q(i.entity)}/triage/run`, payload: { periodId: P } }) },
   // fromEventParam
   { name: 'POST /reviews/:eventId/copilot', resolver: 'event', kind: 'read', req: (i) => ({ method: 'POST', url: `/reviews/${q(i.event)}/copilot` }) },
@@ -85,6 +86,7 @@ beforeEach(async () => {
   A = await loginAs(app, { email: 'a@a.test' });
   B = await loginAs(app, { email: 'b@b.test' });
   insertEntity(app._db, { id: EA, displayName: 'Company A', chainObjectId: '0xa1', originalPackageId: '0xa3' });
+  withPeriods(app._db, EA);
   addTestMember(app._db, EA, A.accountId);
   addTestMember(app._db, EB, B.accountId);
 
@@ -193,7 +195,7 @@ describe('cross-tenant isolation', () => {
     for (const req of [
       { method: 'GET', url: '/policy/active' }, { method: 'GET', url: '/policy/history' },
       { method: 'PATCH', url: '/policy/policy-set', payload: {} }, { method: 'PUT', url: '/policy/coa-mapping', payload: {} },
-      { method: 'POST', url: '/exceptions/not-an-exception-id/disposition', payload: {} },
+      { method: 'POST', url: '/exceptions/not-an-exception-id/disposition', payload: {periodId: '2026-06'} },
       { method: 'POST', url: '/triage/proposals/0x10/accept' }, { method: 'GET', url: '/entities/no-such-co/journal' },
     ] as const) {
       const r = await app.rawInject(req);
@@ -206,7 +208,7 @@ describe('cross-tenant isolation', () => {
     for (const req of [
       { method: 'GET', url: '/policy/active' }, { method: 'GET', url: '/policy/history' },
       { method: 'PATCH', url: '/policy/policy-set', payload: {} }, { method: 'PUT', url: '/policy/coa-mapping', payload: {} },
-      { method: 'POST', url: '/exceptions/not-an-exception-id/disposition', payload: {} },
+      { method: 'POST', url: '/exceptions/not-an-exception-id/disposition', payload: {periodId: '2026-06'} },
     ] as const) {
       const r = await app.rawInject({ ...req, headers: h });
       expect([req.method, req.url, r.statusCode, r.json().error.code]).toEqual([req.method, req.url, 400, 'VALIDATION']);
@@ -229,7 +231,9 @@ describe('cross-tenant isolation: foreign object id on own path', () => {
     ({ app: a, fake } = await buildChainApp());
     CA = await createCompany(a, 'A');
     insertEntity(a._db, { id: CB, displayName: 'B', chainObjectId: null, originalPackageId: null }); // the session is not a member
+    withPeriods(a._db, CB);
     for (const e of [CA, CB]) {
+      markLocked(a._db, e, P);
       insertSnapshot(a._db, { id: snapId(e), entityId: e, periodId: P, manifestJson: '{}', manifestHash: HASH, merkleRoot: ROOT, leafCount: 1, supersedesSeq: 0, seq: 1 });
     }
     const created = await a.inject({ method: 'POST', url: `/entities/${CA}/chain/tx`, payload: { sender: a.session.signer.address, intent: { kind: 'createChain' } } });
@@ -253,7 +257,7 @@ describe('cross-tenant isolation: foreign object id on own path', () => {
     expect(fake.sponsorCalls).toBe(sponsored);
     // nothing of EB moved, nothing under EA points at EB's snapshot
     expect(getSnapshot(a._db, snapId(CB))!.status).toBe('FROZEN');
-    expect(hasAnchoredSnapshot(a._db, CB)).toBe(false);
+    expect(isAnchoredMonth(a._db, CB, P)).toBe(false);
     expect(listAnchors(a._db, CA).filter((r) => r.snapshotId === snapId(CB))).toEqual([]);
     expect(entityContentHash(a._db, CB)).toEqual(before);
   });

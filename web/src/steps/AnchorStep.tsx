@@ -21,7 +21,10 @@ import { shortHash } from '../lib/shortId';
 import '../workspaces/settings/settings.css';
 import './anchorStep.css';
 
-function describeFreezeError(e: unknown): string {
+function describeFreezeError(e: unknown, periodId: string): string {
+  if (e instanceof ApiClientError && e.code === 'EMPTY_SNAPSHOT') {
+    return `${periodId} has no entries, so there is nothing to anchor. This does not hold up the next month.`;
+  }
   if (e instanceof ApiClientError && e.code === 'PERIOD_NOT_LOCKED') return 'Lock the period before freezing a snapshot.';
   return (e instanceof Error && e.message) || 'The snapshot could not be frozen. Try again.';
 }
@@ -81,7 +84,7 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
   const action = useChainAction(entityId);
   const hold = useSubmittedHold(entityId);
   const { credential, status, available } = useSigningCredential();
-  const { data: journal } = useJournal(entity?.id);
+  const { data: journal } = useJournal(entity?.id, periodId);
   const firstIdempotencyKey = journal?.[0]?.idempotencyKey;
   const { data: anchorData } = useAnchors(entity?.id, firstIdempotencyKey);
 
@@ -433,7 +436,7 @@ function AnchorStepFor({ anchorStaleness }: AnchorStepProps) {
         {snap.isPending ? 'Freezing…' : freezeLabel}
       </button>
       {/* The step can be reached before the period is locked; a refused freeze must say why. */}
-      {snap.isError && <p className="st-error" role="alert">{describeFreezeError(snap.error)}</p>}
+      {snap.isError && <p className="st-error" role="alert">{describeFreezeError(snap.error, periodId)}</p>}
     </>
   );
 

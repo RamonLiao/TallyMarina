@@ -7,7 +7,30 @@ CREATE TABLE IF NOT EXISTS entities (
   chain_enabled_by TEXT,
   chain_enabled_at TEXT,
   chain_enabled_digest TEXT,
-  unrecorded_anchors INTEGER NOT NULL DEFAULT 0
+  unrecorded_anchors INTEGER NOT NULL DEFAULT 0,
+  -- 1c §6 period settings. first_period stays NULL only for rows written without them; reading settings then throws.
+  timezone TEXT NOT NULL DEFAULT 'Asia/Taipei',
+  first_period TEXT,
+  fiscal_year_start_month INTEGER NOT NULL DEFAULT 1 CHECK (fiscal_year_start_month BETWEEN 1 AND 12)
+);
+-- 1c §5: one row per company per month. Dates are local (inclusive); instants are UTC (end excluded).
+CREATE TABLE IF NOT EXISTS accounting_period (
+  entity_id  TEXT NOT NULL REFERENCES entities(id),
+  period_id  TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date   TEXT NOT NULL,
+  start_at   TEXT NOT NULL,
+  end_at     TEXT NOT NULL,
+  PRIMARY KEY (entity_id, period_id)
+);
+-- Append-only: who changed a company's period settings, from what, to what.
+CREATE TABLE IF NOT EXISTS period_settings_log (
+  seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_id TEXT NOT NULL REFERENCES entities(id),
+  before    TEXT NOT NULL,
+  after     TEXT NOT NULL,
+  actor     TEXT NOT NULL,
+  at        TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
@@ -17,7 +40,8 @@ CREATE TABLE IF NOT EXISTS events (
   ai_confidence REAL, ai_reasoning TEXT,
   final_event_type TEXT, final_purpose TEXT,
   status TEXT NOT NULL,
-  period_id TEXT
+  period_id TEXT,
+  event_time_original TEXT  -- eventTime as it arrived; raw_json carries it in UTC
 );
 CREATE TABLE IF NOT EXISTS journal_entries (
   id TEXT PRIMARY KEY,
@@ -137,6 +161,7 @@ CREATE TABLE IF NOT EXISTS period_lock (
   approved_by             TEXT,
   reopen_separation       TEXT,
   reopen_request_id       TEXT,
+  policy_version          INTEGER, -- policy_sets.version in force at the lock; the month's reports keep using it
   PRIMARY KEY (entity_id, period_id)
 );
 CREATE TABLE IF NOT EXISTS onboarding_challenge (
@@ -211,7 +236,7 @@ CREATE TABLE IF NOT EXISTS lot_movement (
   event_id TEXT NOT NULL REFERENCES events(id),
   je_id TEXT REFERENCES journal_entries(id),      -- NULL for zero-basis OPENING_LOT (no JE) and pre-feature legacy rows; non-zero OPENING_LOT does get a JE
   lot_id TEXT NOT NULL,
-  lot_seq TEXT NOT NULL,                          -- sortable FIFO key: '<eventTime>|<eventId>' (lot_id is NOT chronological)
+  lot_seq TEXT NOT NULL,                          -- sortable FIFO key: '<eventTime>|<eventId>', then '#<n>' from the event's 2nd arriving lot on (lot_id is NOT chronological)
   period_id TEXT NOT NULL,
   coin_type TEXT NOT NULL,
   wallet TEXT NOT NULL,
@@ -222,15 +247,6 @@ CREATE TABLE IF NOT EXISTS lot_movement (
   idempotency_key TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS idx_lot_movement_pool ON lot_movement (entity_id, wallet, coin_type);
-CREATE TABLE IF NOT EXISTS migration_override_log (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  snapshot_id TEXT NOT NULL,
-  old_root TEXT NOT NULL,
-  recomputed_root TEXT NOT NULL,
-  operator TEXT NOT NULL,
-  accepted_at TEXT NOT NULL,
-  justification TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS asset_registry (
   entity_id            TEXT NOT NULL REFERENCES entities(id),
   coin_type            TEXT NOT NULL,
@@ -336,14 +352,14 @@ CREATE TABLE IF NOT EXISTS lot_valuation (
   prior_carrying_minor TEXT NOT NULL,
   current_value_minor TEXT NOT NULL,
   delta_minor         TEXT NOT NULL,
-  -- DISPOSAL_RELEASE only: the P&L-booked share of delta_minor being released (negative,
-  -- equals the JE's UNREALIZED_*_RECLASS amount negated). NULL on every other reason, and on
+  -- DISPOSAL_RELEASE: the P&L-booked share of delta_minor being released (negative,
+  -- equals the JE's UNREALIZED_*_RECLASS amount negated). TRANSFER_IN: the same with the opposite sign. NULL on every other reason, and on
   -- legacy release rows written before this column existed (read path falls back to a
   -- proportional attribution for those).
   pnl_delta_minor     TEXT,
   price_point_id      TEXT REFERENCES price_points(id),
   je_id               TEXT REFERENCES journal_entries(id),
-  reason              TEXT NOT NULL,             -- REVALUE | IMPAIR | REVERSE | OPENING_FV | DISPOSAL_RELEASE
+  reason              TEXT NOT NULL,             -- REVALUE | IMPAIR | REVERSE | OPENING_FV | DISPOSAL_RELEASE | TRANSFER_IN
   policy_set_version  TEXT NOT NULL,
   superseded_by        TEXT REFERENCES revaluation_run(id),
   created_at          TEXT NOT NULL
@@ -407,7 +423,9 @@ CREATE TABLE IF NOT EXISTS chain_tx (
   status TEXT NOT NULL CHECK (status IN ('AWAITING_SIGNATURE','SUBMITTED','SUCCEEDED','ABORTED','NOT_LANDED')),
   abort_code TEXT,
   created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  can_anchor INTEGER,  -- 1 = landing can put a snapshot on chain, 0 = it cannot, NULL = prepared before this was recorded
+  snapshot_id TEXT     -- the snapshot it can anchor, resolved when it was prepared; NULL unless can_anchor = 1
 );
 CREATE INDEX IF NOT EXISTS chain_tx_entity ON chain_tx(entity_id, created_at);
 CREATE INDEX IF NOT EXISTS chain_tx_account ON chain_tx(account_id, created_at);

@@ -25,9 +25,11 @@ import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { buildCockpit, type Light } from '../src/periodLock/cockpit.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
+import { lockThrough, withPeriods } from './helpers/periods.js';
+import { insertPricePoint } from '../src/store/pricePointStore.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const ASOF = '2026-06-30';
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
@@ -37,7 +39,7 @@ function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '500000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -47,13 +49,14 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 9);
   return app;
 }
 
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -131,7 +134,7 @@ describe('cockpit revaluation light (Task 7)', () => {
     seedAuto(app._db, 'open-usdc', opening({
       eventId: 'open-usdc', coinType: '0xbeef::usdc::USDC', assetDecimals: 6,
       quantityMinor: '2000000', openingCostMinor: '200000',
-      txDigest: 'DIGUSDC', eventTime: '2026-04-02T00:00:00Z',
+      txDigest: 'DIGUSDC', eventTime: '2026-06-02T00:00:00Z',
     }));
     await runRules(app);
 
@@ -176,7 +179,7 @@ describe('cockpit revaluation light (Task 7)', () => {
     // Same coin, same price already on file — only the lot set grows.
     seedAuto(app._db, 'open-sui-2', opening({
       eventId: 'open-sui-2', quantityMinor: '2000000000', openingCostMinor: '1000000',
-      txDigest: 'DIG2', eventTime: '2026-04-03T00:00:00Z',
+      txDigest: 'DIG2', eventTime: '2026-06-03T00:00:00Z',
     }));
     await runRules(app);
 
@@ -216,7 +219,7 @@ describe('cockpit revaluation light (Task 7)', () => {
     // Stale it via a same-coin new lot (mirrors the linchpin case above).
     seedAuto(app._db, 'open-sui-2', opening({
       eventId: 'open-sui-2', quantityMinor: '2000000000', openingCostMinor: '1000000',
-      txDigest: 'DIG2', eventTime: '2026-04-03T00:00:00Z',
+      txDigest: 'DIG2', eventTime: '2026-06-03T00:00:00Z',
     }));
     await runRules(app);
     expect(revaluationLightOf(app._db).status).toBe('stale');
@@ -229,44 +232,47 @@ describe('cockpit revaluation light (Task 7)', () => {
   });
 
   // External review (should-fix): PERIOD_CUTOFFS used to be a hard-coded table with only
-  // 2026-Q2 in it, so periodCutoff('2026-Q3') threw and this catch block turned it into a
+  // 2026-06 in it, so periodCutoff('2026-07') threw and this catch block turned it into a
   // permanently-red light with no way to ever go green (not even "no run yet" red — a
   // swallowed-exception red, indistinguishable from a real one). Now that periodCutoff is a
-  // pure quarter computation, a period with no run yet reds for the LEGITIMATE reason (no
-  // run on record), same as the Q2 case above, not because the light's own lookup threw.
+  // month looked up in the period table, a period with no run yet reds for the LEGITIMATE reason (no
+  // run on record), same as the June case above, not because the light's own lookup threw.
   //
   // External re-review (F1): the version of this test that only checked the "no run yet" red
   // was tautological — a swallowed periodCutoff throw ALSO reds (same status/real/label), so
   // old and new code were indistinguishable here and this test could never catch a regression
-  // back to the hard-coded table. It is strengthened below to actually drive a full 2026-Q3
-  // revaluation run (seed a Q3-dated lot, run-rules, post a Q3 cut-off price, run revaluation)
-  // and assert the light reaches green. That is only reachable if periodCutoff('2026-Q3')
+  // back to the hard-coded table. It is strengthened below to actually drive a full 2026-07
+  // revaluation run (seed a JUL-dated lot, run-rules, post a JUL cut-off price, run revaluation)
+  // and assert the light reaches green. That is only reachable if periodCutoff('2026-07')
   // resolves to a real date instead of throwing — under the old hard-coded table this run would
   // 500 out of run-rules/revaluation-run (or the light's own catch would swallow it back to a
   // throw-red), so the light could never leave red. See the mutation-test note in the PR/commit
   // for direct before/after evidence of this test actually going red on the old code.
-  it('a non-Q2 period with no run reds for "no run yet", then a real Q3 run drives it to green', async () => {
+  it('a non-June period with no run reds for "no run yet", then a real JUL run drives it to green', async () => {
     const app = await freshApp();
-    const Q3 = '2026-Q3';
+    const JUL = '2026-07';
 
-    const before = buildCockpit(app._db, E, Q3, 0.7).lights.find((l) => l.key === 'revaluation')!;
+    lockThrough(app._db, E, P);
+    // Seed a lot dated inside JUL (not June) so run-rules attributes it to periodId '2026-07'. Bought, not an
+    // opening lot: those exist only in the first month. The price is stored under the event's own spelling of the coin,
+    // which is what posting matches.
+    insertPricePoint(app._db, { entityId: E, coinType: SUI, asOf: '2026-07-01', priceMinor: '500000', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2' });
+    seedAuto(app._db, 'buy-sui-q3', opening({
+      eventId: 'buy-sui-q3', eventType: 'DIGITAL_ASSET_RECEIPT', economicPurpose: 'RECEIVABLE_SETTLEMENT', openingCostMinor: undefined, txDigest: 'DIGQ3', eventTime: '2026-07-01T00:00:00Z',
+    }));
+    const rulesR = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: JUL } });
+    expect(rulesR.statusCode).toBe(200);
+    expect(rulesR.json()).toMatchObject({ posted: 1 }); // there is a holding to revalue
+    const before = buildCockpit(app._db, E, JUL, 0.7).lights.find((l) => l.key === 'revaluation')!;
     expect(before.status).toBe('red');
     expect(before.real).toBe(true);
     expect(before.label).toBe('Revaluation');
 
-    // Seed a lot dated inside Q3 (not Q2) so run-rules attributes it to periodId '2026-Q3' via
-    // deriveEventPeriod/periodOf — a pure calendar computation independent of the price-point
-    // cutoff table under test.
-    seedAuto(app._db, 'open-sui-q3', opening({
-      eventId: 'open-sui-q3', txDigest: 'DIGQ3', eventTime: '2026-07-01T00:00:00Z',
-    }));
-    const rulesR = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: Q3 } });
-    expect(rulesR.statusCode).toBe(200);
-    await postPriceAt(app, SUI, '2026-09-30', '5000.00'); // Q3 cut-off date
-    const revalR = await app.inject({ method: 'POST', url: `/entities/${E}/revaluation/run`, payload: { periodId: Q3 } });
+    await postPriceAt(app, SUI, '2026-07-31', '5000.00'); // JUL cut-off date
+    const revalR = await app.inject({ method: 'POST', url: `/entities/${E}/revaluation/run`, payload: { periodId: JUL } });
     expect(revalR.statusCode).toBe(201);
 
-    const after = buildCockpit(app._db, E, Q3, 0.7).lights.find((l) => l.key === 'revaluation')!;
+    const after = buildCockpit(app._db, E, JUL, 0.7).lights.find((l) => l.key === 'revaluation')!;
     expect(after.status).toBe('green');
   });
 });

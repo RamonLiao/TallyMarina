@@ -30,9 +30,10 @@ import { buildCockpit } from '../src/periodLock/cockpit.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 const EID = 'acme:pilot-001';
-const PERIOD = '2026-Q2';
+const PERIOD = '2026-06';
 
 // The four assets acme:pilot-001's recon fixture actually references. NOT five: 0xface::tok::TOK
 // belongs to opening-lot-recon-test:entity, a different entity, and must never appear here.
@@ -47,6 +48,7 @@ function freshDb(): Db {
   const db = openDb(join(dir, 'test.db'));
   db.prepare(`INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id)
               VALUES ('acme:pilot-001','ACME','0xc','0xcap','0xpkg')`).run();
+  withPeriods(db, 'acme:pilot-001');
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
@@ -69,7 +71,7 @@ function lockPeriod(db: Db): void {
 // registry half is tested in isolation — and doubles as the orthogonality assertion at the route
 // level: a dismissed break at an unknown scale must STILL block.
 function dismissAllBreaks(db: Db): void {
-  for (const row of loadReconFixture(EID)) {
+  for (const row of loadReconFixture(EID, PERIOD)) {
     applyReconDisposition(db, {
       entityId: EID, periodId: PERIOD, wallet: row.wallet, coinType: row.coinType,
       to: 'dismissed', reasonCode: 'error', reasonNote: null, decidedBy: 'test', now: 1,
@@ -110,7 +112,7 @@ describe('unregisteredAssetBlockers', () => {
     // mutation would actually find this disposition and (wrongly) filter the asset out.
     const db = freshDb();
     db.prepare(`INSERT INTO recon_break_disposition (entity_id, period_id, wallet, coin_type, state, reason_code, reason_note, decided_by, decided_at)
-                VALUES ('acme:pilot-001','2026-Q2','0xacmeTreasury','0xbeef::usdc::USDC','dismissed','fee',NULL,'a',1)`).run();
+                VALUES ('acme:pilot-001','2026-06','0xacmeTreasury','0xbeef::usdc::USDC','dismissed','fee',NULL,'a',1)`).run();
     expect(unregisteredAssetBlockers(db, EID, PERIOD).some((b) => b.coinType.includes('usdc'))).toBe(true);
   });
 });
@@ -123,7 +125,7 @@ describe('close-readiness registry gate (call site 2)', () => {
     const db = freshDb();
     dismissAllBreaks(db);
     const app = await buildApp(db);
-    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness` });
+    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06` });
     const body = res.json();
     expect(body.recon.blocking).toBe(0);      // guard: the recon half really is clear
     expect(body.registry.blocking).toBe(4);
@@ -136,7 +138,7 @@ describe('close-readiness registry gate (call site 2)', () => {
     registerAll(db);
     dismissAllBreaks(db);
     const app = await buildApp(db);
-    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness` });
+    const res = await app.inject({ method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06` });
     const body = res.json();
     expect(body.registry.blocking).toBe(0);
     expect(body.closeable).toBe(true);
@@ -164,13 +166,13 @@ describe('reconDTO registry tally (call site 4)', () => {
   it('summary.unregistered counts unregistered assets and drops to 0 once registered', async () => {
     const db = freshDb();
     const app = await buildApp(db);
-    const before = await app.inject({ method: 'GET', url: `/entities/${EID}/reconciliation` });
+    const before = await app.inject({ method: 'GET', url: `/entities/${EID}/reconciliation?periodId=2026-06` });
     expect(before.json().summary.unregistered).toBe(4);
     await app.close();
 
     registerAll(db);
     const app2 = await buildApp(db);
-    const after = await app2.inject({ method: 'GET', url: `/entities/${EID}/reconciliation` });
+    const after = await app2.inject({ method: 'GET', url: `/entities/${EID}/reconciliation?periodId=2026-06` });
     expect(after.json().summary.unregistered).toBe(0);
     await app2.close();
   });

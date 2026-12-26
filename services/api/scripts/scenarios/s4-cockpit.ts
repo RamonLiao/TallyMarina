@@ -6,7 +6,7 @@ export async function run(): Promise<void> {
   const hasSigner = !!process.env.SUI_PK;
   const { app, db, cfg } = await buildApp();
   const entity = encodeURIComponent(cfg.entityId);
-  const periodId = '2026-Q2';
+  const periodId = '2026-06'; // the seeded company's first month
 
   // ── Step 1: Run pipeline so all non-recon lights can reach green ──
   await runPipeline(db, cfg, stubClassify, { periodId });

@@ -11,8 +11,8 @@
  *   tie-out will disagree. Silently trusting the recomputed number would hide that the signed-off
  *   evidence no longer matches reality; silently trusting the frozen light would hide a real
  *   current imbalance. Both are wrong — the endpoint must surface the disagreement instead.
- * - the malformed-periodId monkey test locks in that this is a 400, not a 500: periodCutoff
- *   throws a bare Error on bad input, and an unhandled route throw becomes an ugly 500 leak.
+ * - the malformed-periodId monkey test locks in that this is a 404, not a 500: an unknown
+ *   month is bad input, not a server fault.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -22,7 +22,7 @@ import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import type { Db } from '../src/store/db.js';
 
-const P = '2026-Q2';
+const P = '2026-06';
 
 const RECON_BREAKS = [
   '0xacmeTreasury|0x2::sui::SUI',
@@ -69,7 +69,7 @@ describe('GET /entities/:id/trial-balance', () => {
   });
 
   it('200: rows + tieOut + meta (standard/policySetVersion/periodStatus/generatedAt all present)', async () => {
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(Array.isArray(body.rows)).toBe(true);
@@ -88,19 +88,19 @@ describe('GET /entities/:id/trial-balance', () => {
   });
 
   it('404: unknown entity', async () => {
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/nope/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/nope/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(404);
   });
 
   it('OPEN period: drift=null', async () => {
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     expect(r.json().drift).toBeNull();
   });
 
   it('LOCKED period, ledger untouched: drift=null', async () => {
     await lockPeriod(ctx);
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.meta.periodStatus).toBe('LOCKED');
@@ -121,7 +121,7 @@ describe('GET /entities/:id/trial-balance', () => {
        VALUES ('drift-je', ?, 'drift-ev', ?, 'idem-drift', 'hash-drift', ?)`,
     ).run(TEST_ENTITY_ID, jeJson, P);
 
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.tieOut.balanced).toBe(false);
@@ -164,7 +164,7 @@ describe('GET /entities/:id/trial-balance', () => {
     ctx.db.prepare('UPDATE journal_entries SET je_json = ? WHERE id = ?').run(JSON.stringify(jeASwapped), 'swap-je-a');
     ctx.db.prepare('UPDATE journal_entries SET je_json = ? WHERE id = ?').run(JSON.stringify(jeBSwapped), 'swap-je-b');
 
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     // Aggregate tie-out still balances — this is exactly the case a tieOut-only re-check misses.
@@ -174,7 +174,7 @@ describe('GET /entities/:id/trial-balance', () => {
   });
 
   it('Fix 3: raw-INSERT NULL period_id JE -> /trial-balance 200 + balanced=false + failures 含該 je id (was 500)', async () => {
-    // Legacy nullable period_id: previously periodCutoff(NULL) threw straight out of
+    // Legacy nullable period_id: placing it used to throw straight out of
     // buildTrialBalance → the read endpoint 500'd. Now that JE is excluded from the fold and
     // recorded as a failure, so the report renders 200 with balanced=false (auditor sees it).
     ctx.db.prepare(
@@ -189,7 +189,7 @@ describe('GET /entities/:id/trial-balance', () => {
        VALUES ('np-je', ?, 'np-ev', ?, 'idem-np', 'hash-np', NULL)`,
     ).run(TEST_ENTITY_ID, jeJson);
 
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.tieOut.balanced).toBe(false);
@@ -213,7 +213,7 @@ describe('GET /entities/:id/trial-balance', () => {
        VALUES ('np-je2', ?, 'np-ev2', ?, 'idem-np2', 'hash-np2', NULL)`,
     ).run(TEST_ENTITY_ID, jeJson);
 
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     expect(r.json().tbTie.ok).toBe(false);
   });
@@ -230,7 +230,7 @@ describe('GET /entities/:id/trial-balance', () => {
     expect(patchR.statusCode).toBe(200);
     await lockPeriod(ctx);
 
-    const clean = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${P}` });
+    const clean = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${P}&to=${P}` });
     expect(clean.json().meta.periodStatus).toBe('LOCKED');
     expect(clean.json().drift).toBeNull(); // locked green, ledger untouched
 
@@ -251,8 +251,8 @@ describe('GET /entities/:id/trial-balance', () => {
     ).run(TEST_ENTITY_ID, lv.lot_id, lv.period_id, lv.run_id, lv.basis, lv.qty_minor,
       lv.prior_carrying_minor, lv.current_value_minor, lv.policy_set_version, new Date().toISOString());
 
-    const tbR = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
-    const rfR = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${P}` });
+    const tbR = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
+    const rfR = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${P}&to=${P}` });
     expect(tbR.statusCode).toBe(200);
     expect(rfR.statusCode).toBe(200);
     for (const body of [tbR.json(), rfR.json()]) {
@@ -263,11 +263,11 @@ describe('GET /entities/:id/trial-balance', () => {
     }
   });
 
-  it('monkey: malformed periodId -> 400 INVALID_PERIOD (not 500)', async () => {
+  it('monkey: malformed periodId -> 404 PERIOD_NOT_FOUND (not 500)', async () => {
     for (const bad of ['2026-13', 'garbage']) {
-      const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${bad}` });
-      expect(r.statusCode).toBe(400);
-      expect(r.json().error.code).toBe('INVALID_PERIOD');
+      const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${bad}&to=${bad}` });
+      expect(r.statusCode).toBe(404);
+      expect(r.json().error.code).toBe('PERIOD_NOT_FOUND');
     }
   });
 
@@ -286,7 +286,7 @@ describe('GET /entities/:id/trial-balance', () => {
        VALUES ('corrupt-je', ?, 'corrupt-ev', ?, 'idem-corrupt', 'hash-corrupt', ?)`,
     ).run(TEST_ENTITY_ID, badJeJson, P);
 
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/trial-balance?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(500);
     expect(r.json().error.code).toBe('INTERNAL'); // deterministic fallback code (routes.ts global handler), not INVALID_PERIOD
   });
@@ -306,7 +306,7 @@ describe('GET /entities/:id/roll-forward', () => {
       payload: { entity: TEST_ENTITY_ID, actor: 'cpa', reason: 'adopt ASU 2023-08', changes: { accountingStandard: 'US_GAAP', asu202308Applies: {} } },
     });
     expect(patchR.statusCode).toBe(200);
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.notApplicable).toBe(false);
@@ -316,7 +316,7 @@ describe('GET /entities/:id/roll-forward', () => {
   });
 
   it('200: IFRS track notApplicable + meta', async () => {
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.notApplicable).toBe(true);
@@ -330,15 +330,15 @@ describe('GET /entities/:id/roll-forward', () => {
   });
 
   it('404: unknown entity', async () => {
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/nope/roll-forward?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/nope/roll-forward?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(404);
   });
 
-  it('monkey: malformed periodId -> 400 INVALID_PERIOD (not 500), even on the IFRS early-return track', async () => {
+  it('monkey: malformed periodId -> 404 PERIOD_NOT_FOUND (not 500), even on the IFRS early-return track', async () => {
     for (const bad of ['2026-13', 'garbage']) {
-      const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${bad}` });
-      expect(r.statusCode).toBe(400);
-      expect(r.json().error.code).toBe('INVALID_PERIOD');
+      const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${bad}&to=${bad}` });
+      expect(r.statusCode).toBe(404);
+      expect(r.json().error.code).toBe('PERIOD_NOT_FOUND');
     }
   });
 
@@ -356,7 +356,7 @@ describe('GET /entities/:id/roll-forward', () => {
        VALUES (?, ?, 'not-json', ?, 'test')`,
     ).run(TEST_ENTITY_ID, cur.v + 1, new Date().toISOString());
 
-    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?periodId=${P}` });
+    const r = await ctx.app.inject({ method: 'GET', url: `/entities/${TEST_ENTITY_ID}/roll-forward?from=${P}&to=${P}` });
     expect(r.statusCode).toBe(503);
     expect(r.json().error.code).toBe('POLICY_CORRUPT');
   });

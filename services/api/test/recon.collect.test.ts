@@ -6,13 +6,14 @@ import { insertEvent, setAiSuggestion, setDecision } from '../src/store/eventSto
 import { insertJournalEntry } from '../src/store/journalStore.js';
 import { collectBreaks } from '../src/reconciliation/collect.js';
 import { validateReconRows } from '../src/reconciliation/fixture.js';
+import { withPeriods } from './helpers/periods.js';
 
 function seedJe(db: Db, eventId: string, wallet: string, coinType: string, debitQty: string, creditQty: string) {
   const lines = [
     { account: '1000', side: 'DEBIT', amountMinor: debitQty, origCoinType: coinType, origQtyMinor: debitQty, priceRef: null, fxRef: null, leg: 'MAIN' },
     { account: '4000', side: 'CREDIT', amountMinor: creditQty, origCoinType: coinType, origQtyMinor: creditQty, priceRef: null, fxRef: null, leg: 'MAIN' },
   ];
-  insertJournalEntry(db, { id: `je-${eventId}`, entityId: 'acme:pilot-001', eventId, jeJson: JSON.stringify({ idempotencyKey: eventId, lineageHash: 'h', reversalOf: null, lines }), idempotencyKey: eventId, leafHash: `leaf-${eventId}` });
+  insertJournalEntry(db, { id: `je-${eventId}`, entityId: 'acme:pilot-001', eventId, jeJson: JSON.stringify({ idempotencyKey: eventId, lineageHash: 'h', reversalOf: null, lines }), idempotencyKey: eventId, leafHash: `leaf-${eventId}`, periodId: '2026-06' });
 }
 
 describe('collectBreaks', () => {
@@ -20,12 +21,13 @@ describe('collectBreaks', () => {
   beforeEach(() => {
     db = openDb(':memory:');
     db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('acme:pilot-001','Acme','0x1','0x2','0x3')").run();
+    withPeriods(db, 'acme:pilot-001');
   });
 
   it('SUI: opening + net JE movement = computed; break vs statement is signed + material', () => {
-    insertEvent(db, { id: 'evt-001', entityId: 'acme:pilot-001', rawJson: JSON.stringify({ wallet: '0xacmeTreasury', coinType: '0x2::sui::SUI', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'evt-001', entityId: 'acme:pilot-001', rawJson: JSON.stringify({ wallet: '0xacmeTreasury', coinType: '0x2::sui::SUI', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     seedJe(db, 'evt-001', '0xacmeTreasury', '0x2::sui::SUI', '5000000000', '1200000000'); // +3.8
-    const rows = collectBreaks(db, 'acme:pilot-001', '2026-Q2');
+    const rows = collectBreaks(db, 'acme:pilot-001', '2026-06');
     const sui = rows.find((r) => r.coinType === '0x2::sui::SUI')!;
     expect(sui.movementMinor).toBe('3800000000');
     expect(sui.computedMinor).toBe('5000000000');      // opening 1.2 + 3.8
@@ -35,7 +37,7 @@ describe('collectBreaks', () => {
   });
 
   it('statement-only asset surfaces via key union with computed=0', () => {
-    const rows = collectBreaks(db, 'acme:pilot-001', '2026-Q2');
+    const rows = collectBreaks(db, 'acme:pilot-001', '2026-06');
     const usdt = rows.find((r) => r.coinType === '0xdead::usdt::USDT')!;
     expect(usdt.computedMinor).toBe('0');
     expect(usdt.breakMinor).toBe('-750000000');        // 0 − 750.0
@@ -43,9 +45,9 @@ describe('collectBreaks', () => {
   });
 
   it('book-only asset surfaces via key union with statementMinor=0 and nonzero signed break', () => {
-    insertEvent(db, { id: 'evt-bookonly', entityId: 'acme:pilot-001', rawJson: JSON.stringify({ wallet: '0xacmeTreasury', coinType: '0xrandom::tok::TOK', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'evt-bookonly', entityId: 'acme:pilot-001', rawJson: JSON.stringify({ wallet: '0xacmeTreasury', coinType: '0xrandom::tok::TOK', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     seedJe(db, 'evt-bookonly', '0xacmeTreasury', '0xrandom::tok::TOK', '9000000000', '2000000000'); // net +7000000000
-    const rows = collectBreaks(db, 'acme:pilot-001', '2026-Q2');
+    const rows = collectBreaks(db, 'acme:pilot-001', '2026-06');
     const tok = rows.find((r) => r.coinType === '0xrandom::tok::TOK')!;
     expect(tok).toBeDefined();
     expect(tok.statementMinor).toBe('0');                // book-only: no fixture entry → opening defaults 0
@@ -58,7 +60,7 @@ describe('collectBreaks', () => {
 
   it('materiality boundary: |break| == threshold is material', () => {
     // USDC fixture: no JE → computed = opening 5000.0; statement 5000.5 → break -0.5 (>= threshold 0.1)
-    const rows = collectBreaks(db, 'acme:pilot-001', '2026-Q2');
+    const rows = collectBreaks(db, 'acme:pilot-001', '2026-06');
     const usdc = rows.find((r) => r.coinType === '0xbeef::usdc::USDC')!;
     expect(usdc.breakMinor).toBe('-500000');
     expect(usdc.material).toBe(true);
@@ -79,13 +81,14 @@ describe('collectBreaks — OPENING_LOT legs excluded from book movement (dual-r
     db.prepare(
       "INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES (?, 'OpenLotTest', '0x1', '0x2', '0x3')",
     ).run(OPEN_ENTITY);
+    withPeriods(db, OPEN_ENTITY);
   });
 
   it('non-zero OPENING_LOT already covered by fixture openingMinor produces NO material break', () => {
     insertEvent(db, {
       id: 'open-evt-1', entityId: OPEN_ENTITY,
-      rawJson: JSON.stringify({ wallet: WALLET, coinType: COIN, eventType: 'OPENING_LOT', eventTime: '2026-05-01T00:00:00Z' }),
-    });
+      rawJson: JSON.stringify({ wallet: WALLET, coinType: COIN, eventType: 'OPENING_LOT', eventTime: '2026-06-01T00:00:00Z' }),
+    }, Date.now());
     // Mirrors openingLotRules.buildJeLines: ACQUISITION leg carries origQtyMinor/origCoinType
     // (merkle anchoring); OPENING_EQUITY leg does not.
     insertJournalEntry(db, {
@@ -97,9 +100,9 @@ describe('collectBreaks — OPENING_LOT legs excluded from book movement (dual-r
           { account: 'OpeningBalanceEquity', side: 'CREDIT', amountMinor: '1000', origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'OPENING_EQUITY' },
         ],
       }),
-      idempotencyKey: 'open-evt-1', leafHash: 'leaf-open-evt-1',
+      idempotencyKey: 'open-evt-1', leafHash: 'leaf-open-evt-1', periodId: '2026-06',
     });
-    const rows = collectBreaks(db, OPEN_ENTITY, '2026-Q2');
+    const rows = collectBreaks(db, OPEN_ENTITY, '2026-06');
     const row = rows.find((r) => r.wallet === WALLET && r.coinType === COIN)!;
     expect(row).toBeDefined();
     expect(row.movementMinor).toBe('0');          // OPENING_LOT leg excluded from book movement
@@ -115,8 +118,8 @@ describe('collectBreaks — OPENING_LOT legs excluded from book movement (dual-r
     // a real break. finalEventType must win here exactly like it wins for posting.
     insertEvent(db, {
       id: 'open-evt-reclass', entityId: OPEN_ENTITY,
-      rawJson: JSON.stringify({ wallet: WALLET, coinType: COIN, eventType: 'OPENING_LOT', eventTime: '2026-05-01T00:00:00Z' }),
-    });
+      rawJson: JSON.stringify({ wallet: WALLET, coinType: COIN, eventType: 'OPENING_LOT', eventTime: '2026-06-01T00:00:00Z' }),
+    }, Date.now());
     setAiSuggestion(db, 'open-evt-reclass', {
       aiEventType: 'OPENING_LOT', aiPurpose: 'X', aiCounterparty: null, aiConfidence: 0.4,
       aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
@@ -131,9 +134,9 @@ describe('collectBreaks — OPENING_LOT legs excluded from book movement (dual-r
           { account: '4000', side: 'CREDIT', amountMinor: '0', origCoinType: COIN, origQtyMinor: '0', priceRef: null, fxRef: null, leg: 'MAIN' },
         ],
       }),
-      idempotencyKey: 'open-evt-reclass', leafHash: 'leaf-open-evt-reclass',
+      idempotencyKey: 'open-evt-reclass', leafHash: 'leaf-open-evt-reclass', periodId: '2026-06',
     }); // net +500000000
-    const rows = collectBreaks(db, OPEN_ENTITY, '2026-Q2');
+    const rows = collectBreaks(db, OPEN_ENTITY, '2026-06');
     const row = rows.find((r) => r.wallet === WALLET && r.coinType === COIN)!;
     expect(row).toBeDefined();
     expect(row.movementMinor).toBe('500000000'); // counted, not excluded — finalEventType overrides raw OPENING_LOT
@@ -146,18 +149,19 @@ describe('collectBreaks — fixture-less entity (missing vs malformed)', () => {
     db = openDb(':memory:');
     // 'no-fixture:entity' exists as an entity but has no recon fixture in the fixture file
     db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('no-fixture:entity','NoFixture','0x10','0x20','0x30')").run();
+    withPeriods(db, 'no-fixture:entity');
   });
 
   it('fixture-less entity with no JEs → collectBreaks returns [] without throwing', () => {
     // WHY: any entity without a recon fixture must not 500; recon gate is vacuously satisfied
-    expect(() => collectBreaks(db, 'no-fixture:entity', '2026-Q2')).not.toThrow();
-    const rows = collectBreaks(db, 'no-fixture:entity', '2026-Q2');
+    expect(() => collectBreaks(db, 'no-fixture:entity', '2026-06')).not.toThrow();
+    const rows = collectBreaks(db, 'no-fixture:entity', '2026-06');
     expect(rows).toHaveLength(0);
   });
 
   it('fixture-less entity WITH JEs → book-only rows surface without throwing', () => {
     // WHY: two-directional design — book movements always surface even without a fixture
-    insertEvent(db, { id: 'evt-nf-001', entityId: 'no-fixture:entity', rawJson: JSON.stringify({ wallet: '0xwallet', coinType: '0xtoken::tok::TOK', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(db, { id: 'evt-nf-001', entityId: 'no-fixture:entity', rawJson: JSON.stringify({ wallet: '0xwallet', coinType: '0xtoken::tok::TOK', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     insertJournalEntry(db, {
       id: 'je-nf-001', entityId: 'no-fixture:entity', eventId: 'evt-nf-001',
       jeJson: JSON.stringify({ idempotencyKey: 'evt-nf-001', lineageHash: 'h', reversalOf: null,
@@ -165,9 +169,9 @@ describe('collectBreaks — fixture-less entity (missing vs malformed)', () => {
           { account: '1000', side: 'DEBIT', amountMinor: '1000', origCoinType: '0xtoken::tok::TOK', origQtyMinor: '1000', priceRef: null, fxRef: null, leg: 'MAIN' },
           { account: '4000', side: 'CREDIT', amountMinor: '500', origCoinType: '0xtoken::tok::TOK', origQtyMinor: '500', priceRef: null, fxRef: null, leg: 'MAIN' },
         ] }),
-      idempotencyKey: 'evt-nf-001', leafHash: 'leaf-nf-001',
+      idempotencyKey: 'evt-nf-001', leafHash: 'leaf-nf-001', periodId: '2026-06',
     });
-    const rows = collectBreaks(db, 'no-fixture:entity', '2026-Q2');
+    const rows = collectBreaks(db, 'no-fixture:entity', '2026-06');
     expect(rows.length).toBeGreaterThan(0);
     const tok = rows.find((r) => r.coinType === '0xtoken::tok::TOK');
     expect(tok).toBeDefined();

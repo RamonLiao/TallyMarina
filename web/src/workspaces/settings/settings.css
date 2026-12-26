@@ -7,6 +7,14 @@
 .st-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .st-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-xs); color: var(--ink-soft); }
 .st-field--grow { flex: 1; min-width: 260px; }
+/* One column at every width (Create company). Not wrapping: a wrapping column is as wide as its widest field, not as its card. */
+.st-form--column { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
+.st-form--column > button { align-self: flex-start; }
+/* As many 200px columns as fit, aligned at the top, so text under one field does not move the others. */
+.st-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); align-items: start; gap: var(--space-2); }
+.st-fields > * { min-width: 0; }
+/* A fieldset only to disable its fields together: it draws nothing and lays them out as the form around it would. */
+.st-bare { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
 .st-input {
   padding: 8px 12px; border: 1px solid var(--paper-line); border-radius: var(--radius-sm);
   background: var(--paper-card); color: var(--ink); font-family: var(--font-body); font-size: var(--text-base);

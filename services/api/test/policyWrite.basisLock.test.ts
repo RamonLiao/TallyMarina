@@ -6,17 +6,17 @@
  * matches the persisted rows' basis, and foldValuationStates' CPA B2 mixed-basis guard
  * throws RevaluationDataError — surfaced as a 500 VALUATION_CORRUPT. That's a mislabel: the
  * data isn't corrupt, the entity just needs a restatement flow (not yet built). This file
- * proves the write boundary now rejects the flip with 400 POLICY_BASIS_LOCKED instead,
+ * proves the write boundary now rejects the flip with 409 POLICY_BASIS_LOCKED instead,
  * mirroring the WAC guard precedent (95c474f).
  *
  * WHY these tests matter (Rule 9):
- * - the repro (GAAP_FV run → flip asu202308Applies → old 500) must now be a 400 at write
+ * - the repro (GAAP_FV run → flip asu202308Applies → old 500) must now be a 409 at write
  *   time, never reaching the corrupted-fold path at all.
  * - the guard must be scoped to "this entity has a live valuation", not "any entity anywhere"
  *   — an entity that was never revalued must still be free to pick its basis.
  * - the guard must compare against the CURRENT value, not just "the field is present in the
  *   request" — a client resending the same basis value (no-op for that field) must not trip
- *   a NEW 400 that didn't exist before this fix.
+ *   a NEW 409 that didn't exist before this fix.
  * - non-basis fields (e.g. stakingIncomePolicy) must be completely unaffected by an active
  *   valuation — the lock is scoped to the two basis-selecting fields only.
  * - the guard must be PER-COIN, not entity-wide: a coin that was merely adopted into a GAAP
@@ -37,9 +37,10 @@ import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const ASOF = '2026-06-30';
 const SUI = '0x2::sui::SUI';
 const USDC = '0xbeef::usdc::USDC';
@@ -49,7 +50,7 @@ function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '500000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -59,6 +60,7 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 9);
   registerTestAsset(app._db, E, USDC, 6);
@@ -66,7 +68,7 @@ async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
 }
 
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -83,7 +85,7 @@ async function seedTwoCoinLots(app: FastifyInstance & { _db: Db }): Promise<void
   seedAuto(app._db, 'open-sui', opening({ eventId: 'open-sui' }));
   seedAuto(app._db, 'open-usdc', opening({
     eventId: 'open-usdc', coinType: USDC, assetDecimals: 6, quantityMinor: '2000000',
-    openingCostMinor: '200', txDigest: 'DIGUSDC', eventTime: '2026-04-02T00:00:00Z',
+    openingCostMinor: '200', txDigest: 'DIGUSDC', eventTime: '2026-06-02T00:00:00Z',
   }));
   const r = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
   expect(r.statusCode).toBe(200);
@@ -108,7 +110,7 @@ async function patch(app: FastifyInstance, changes: Record<string, unknown>): Pr
 }
 
 describe('PATCH /policy/policy-set basis lock (external review should-fix)', () => {
-  it('400 POLICY_BASIS_LOCKED when accountingStandard flips after a GAAP_FV run has produced a live valuation', async () => {
+  it('409 POLICY_BASIS_LOCKED when accountingStandard flips after a GAAP_FV run has produced a live valuation', async () => {
     const app = await freshApp();
     await seedLots(app);
     await postPrice(app, SUI, '3000.00');
@@ -118,14 +120,14 @@ describe('PATCH /policy/policy-set basis lock (external review should-fix)', () 
     const reval = await runReval(app);
     expect(reval.statusCode).toBe(201);
 
-    // Flip asu202308Applies for SUI back off — must 400, not silently accept + later 500.
+    // Flip asu202308Applies for SUI back off — must 409, not silently accept + later 500.
     const flip = await patch(app, { asu202308Applies: { [SUI]: false } });
-    expect(flip.statusCode).toBe(400);
+    expect(flip.statusCode).toBe(409);
     expect(flip.body.error?.code).toBe('POLICY_BASIS_LOCKED');
 
     // Also true for accountingStandard itself.
     const flipStandard = await patch(app, { accountingStandard: 'IFRS' });
-    expect(flipStandard.statusCode).toBe(400);
+    expect(flipStandard.statusCode).toBe(409);
     expect(flipStandard.body.error?.code).toBe('POLICY_BASIS_LOCKED');
   });
 
@@ -177,9 +179,9 @@ describe('PATCH /policy/policy-set basis lock (external review should-fix)', () 
     const usdcForward = await patch(app, { asu202308Applies: { [SUI]: true, [USDC]: true } });
     expect(usdcForward.statusCode).toBe(200);
 
-    // Now SUI alone reverts GAAP_FV -> GAAP_COST — must still 400, regardless of USDC's state.
+    // Now SUI alone reverts GAAP_FV -> GAAP_COST — must still 409, regardless of USDC's state.
     const suiRevert = await patch(app, { asu202308Applies: { [SUI]: false, [USDC]: true } });
-    expect(suiRevert.statusCode).toBe(400);
+    expect(suiRevert.statusCode).toBe(409);
     expect(suiRevert.body.error?.code).toBe('POLICY_BASIS_LOCKED');
   });
 
@@ -188,7 +190,7 @@ describe('PATCH /policy/policy-set basis lock (external review should-fix)', () 
   // that gets reverted straight back to IFRS_COST via accountingStandard alone — no
   // asu202308Applies change in the request at all — must be blocked exactly like the GAAP_FV
   // case, or the same "next run-rules event 500s" crash class survives for this basis pair.
-  it('400 POLICY_BASIS_LOCKED when accountingStandard reverts a live GAAP_COST coin to IFRS_COST', async () => {
+  it('409 POLICY_BASIS_LOCKED when accountingStandard reverts a live GAAP_COST coin to IFRS_COST', async () => {
     const app = await freshApp();
     await seedLots(app);
     await postPrice(app, SUI, '3000.00');
@@ -198,7 +200,7 @@ describe('PATCH /policy/policy-set basis lock (external review should-fix)', () 
     expect(reval.statusCode).toBe(201); // live GAAP_COST valuation now exists for SUI
 
     const revert = await patch(app, { accountingStandard: 'IFRS' });
-    expect(revert.statusCode).toBe(400);
+    expect(revert.statusCode).toBe(409);
     expect(revert.body.error?.code).toBe('POLICY_BASIS_LOCKED');
   });
 

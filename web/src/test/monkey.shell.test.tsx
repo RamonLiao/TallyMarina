@@ -6,6 +6,7 @@ import { AppProviders } from '../providers/AppProviders';
 import App from '../App';
 import * as endpoints from '../api/endpoints';
 import { appQueryClient } from '../api/queryClient';
+import { periodsBody } from './periodFixtures';
 
 vi.mock('@mysten/dapp-kit-react/ui', () => ({
   ConnectButton: () => <button type="button">Connect Wallet</button>,
@@ -33,11 +34,13 @@ vi.mock('../app/workspaces', () => ({
 // The company gate hides every workspace until the account has a selected company, so the shell needs one.
 async function renderApp() {
   appQueryClient.clear();
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
     { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null },
   ]);
   const view = render(<AppProviders><MemoryRouter><App /></MemoryRouter></AppProviders>);
   await waitFor(() => expect((screen.getByLabelText('Company') as HTMLSelectElement).value).toBe('e1'));
+  await screen.findByRole('button', { name: /^Accounting month:/ }); // the workspace mounts once the month is known
   return view;
 }
 

@@ -16,13 +16,13 @@ vi.mock('../../data/useCloseCockpit', () => ({
   }),
 }));
 vi.mock('../../app/WorkspaceContext', () => ({ useWorkspace: () => ({ setWorkspace: vi.fn() }) }));
-vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-Q2' }) }));
+vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-06' }) }));
 vi.mock('./RevaluationCard', () => ({ RevaluationCard: () => null }));
 
 afterEach(() => { setActionSigner(null); vi.unstubAllGlobals(); cockpitRefetch.mockClear(); });
 
 const row = (over: Partial<ReopenRequestDTO> = {}): ReopenRequestDTO => ({
-  id: 'ror_1', periodId: '2026-Q2', status: 'OPEN', reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot',
+  id: 'ror_1', periodId: '2026-06', status: 'OPEN', reasonCode: 'ERROR_CORRECTION', restatementReason: 'misposted lot',
   affectedAmountEstimate: '150000', requestedBy: 'a@x.test', requestedAt: Date.UTC(2026, 11, 24, 6, 2),
   decidedBy: null, decidedAt: null, separation: null, membersRemovedSinceLock: null, membersJoinedSinceLock: null, ...over,
 });
@@ -63,7 +63,7 @@ function renderSection(props: Partial<Parameters<typeof ReopenSection>[0]> = {})
   onChanged.mockClear();
   return render(
     <StubSigningCredentialProvider>
-      <ReopenSection entityId="e1" periodId="2026-Q2" status="LOCKED" reopenCount={0} onChanged={onChanged} {...props} />
+      <ReopenSection entityId="e1" periodId="2026-06" status="LOCKED" reopenCount={0} onChanged={onChanged} {...props} />
     </StubSigningCredentialProvider>,
   );
 }
@@ -170,7 +170,7 @@ describe('ReopenSection', () => {
     await userEvent.click(await screen.findByRole('button', { name: verb }));
     const box = screen.getByRole('group', { name: /Sign with/ });
     expect(within(box).getByText(detail)).toHaveTextContent('a@x.test');
-    expect(within(box).getByText(detail)).toHaveTextContent('2026-Q2');
+    expect(within(box).getByText(detail)).toHaveTextContent('2026-06');
     noBtn(verb);
     await userEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
     expect(s.posts()).toHaveLength(0);

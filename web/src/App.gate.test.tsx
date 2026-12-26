@@ -9,6 +9,7 @@ import { AppProviders } from './providers/AppProviders';
 import { appQueryClient } from './api/queryClient';
 import * as endpoints from './api/endpoints';
 import App from './App';
+import { periodsBody } from './test/periodFixtures';
 
 vi.mock('@mysten/dapp-kit-react/ui', () => ({
   ConnectButton: () => <button type="button">Connect Wallet</button>,
@@ -26,7 +27,7 @@ async function renderApp() {
   return view;
 }
 
-beforeEach(() => { appQueryClient.clear(); });
+beforeEach(() => { appQueryClient.clear(); vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody()); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 it('shows CreateCompany when the account has no company', async () => {

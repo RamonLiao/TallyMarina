@@ -6,7 +6,7 @@ import type { JournalEntry } from '../../src/deps/rulesEngine.js';
 export async function run(): Promise<void> {
   const { app, db, cfg } = await buildApp();
   const entity = encodeURIComponent(cfg.entityId);
-  const periodId = '2026-Q2';
+  const periodId = '2026-06'; // the seeded company's first month
 
   // ── Pipeline: classify → journal → snapshot ──
   await runPipeline(db, cfg, stubClassify, { periodId });

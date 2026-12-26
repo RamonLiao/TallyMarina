@@ -7,7 +7,7 @@ import { useCloseCockpit } from '../../data/useCloseCockpit';
 
 vi.mock('../../data/useCloseCockpit', () => ({ useCloseCockpit: vi.fn() }));
 vi.mock('../../app/WorkspaceContext', () => ({ useWorkspace: () => ({ setWorkspace: vi.fn() }) }));
-vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-Q2' }) }));
+vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-06' }) }));
 
 const data = {
   lights: [], status: 'OPEN' as const, anchored: false, staleAnchor: false, closeable: false, reopenCount: 0,
@@ -18,7 +18,7 @@ it('shows the last known state, the error and a working retry', async () => {
   const refetch = vi.fn(async () => undefined);
   vi.mocked(useCloseCockpit).mockReturnValue({ data, loading: false, error: 'Failed to fetch', refetch });
   render(<CloseCockpit entityId="e1" />);
-  expect(screen.getByText('OPEN')).toBeInTheDocument();
+  expect(screen.getByText('Active')).toBeInTheDocument();
   expect(screen.getByText(/Could not refresh the close status/)).toHaveTextContent('Showing the last known state.');
   await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
   expect(refetch).toHaveBeenCalledTimes(1);

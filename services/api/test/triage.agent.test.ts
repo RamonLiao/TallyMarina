@@ -9,9 +9,10 @@ import { lockPeriod } from '../src/periodLock/store.js';
 import { insertProposal, decideProposal, listProposals } from '../src/store/proposalStore.js';
 import { validateProposal, runTriageOnce } from '../src/triage/agent.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
+import { markLocked } from './helpers/periods.js';
 
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 
 // NEEDS_REVIEW event → CLASSIFY_REVIEW exception in collectExceptions.
 function seedReviewEvent(db: Db, id: string, amount = '100') {
@@ -80,6 +81,13 @@ describe('validateProposal (deterministic fail-closed)', () => {
   it('materiality gate allows small negative dismissed (abs within threshold)', () => {
     expect(validateProposal(ex({ amount: '-5' }), { ...good, action: 'dismissed', reasonCode: 'DUPLICATE_CONFIRMED' }, T).ok).toBe(true);
   });
+  // The accept route refuses it (STILL_IN_REVIEW): nobody classified the event, so there is nothing to call resolved.
+  it('forbids resolved on an event in review, and only there', () => {
+    const resolved = { ...good, action: 'resolved', reasonCode: 'RECLASSIFIED' };
+    expect(validateProposal(ex(), resolved, T)).toEqual({ ok: false, reason: 'BAD_ACTION' });
+    expect(validateProposal(ex({ category: 'RULES_FAILED' }), resolved, T).ok).toBe(true);
+    expect(validateProposal(ex({ category: 'LOW_CONFIDENCE_AUTO' }), resolved, T).ok).toBe(true);
+  });
   it('rejects whitespace-only rationale (trimmed required)', () => {
     expect(validateProposal(ex(), { ...good, rationale: ' ' }, T).ok).toBe(false);
   });
@@ -120,16 +128,30 @@ describe('runTriageOnce', () => {
 
   it('whole round skips when period locked (CPA F8c)', async () => {
     // A NEEDS_REVIEW event blocks lock via cockpit lights, so lock the period directly at the store level.
-    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: 1 });
+    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: Date.UTC(2026, 7, 1) });
     const s = await runTriageOnce({ db, cfg, client: proposingClient(), memory: new OffMemory() }, E, P);
     expect(s.roundSkipped).toBe('PERIOD_LOCKED');
     expect(s.scanned).toBe(0);
   });
 
-  it('whole round skips when entity anchored (I2)', async () => {
+  it('whole round skips when the month is locked and anchored (I2)', async () => {
+    markLocked(db, E, P);
     seedSnapshot(db, { id: 's1', entityId: E, periodId: P, status: 'ANCHORED' });
     const s = await runTriageOnce({ db, cfg, client: proposingClient(), memory: new OffMemory() }, E, P);
     expect(s.roundSkipped).toBe('ANCHORED');
+  });
+
+  it('does not offer the model resolved for an event in review', async () => {
+    const asked: { prompt: string; actions: unknown }[] = [];
+    const client: GeminiClient = {
+      async generateJson(_m: string, prompt: string, schema: unknown) {
+        asked.push({ prompt, actions: (schema as { properties: { action: { enum: string[] } } }).properties.action.enum });
+        return good as never;
+      },
+    };
+    await runTriageOnce({ db, cfg, client, memory: new OffMemory() }, E, P);
+    expect(asked.map((a) => a.actions)).toEqual([['deferred', 'dismissed']]);
+    expect(asked[0]!.prompt).toContain('Actions: deferred (needs follow-up next period), dismissed (not an issue).');
   });
 
   it('invalid LLM output is discarded (failed++), never stored', async () => {
@@ -146,7 +168,7 @@ describe('runTriageOnce', () => {
     const lockingClient: GeminiClient = {
       async generateJson(_m: string, prompt: string) {
         if (!/exceptionId/.test(prompt)) throw new Error('triage stub: prompt no longer carries exceptionId');
-        lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: 1 });
+        lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'demo-controller', now: Date.UTC(2026, 7, 1) });
         return good as never;
       },
     };

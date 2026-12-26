@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { assembleExport } from './assembleExport';
 
 const base = {
-  entityId: 'e', periodId: '2026-Q2', functionalCurrency: 'USD', scale: 2,
+  entityId: 'e', periodId: '2026-06', functionalCurrency: 'USD', scale: 2,
   generatedAt: '2026-07-06T00:00:00Z', events: [], anchors: [],
   fetchProof: async () => ({ anchors: [], inclusionProof: null }),
 };

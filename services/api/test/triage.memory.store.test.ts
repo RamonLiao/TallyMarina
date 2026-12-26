@@ -4,7 +4,7 @@ import { seedEntity } from './helpers.js';
 import { insertProposal, getProposal } from '../src/store/proposalStore.js';
 
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 
 function seedEvent(db: Db, id: string) {
   db.prepare("INSERT INTO events (id, entity_id, raw_json, status) VALUES (?, ?, '{}', 'AUTO')").run(id, E);

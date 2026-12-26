@@ -38,7 +38,7 @@ describe('proposeAnchor (was prepareAnchor)', () => {
   it('M1: a DRAFT snapshot fails fast before any chain read (ILLEGAL_TRANSITION)', async () => {
     const { h, alice } = await enabled();
     h.db.prepare(`INSERT INTO snapshots (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
-                  VALUES ('sdraft', ?, '2026-Q3', '{}', ?, ?, 1, 'DRAFT', 1)`).run(E, sha('m'), sha('r'));
+                  VALUES ('sdraft', ?, '2026-07', '{}', ?, ?, 1, 'DRAFT', 1)`).run(E, sha('m'), sha('r'));
     const reads = h.fake.stateReads;
     expect(await fails(prep(h, alice, { kind: 'proposeAnchor', snapshotId: 'sdraft' }))).toEqual({ status: 409, code: 'ILLEGAL_TRANSITION' });
     expect(h.fake.stateReads).toBe(reads);

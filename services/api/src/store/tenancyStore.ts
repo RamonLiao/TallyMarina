@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
-import { insertEntity, type EntityRow } from './entityStore.js';
+import { insertEntity, setEntityPeriodSettings, type EntityRow } from './entityStore.js';
+import { DEFAULT_SETTINGS, parsePeriodSettings, type GivenSettings } from '../period/settings.js';
+import { ensurePeriods } from '../period/store.js';
 import { ApiError } from '../http/errors.js';
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -53,14 +55,22 @@ export function parseDisplayName(raw: unknown): string {
   return name;
 }
 
-/** Company, its creator's membership and the `create` log row are one transaction; a company created here has no chain. */
-export function createEntity(db: Db, displayName: string, creator: { accountId: string; email: string }, now: number): EntityRow {
+/**
+ * Company, its creator's membership, its period settings and rows, and the `create` log row are one transaction;
+ * a company created here has no chain. Settings left out take their defaults (design 1c §6).
+ */
+export function createEntity(
+  db: Db, displayName: string, creator: { accountId: string; email: string }, now: number, given: GivenSettings = {},
+): EntityRow {
   const row: EntityRow = {
     id: `ent_${randomBytes(8).toString('hex')}`, displayName: parseDisplayName(displayName),
     chainObjectId: null, originalPackageId: null,
   };
+  const settings = parsePeriodSettings(given, DEFAULT_SETTINGS, now);
   db.transaction(() => {
     insertEntity(db, row);
+    setEntityPeriodSettings(db, row.id, settings);
+    ensurePeriods(db, row.id, now);
     addMember(db, row.id, creator.accountId, now);
     logMembership(db, row.id, 'create', creator.email, creator.email, now);
   })();

@@ -15,7 +15,7 @@ import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { buildSessionApp } from './helpers/app.js';
 
-const E = 'ent-1', P = '2026-Q2';
+const E = 'ent-1', P = '2026-06';
 const PKG_ID = '0x' + 'af'.repeat(32);
 function snap(db: Db, seq: number, status: 'FROZEN' | 'ANCHORED') {
   insertSnapshot(db, { id: `snap-${E}-${P}-${seq}`, entityId: E, periodId: P, manifestJson: '{}', manifestHash: `h${seq}`, merkleRoot: `r${seq}`, leafCount: 1, supersedesSeq: seq === 1 ? null : seq - 1, seq, status, restatementReasonCode: null, restatementReason: null, affectedAmountEstimate: null, restatementRequestedBy: null, restatementApprovedBy: null });
@@ -39,7 +39,7 @@ describe('anchor guards', () => {
   });
 
   it('S-F1 cross-period filter: an anchor in a DIFFERENT period must not leak into this period\'s value', () => {
-    const OTHER_P = '2026-Q1';
+    const OTHER_P = '2026-05';
     insertSnapshot(db, { id: `snap-${E}-${OTHER_P}-1`, entityId: E, periodId: OTHER_P, manifestJson: '{}', manifestHash: 'ho', merkleRoot: 'ro', leafCount: 1, supersedesSeq: null, seq: 1, status: 'ANCHORED', restatementReasonCode: null, restatementReason: null, affectedAmountEstimate: null, restatementRequestedBy: null, restatementApprovedBy: null });
     // Anchor in the OTHER period at a high chain seq — must not leak into P's computation.
     insertAnchor(db, { id: 'anchor-other', entityId: E, snapshotId: `snap-${E}-${OTHER_P}-1`, seq: 99, link: 'l', digest: 'd0', explorerUrl: 'u0', anchoredAt: 'now', packageId: PKG_ID });

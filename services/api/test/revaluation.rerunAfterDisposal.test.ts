@@ -28,9 +28,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { registerTestAsset } from './helpers/registerTestAsset.js';
 import { canonicalCoinType } from '../src/assets/normalize.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const ASOF = '2026-06-30'; // period cut-off for P
 const SUI = '0x2::sui::SUI';
 const USDC = canonicalCoinType('0xbeef::usdc::USDC');
@@ -41,7 +42,7 @@ function opening(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'open-sui', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '100', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '100000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -60,13 +61,14 @@ function swap(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   registerTestAsset(app._db, E, SUI, 0);
   registerTestAsset(app._db, E, USDC, 0);
   return app;
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, { aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null, aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO' });
 }
 async function runRules(app: FastifyInstance): Promise<{ posted: number; skipped: number }> {
@@ -253,7 +255,7 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
   // (FIFO consumes the earliest lot). Rerun @ corrected $16 with lot B surviving.
   async function seedTwoLotsDisposeOneThenRerun(app: FastifyInstance & { _db: Db }): Promise<{ run2: string; run3: string }> {
     seedAuto(app._db, 'open-sui', opening());
-    seedAuto(app._db, 'open-sui-b', opening({ eventId: 'open-sui-b', quantityMinor: '100', openingCostMinor: '100000', eventTime: '2026-04-02T00:00:00Z', txDigest: 'DIGB', rawPayloadHash: 'beefb', eventIndex: 1 }));
+    seedAuto(app._db, 'open-sui-b', opening({ eventId: 'open-sui-b', quantityMinor: '100', openingCostMinor: '100000', eventTime: '2026-06-02T00:00:00Z', txDigest: 'DIGB', rawPayloadHash: 'beefb', eventIndex: 1 }));
     await runRules(app);
     await patchToGaap(app);
     await postPriceAt(app, SUI, ASOF, '12.00');
@@ -275,7 +277,7 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
     return { run2, run3: rr.body.runId! };
   }
 
-  it('series D (decision regression guard) — two old lots of the same coin, one FULLY disposed: the SURVIVING sibling keeps the coin in the reversal set (reversal fires; disposed lot superseded; its release survives)', async () => {
+  it('series D (decision regression guard) — two old lots of the same coin, one FULLY disposed: the SURVIVING sibling keeps the coin in the reversal set (reversal fires; the disposed lot keeps its valuation and its release)', async () => {
     // This is the mutation guard for the lot-level DECISION: a naive "skip if any lot of this
     // coin was disposed" would wrongly drop lot B's reversal → reversalJe null here. It asserts
     // ONLY the decision + supersession bookkeeping; the reversal AMOUNT invariant is pinned
@@ -285,9 +287,9 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
 
     // Coin stayed in the reversal set because lot B (an old-run-valued lot) survives.
     expect(reversalJe(app._db)).not.toBeNull();
-    // Lot A (disposed) run2 REVALUE row is superseded by run3; lot A's release row survives.
+    // Lot A (disposed) was not reversed, so its run2 REVALUE row stays live, and so does its release row.
     const aRows = db_lvRows(app._db, 'OPEN-open-sui');
-    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBe(run3);
+    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBeNull();
     expect(aRows.find((r) => r.reason === 'DISPOSAL_RELEASE')!.superseded_by).toBeNull();
     // Lot B got a fresh reval row under run3.
     const bRows = db_lvRows(app._db, 'OPEN-open-sui-b');
@@ -318,10 +320,11 @@ describe('C1 (final review): revaluation rerun after an intervening disposal', (
     const revDa = rev.lines.find((l) => l.account === 'DigitalAssets')!;
     expect(revDa).toMatchObject({ side: 'CREDIT', amountMinor: '20000' });
 
-    // Bookkeeping unchanged by the amount fix: lot A's run2 REVALUE superseded by run3, its
-    // release survives; lot B gets a fresh run3 reval row.
+    // Lot A's live rows close it at zero: opening +20000, run2 +20000, release −40000 (its cost, 100000, left with the
+    // swap). Superseding the run2 row, which nothing reversed, would leave −20000 on a lot with no units.
     const aRows = db_lvRows(app._db, 'OPEN-open-sui');
-    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBe(run3);
+    expect(aRows.find((r) => r.reason === 'REVALUE' && r.run_id === run2)!.superseded_by).toBeNull();
+    expect(aRows.filter((r) => r.superseded_by === null).reduce((t, r) => t + BigInt(r.delta_minor), 0n)).toBe(0n);
     expect(aRows.find((r) => r.reason === 'DISPOSAL_RELEASE')!.superseded_by).toBeNull();
     const bRows = db_lvRows(app._db, 'OPEN-open-sui-b');
     expect(bRows.find((r) => r.reason === 'REVALUE' && r.run_id === run3)).toBeTruthy();

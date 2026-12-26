@@ -65,9 +65,9 @@ async function makeAllGreen() {
   // Ingest ALL events (classifies the two txns, bypasses OPENING_LOT → APPROVED) so nothing is
   // left stuck at INGESTED to red the completeness light.
   await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/ingest', payload: {} });
-  await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-Q2' } });
-  dismissReconBreaks(db, 'acme:pilot-001', '2026-Q2');
-  await makeRevaluationGreen(app, 'acme:pilot-001', '2026-Q2'); // Task 7: revaluation light precondition
+  await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/run-rules', payload: { periodId: '2026-06' } });
+  dismissReconBreaks(db, 'acme:pilot-001', '2026-06');
+  await makeRevaluationGreen(app, 'acme:pilot-001', '2026-06'); // Task 7: revaluation light precondition
 }
 
 beforeEach(async () => {
@@ -103,7 +103,7 @@ describe('Monkey tests — Period Close Cockpit', () => {
     // reopenCount > 0 record on a period that was never closed, corrupting the audit trail.
     const r = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
-      payload: { periodId: '2026-Q2', restatementReason: 'Trying to reopen without lock', reasonCode: 'ERROR_CORRECTION' },
+      payload: { periodId: '2026-06', restatementReason: 'Trying to reopen without lock', reasonCode: 'ERROR_CORRECTION' },
     });
     expect(r.statusCode).toBe(409);
     expect((r.json() as { error: { code: string } }).error.code).toBe('ILLEGAL_TRANSITION');
@@ -114,11 +114,11 @@ describe('Monkey tests — Period Close Cockpit', () => {
     // WHY: unbounded reason strings bloat the audit DB and can trigger downstream
     // truncation, silently destroying the recorded rationale. 512 is the hard cap.
     await makeAllGreen();
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     const longReason = 'X'.repeat(600);
     const r = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
-      payload: { periodId: '2026-Q2', restatementReason: longReason, reasonCode: 'ERROR_CORRECTION' },
+      payload: { periodId: '2026-06', restatementReason: longReason, reasonCode: 'ERROR_CORRECTION' },
     });
     expect(r.statusCode).toBe(400);
     expect((r.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
@@ -131,20 +131,20 @@ describe('Monkey tests — Period Close Cockpit', () => {
     // ensure exactly one wins and the other 409s — the period_lock row must not be corrupted.
     await makeAllGreen();
     // First lock so reopen has something to race against.
-    const lockFirst = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    const lockFirst = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     expect(lockFirst.statusCode).toBe(200);
 
     // Only the approval moves the period, so the request is filed first; then the approval races another lock.
     const filed = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/period/reopen-requests',
-      payload: { periodId: '2026-Q2', restatementReason: 'Concurrent reopen attempt', reasonCode: 'ERROR_CORRECTION' },
+      payload: { periodId: '2026-06', restatementReason: 'Concurrent reopen attempt', reasonCode: 'ERROR_CORRECTION' },
     });
     expect(filed.statusCode).toBe(201);
     const { request } = filed.json() as { request: { id: string } };
 
     // Now race: another lock attempt vs the approval (only one can win).
     const [lockAgain, reopen] = await Promise.all([
-      app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } }),
+      app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } }),
       // The assertions below need the lock to reach its write first (approve-then-lock is also legal and both succeed).
       // Sending a body, which the approve route ignores, gives the two requests the same parse path so they arrive in order.
       app.inject({ method: 'POST', url: `/entities/acme:pilot-001/period/reopen-requests/${request.id}/approve`, payload: {} }),
@@ -159,7 +159,7 @@ describe('Monkey tests — Period Close Cockpit', () => {
     // The CAS must ensure exactly one of two valid pairs: either the reopen won
     // and the period is OPEN with reopenCount=1, or the lock won and the period
     // is LOCKED with reopenCount=0. Any other (status, reopenCount) pair is corruption.
-    const finalLock = getPeriodLock(db, 'acme:pilot-001', '2026-Q2');
+    const finalLock = getPeriodLock(db, 'acme:pilot-001', '2026-06');
     const validPairs = [
       { status: 'LOCKED', reopenCount: 0 },  // Second lock won, reopen was rejected.
       { status: 'OPEN', reopenCount: 1 },    // Reopen won, second lock was rejected.
@@ -176,7 +176,7 @@ describe('Monkey tests — Period Close Cockpit', () => {
     // { lights: { recon: 'green' } } in the body must not be able to bypass the gate.
     const r = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/period/lock',
-      payload: { periodId: '2026-Q2', lights: { recon: 'green', classification: 'green', je: 'green', completeness: 'green' } },
+      payload: { periodId: '2026-06', lights: { recon: 'green', classification: 'green', je: 'green', completeness: 'green' } },
     });
     expect(r.statusCode).toBe(409);
     expect((r.json() as { error: { code: string } }).error.code).toBe('LIGHTS_NOT_GREEN');
@@ -187,14 +187,14 @@ describe('Monkey tests — Period Close Cockpit', () => {
     // WHY: after a reopen the period is OPEN again. The review/lock cycle must be
     // repeated before a new snapshot can be created — there is no shortcut path.
     await makeAllGreen();
-    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-Q2' } });
+    await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/period/lock', payload: { periodId: '2026-06' } });
     // Reopen the period.
-    const reopened = await reopenPeriodViaRequest(app, 'acme:pilot-001', { periodId: '2026-Q2', restatementReason: 'Late txn arrived', reasonCode: 'LATE_ARRIVING_TXN' });
+    const reopened = await reopenPeriodViaRequest(app, 'acme:pilot-001', { periodId: '2026-06', restatementReason: 'Late txn arrived', reasonCode: 'LATE_ARRIVING_TXN' });
     expect(reopened.statusCode, reopened.body).toBe(200);
     // Attempt snapshot WITHOUT re-locking — must be blocked.
     const snapR = await app.inject({
       method: 'POST', url: '/entities/acme:pilot-001/snapshot',
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     expect(snapR.statusCode).toBe(409);
     expect((snapR.json() as { error: { code: string } }).error.code).toBe('PERIOD_NOT_LOCKED');

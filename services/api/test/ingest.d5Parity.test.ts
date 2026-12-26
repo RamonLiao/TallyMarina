@@ -10,6 +10,7 @@ import { lotsForEvent } from '../src/http/lotsForEvent.js';
 import { evaluate } from '../src/deps/rulesEngine.js';
 import { buildSnapshot, InMemorySnapshotRepo } from '../src/deps/snapshotSvc.js';
 import { DEMO_POLICY_SET, buildCoaMapping } from '../src/http/policyConstants.js';
+import { withPeriods } from './helpers/periods.js';
 
 // D5 (spec): the registry VALIDATES assetDecimals, it does not replace it. So the ingest gate
 // must leave leaf hashes, merkle roots and every previously anchored snapshot byte-identical —
@@ -24,7 +25,7 @@ import { DEMO_POLICY_SET, buildCoaMapping } from '../src/http/policyConstants.js
 // that proves the gate stores the payload VERBATIM (see the mutation notes below).
 
 const ENTITY = 'acme:pilot-001';
-const PERIOD = '2026-Q2';
+const PERIOD = '2026-06';
 // manifestHash folds in createdAtLogical (routes.ts uses Date.now()), so it is NOT a content
 // invariant. Pin it identically for both paths, otherwise a manifestHash diff would be a test
 // artifact, not a D5 signal. merkleRoot is the content invariant and needs no pinning.
@@ -40,7 +41,7 @@ function rawEvent(id: string): string {
       schemaVersion: 'v1', eventId: id, eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
       entityId: ENTITY, bookId: 'main', wallet: '0xacmeTreasury', counterparty: '0xcustomerA',
       coinType: '0x2::sui::SUI', assetDecimals: 9, quantityMinor: '5000000000',
-      eventTime: '2026-06-01T09:00:00Z', economicPurpose: 'RECEIVABLE_SETTLEMENT',
+      eventTime: '2026-06-01T09:00:00.000Z', economicPurpose: 'RECEIVABLE_SETTLEMENT',
       ownershipChange: true, considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
       rawPayloadHash: 'demo-hash', txDigest: 'DEMOReceipt001', eventIndex: 0,
     },
@@ -61,6 +62,7 @@ function registerSui(db: Db): void {
 function newDb(): Db {
   const db = openDb(':memory:');
   insertEntity(db, { id: ENTITY, displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' });
+  withPeriods(db, ENTITY);
   return db;
 }
 
@@ -71,7 +73,7 @@ const PRICES = [
 ];
 
 function pipeline(db: Db, row: EventRow): { merkleRoot: string; manifestHash: string } {
-  const output = evaluate(buildRuleInput(row, { periodId: PERIOD, periodOpen: true, lots: lotsForEvent(db, row), policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), prices: PRICES }));
+  const output = evaluate(buildRuleInput(row, { periodId: PERIOD, periodOpen: true, lots: lotsForEvent(db, row), policySet: DEMO_POLICY_SET, coaMapping: buildCoaMapping(), eventDate: '2026-06-01', prices: PRICES }));
   if (output.decision !== 'POSTABLE') throw new Error(`expected POSTABLE, got ${output.decision}`);
   expect(output.journalEntries.length).toBeGreaterThan(0);
   const { auditSnapshot } = buildSnapshot(
@@ -88,13 +90,13 @@ describe('D5: the ingest gate is byte-identical to the pre-gate path (zero re-an
     // (run-<id>) is not an accidental variable.
     const dbA = newDb();
     registerSui(dbA);
-    const { eventId } = ingestEvent(dbA, ENTITY, raw, 'evt-d5');
+    const { eventId } = ingestEvent(dbA, ENTITY, raw, Date.now(), 'evt-d5');
     const rowA = getEvent(dbA, eventId)!;
 
     // DB-B: the pre-gate writer, same id, same payload. insertEvent bypasses the registry gate,
     // so no asset registration is needed here — that is the point of the comparison.
     const dbB = newDb();
-    insertEvent(dbB, { id: eventId, entityId: ENTITY, rawJson: raw });
+    insertEvent(dbB, { id: eventId, entityId: ENTITY, rawJson: raw }, Date.now());
     const rowB = getEvent(dbB, eventId)!;
 
     const gated = pipeline(dbA, rowA);

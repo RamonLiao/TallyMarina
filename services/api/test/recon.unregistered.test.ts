@@ -21,7 +21,7 @@ describe('collectBreaks with an unregistered asset', () => {
     // WHY: recon.collect.test.ts:44 pins that a book-only asset must appear on screen.
     // Throwing would erase it — worse than printing it wrong. Guessing 9 is the bug.
     const db = freshDb();
-    const rows = collectBreaks(db, 'acme:pilot-001', '2026-Q2');
+    const rows = collectBreaks(db, 'acme:pilot-001', '2026-06');
     const usdc = rows.find((r) => r.coinType.includes('usdc'))!;
     expect(usdc.decimals).toBeNull();
     expect(usdc.unregisteredAsset).toBe(true);
@@ -31,7 +31,7 @@ describe('collectBreaks with an unregistered asset', () => {
   it('computes decimals, source and precision once the asset is registered', () => {
     const db = freshDb();
     registerTestAsset(db, 'acme:pilot-001', '0xbeef::usdc::USDC', 6);
-    const rows = collectBreaks(db, 'acme:pilot-001', '2026-Q2');
+    const rows = collectBreaks(db, 'acme:pilot-001', '2026-06');
     const usdc = rows.find((r) => r.coinType.includes('usdc'))!;
     expect(usdc.decimals).toBe(6);
     expect(usdc.unregisteredAsset).toBe(false);

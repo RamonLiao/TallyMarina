@@ -15,10 +15,10 @@ describe('JE period inheritance', () => {
     const d = db();
     insertJournalEntry(d as any, {
       id: 'je1', entityId: 'acme', eventId: 'e1', jeJson: '{}',
-      idempotencyKey: 'k1', leafHash: 'h1', periodId: '2026-Q2',
+      idempotencyKey: 'k1', leafHash: 'h1', periodId: '2026-06',
     });
     const rows = listJournal(d as any, 'acme');
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.periodId).toBe('2026-Q2');
+    expect(rows[0]!.periodId).toBe('2026-06');
   });
 });

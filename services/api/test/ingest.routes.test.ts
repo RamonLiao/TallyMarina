@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../src/store/db.js';
 import { buildTestApp, TEST_ENTITY_ID } from './helpers/app.js';
-import { lockPeriod } from '../src/periodLock/store.js';
+import { lockThrough } from './helpers/periods.js';
 import { insertAssetIfAbsent } from '../src/assets/store.js';
 
 const EID = TEST_ENTITY_ID;
@@ -18,18 +18,18 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/entities/${EID}/events`,
-      payload: { event: { eventTime: '2026-05-01T00:00:00Z' } },
+      payload: { event: { eventTime: '2026-06-01T00:00:00Z' } },
     });
     expect(r.statusCode).toBe(201);
     const body = r.json() as { eventId: string; periodId: string };
-    expect(body.periodId).toBe('2026-Q2');
+    expect(body.periodId).toBe('2026-06');
     expect(typeof body.eventId).toBe('string');
   });
 
   // WHY: an upstream that retries a delivery must get a success it can stop on, and must be told the event
   // was already there — 201 twice would say two events exist.
   it('200 with the first eventId and duplicate: true when the same event is sent again', async () => {
-    const event = { eventTime: '2026-05-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', txDigest: 'D-1', eventIndex: 0 };
+    const event = { eventTime: '2026-06-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', txDigest: 'D-1', eventIndex: 0 };
     const count = () => (app._db.prepare(`SELECT COUNT(*) AS n FROM events WHERE entity_id = ?`).get(EID) as { n: number }).n;
     const before = count();
     const first = await app.inject({ method: 'POST', url: `/entities/${EID}/events`, payload: { event } });
@@ -43,17 +43,17 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
   // WHY: a locked period must surface as a structured 409, not a raw thrown error —
   // callers need periodId/eventTime in `details` to explain the rejection to a human.
   it('409 PERIOD_LOCKED_FOR_DATE when the target period is LOCKED', async () => {
-    lockPeriod(app._db, { entityId: EID, periodId: '2026-Q1', lightsSnapshot: '{}', lockedBy: 'tester', now: Date.now() });
+    lockThrough(app._db, EID, '2026-07');
     const r = await app.inject({
       method: 'POST',
       url: `/entities/${EID}/events`,
-      payload: { event: { eventTime: '2026-02-01T00:00:00Z' } },
+      payload: { event: { eventTime: '2026-07-01T00:00:00Z' } },
     });
     expect(r.statusCode).toBe(409);
     const body = r.json() as { error: { code: string; message: string; details: { periodId: string; eventTime: string } } };
     expect(body.error.code).toBe('PERIOD_LOCKED_FOR_DATE');
     expect(typeof body.error.message).toBe('string');
-    expect(body.error.details).toEqual({ periodId: '2026-Q1', eventTime: '2026-02-01T00:00:00Z' });
+    expect(body.error.details).toEqual({ periodId: '2026-07', eventTime: '2026-07-01T00:00:00Z' });
   });
 
   // WHY: a payload with no eventTime must fail loud as a client error (400), not
@@ -94,7 +94,7 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/entities/${EID}/events`,
-      payload: { event: { eventTime: '2026-05-01T00:00:00Z', coinType: '0x9::foo::FOO', assetDecimals: 9 } },
+      payload: { event: { eventTime: '2026-06-01T00:00:00Z', coinType: '0x9::foo::FOO', assetDecimals: 9 } },
     });
     expect(r.statusCode).not.toBe(500);
     expect(r.statusCode).toBe(422);
@@ -113,7 +113,7 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/entities/${EID}/events`,
-      payload: { event: { eventTime: '2026-05-01T00:00:00Z', coinType: '0x2::sui::SUI', assetDecimals: 6 } },
+      payload: { event: { eventTime: '2026-06-01T00:00:00Z', coinType: '0x2::sui::SUI', assetDecimals: 6 } },
     });
     expect(r.statusCode).not.toBe(500);
     expect(r.statusCode).toBe(422);

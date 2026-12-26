@@ -4,6 +4,7 @@ import { MembersPanel } from './MembersPanel';
 import { SignersPanel } from './SignersPanel';
 import { AddressesPanel } from './AddressesPanel';
 import { CredentialsPanel } from './CredentialsPanel';
+import { PeriodSettingsPanel } from './PeriodSettingsPanel';
 import './settings.css';
 
 export function SettingsWorkspace() {
@@ -17,6 +18,7 @@ export function SettingsWorkspace() {
       {/* Keyed by company: an open confirm box, a message or a 202 hold never carries over to another company's proposal with the same id. */}
       <SignersPanel key={entity.id} entityId={entity.id} selfEmail={account?.email ?? null} />
       <AddressesPanel entityId={entity.id} />
+      <PeriodSettingsPanel key={`periods-${entity.id}`} entityId={entity.id} />
       <CredentialsPanel />
     </div>
   );

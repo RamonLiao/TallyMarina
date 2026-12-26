@@ -9,6 +9,7 @@ import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { DEMO_COA_RULES } from '../src/http/policyConstants.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 const cfg = loadConfig({
   SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: '0xpkg',
@@ -24,7 +25,7 @@ const stubClient: GeminiClient = {
 };
 
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 
 let app: FastifyInstance;
 let db: Db;
@@ -32,6 +33,7 @@ let db: Db;
 beforeEach(async () => {
   db = openDb(':memory:');
   insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xchain', originalPackageId: '0xpkg' });
+  withPeriods(db, E);
   ensurePolicySeed(db);
   app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,
@@ -48,7 +50,7 @@ function openingLot(over: Record<string, unknown> = {}): Record<string, unknown>
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'OPENING_LOT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: '0x2::sui::SUI',
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'OPENING_BALANCE', ownershipChange: true, openingCostMinor: '500000',
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -56,7 +58,7 @@ function openingLot(over: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 function seedAuto(id: string, raw: Record<string, unknown>): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',

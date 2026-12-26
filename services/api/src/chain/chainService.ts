@@ -19,6 +19,9 @@ import {
   getLatestSnapshotSeq, getSnapshot, listSnapshotsByStatus, listSnapshotsForPeriod, markSnapshotPendingReview,
   revertSnapshotToFrozen, setSnapshotStatus, type SnapshotRow,
 } from '../store/snapshotStore.js';
+import { getPeriodLock } from '../periodLock/store.js';
+import { listJournal } from '../store/journalStore.js';
+import { buildMerkle, type JournalEntry } from '../deps/rulesEngine.js';
 import { computeSupersedesChainSeq, toAnchorDTO, type AnchorDTO } from '../http/anchorService.js';
 import {
   countChainTxSince, getChainTx, insertChainTx, listChainTxByStatus, transitionChainTx, type ChainTxRow,
@@ -135,7 +138,7 @@ function normAddr(raw: string, what: string): string {
   try { return normalizeAddress(raw); } catch { throw validation(`${what} is not a valid Sui address`); }
 }
 
-/** Validates and NORMALISES (addresses) an intent from outside; the result is also what is stored and compared. */
+/** Validates and NORMALISES (addresses, proposal ids) an intent from outside; the result is also what is stored and compared. */
 export function parseClientIntent(raw: unknown): ClientIntent {
   const r = intentSchema.safeParse(raw);
   if (!r.success) throw validation(`invalid intent: ${r.error.issues[0]?.message ?? 'malformed'}`);
@@ -146,7 +149,8 @@ export function parseClientIntent(raw: unknown): ClientIntent {
     case 'proposeSetThresholds': return { kind: i.kind, admin: i.admin, anchor: i.anchor };
     case 'createChain': return { kind: i.kind };
     case 'proposeAnchor': return { kind: i.kind, snapshotId: i.snapshotId };
-    default: return { kind: i.kind, proposalId: i.proposalId };
+    // The one decimal form the database holds: "07" would find the proposal on chain and miss it in every text comparison.
+    default: return { kind: i.kind, proposalId: BigInt(i.proposalId).toString() };
   }
 }
 
@@ -224,10 +228,27 @@ function snapshotFor(db: Db, entityId: string, a: AnchorContent, proposalId: big
 const isSuperseded = (db: Db, s: SnapshotRow) => s.seq < getLatestSnapshotSeq(db, s.entityId, s.periodId);
 
 /**
+ * Why a snapshot must not be anchored for the state its month is in, or null (design 1c §4). Reopening a month leaves its
+ * snapshot and any proposal for it in place; anchoring them would put books on chain that are being, or have been, replaced.
+ * The entries of a month that was never reopened are the ones its snapshot was frozen from.
+ */
+function booksRefusal(db: Db, s: SnapshotRow): ApiError | null {
+  const lock = getPeriodLock(db, s.entityId, s.periodId);
+  if (lock.status !== 'LOCKED') {
+    return new ApiError(409, 'PERIOD_NOT_LOCKED', `period ${s.periodId} is open: snapshot ${s.id} is from before that; lock the period and freeze it again`);
+  }
+  if (lock.reopenCount === 0) return null;
+  const jes = listJournal(db, s.entityId, s.periodId).map((r) => JSON.parse(r.jeJson) as JournalEntry);
+  if (jes.length > 0 && buildMerkle(jes).manifest.merkleRoot === s.merkleRoot) return null;
+  return new ApiError(409, 'ANCHOR_SUPERSEDED', `the books of ${s.periodId} changed after snapshot ${s.id}; freeze the period again and anchor that`);
+}
+
+/**
  * Why the service must not sponsor a transaction that can EXECUTE this proposal (approve, executeMatured), or null.
  * The view's iCanApprove / iCanExecute come from the same answer, so the hint and the gate cannot drift.
  * - anchor: only an unanchored snapshot of this company with exactly this content that is still the latest version of its
- *   period (S-F2: a superseded version would make a known-stale root an on-chain fact).
+ *   period (S-F2: a superseded version would make a known-stale root an on-chain fact), of a locked month whose books are
+ *   still the snapshot's (booksRefusal).
  * - addSigner: the address must be an unrevoked credential of a CURRENT member, under that member's code (the lookup
  *   proposeAddSigner uses). A proposal made straight on chain for anyone else cannot be prevented, nor its approval by a
  *   signer paying their own gas; this only makes sure the service never pays for approving or executing it.
@@ -241,6 +262,7 @@ function executionRefusal(db: Db, entityId: string, p: OpenProposal): ApiError |
     if (isSuperseded(db, snap)) {
       return new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot ${snap.id} is no longer the latest version of ${snap.periodId}; propose the latest one`);
     }
+    return booksRefusal(db, snap);
   }
   if (a.kind === 'addSigner') {
     const owner = findCompanyCredentialOwner(db, entityId, a.address);
@@ -417,7 +439,11 @@ function assertCanPropose(state: ChainState, member: string): void {
   }
 }
 
-interface Planned { chainIntent: ChainIntent; stored: ClientIntent }
+interface Planned {
+  chainIntent: ChainIntent; stored: ClientIntent;
+  /** Set when landing can put a snapshot on chain: which one (null = could not be told). Decided from the chain's proposal. */
+  anchors?: { snapshotId: string | null };
+}
 
 function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: string, intent: ClientIntent, state: ChainState | null): Planned {
   if (intent.kind === 'createChain') {
@@ -468,21 +494,23 @@ function planIntent(deps: ChainDeps, ent: EntityRow, accountId: string, sender: 
         if (e instanceof AnchorError) throw new ApiError(400, e.code, e.message);
         throw e;
       }
-      return { stored: intent, chainIntent: { kind: 'proposeAnchor', chainObjectId, args, baseSeq: st.seq } };
+      return { stored: intent, chainIntent: { kind: 'proposeAnchor', chainObjectId, args, baseSeq: st.seq }, anchors: { snapshotId: snap.id } };
     }
     default: {
       const p = findProposal(st, intent.proposalId);
+      let anchors: Planned['anchors'];
       if (intent.kind === 'approve' || intent.kind === 'executeMatured') {
         // The two intents that can execute a proposal: sponsor only what the database holds (ids are never reused, content
         // is immutable, so what is checked here is what the chain executes), before anything is sponsored.
         const refusal = executionRefusal(deps.db, ent.id, p);
         if (refusal) throw refusal;
+        if (p.action.kind === 'anchor') anchors = { snapshotId: snapshotFor(deps.db, ent.id, p.action, p.id)?.id ?? null };
       }
       const f = proposalFacts(st, p, nowMs);
       const pw = powers(st, p, f, [sender], nowMs);
       const need = { approve: pw.canApprove, withdraw: pw.canWithdraw, veto: pw.canVeto, executeMatured: pw.canExecute, prune: pw.canPrune }[intent.kind];
       if (!need) throw mismatch(`${intent.kind} would not be accepted for proposal ${intent.proposalId} in its current state`);
-      return { stored: intent, chainIntent: { kind: intent.kind, chainObjectId, proposalId: BigInt(intent.proposalId) } };
+      return { stored: intent, chainIntent: { kind: intent.kind, chainObjectId, proposalId: BigInt(intent.proposalId) }, ...(anchors ? { anchors } : {}) };
     }
   }
 }
@@ -498,6 +526,8 @@ function checkAnchorSnapshot(db: Db, entityId: string, snapshotId: string): void
   if (snap.seq < latestSeq) {
     throw new ApiError(409, 'ANCHOR_SUPERSEDED', `snapshot seq ${snap.seq} superseded by seq ${latestSeq}; anchor the latest`);
   }
+  const refusal = booksRefusal(db, snap);
+  if (refusal) throw refusal;
 }
 
 export async function prepareChainTx(
@@ -556,6 +586,7 @@ export async function prepareChainTx(
           digest: sponsored.digest, entityId: a.entityId, accountId: a.accountId, sender, intentJson,
           status: 'AWAITING_SIGNATURE', abortCode: null, createdAt: now.toISOString(),
           expiresAt: new Date(now.getTime() + deps.cfg.chainTxTtlSeconds * 1000).toISOString(),
+          canAnchor: plan.anchors !== undefined, snapshotId: plan.anchors?.snapshotId ?? null,
         });
       })();
     } finally { release(accKey); release(entKey); }
@@ -832,7 +863,7 @@ async function completedByAnother(deps: ChainDeps, row: ChainTxRow): Promise<Cha
   if (state.proposals.some((p) => p.id === id) || state.lastAnchor?.proposalId !== id) return null;
   await reconcileEntity(deps, row.entityId, state);
   const ent = getEntity(deps.db, row.entityId)!;
-  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorOriginalPackageId).find((a) => a.proposalId === intent.proposalId && a.seq === Number(state.seq));
+  const done = listAnchorsOfPackage(deps.db, ent.id, deps.cfg.anchorOriginalPackageId).find((a) => a.proposalId === id.toString() && a.seq === Number(state.seq));
   if (!done) return null;
   return { status: 'SUCCEEDED', chain: buildView(deps, ent, row.accountId, state), anchor: toAnchorDTO(done, deps.cfg.anchorOriginalPackageId) };
 }
@@ -861,6 +892,18 @@ export async function executeChainTx(
     const i = JSON.parse(r.intentJson) as ClientIntent;
     return i.kind === 'proposeAddSigner' && findCompanyCredentialOwner(deps.db, r.entityId, i.credentialAddress) === null;
   };
+  // The same for an anchor whose month was reopened after prepare checked it: asked about the snapshot prepare recorded, not
+  // looked up again. What cannot be told is refused; a transaction that cannot anchor (a signer change, a withdrawal) never is.
+  const booksGone = (r: ChainTxRow): ApiError | null => {
+    if (r.canAnchor === null) {
+      const { kind } = JSON.parse(r.intentJson) as ClientIntent;
+      return ['proposeAnchor', 'approve', 'executeMatured'].includes(kind)
+        ? mismatch('this transaction was prepared by an earlier version of the service; prepare it again') : null;
+    }
+    if (!r.canAnchor) return null;
+    const snap = r.snapshotId === null ? null : getSnapshot(deps.db, r.snapshotId);
+    return snap === null ? mismatch('the snapshot this transaction would anchor cannot be found; prepare it again') : booksRefusal(deps.db, snap);
+  };
   let handOver = true;
   await deps.mutex.run(row.entityId, async () => {
     // Read again now that the lock is held: while this call waited, a newer request of the same member may have
@@ -877,9 +920,14 @@ export async function executeChainTx(
         transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
         throw mismatch('the person this transaction would add as a signer is no longer a member of this company (or that credential was revoked); nothing was submitted');
       }
+      const refusal = booksGone(current);
+      if (refusal) {
+        transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'NOT_LANDED');
+        throw refusal;
+      }
       transitionChainTx(deps.db, current.digest, ['AWAITING_SIGNATURE'], 'SUBMITTED');
-    } else if (current.status !== 'SUBMITTED' || addTargetGone(current)) {
-      // Final meanwhile, or already handed over once for a target who is gone (it may have landed): not handed over
+    } else if (current.status !== 'SUBMITTED' || addTargetGone(current) || booksGone(current)) {
+      // Final meanwhile, or already handed over once for a target or books that are gone (it may have landed): not handed over
       // (again); the chain lookup below decides as usual.
       handOver = false;
     }

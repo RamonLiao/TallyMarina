@@ -4,6 +4,8 @@ export type ChainTxStatus = 'AWAITING_SIGNATURE' | 'SUBMITTED' | 'SUCCEEDED' | '
 export interface ChainTxRow {
   digest: string; entityId: string; accountId: string; sender: string; intentJson: string;
   status: ChainTxStatus; abortCode: string | null; createdAt: string; expiresAt: string;
+  /** Whether landing can put a snapshot on chain, and which one. null = prepared before this was recorded. */
+  canAnchor: boolean | null; snapshotId: string | null;
 }
 
 function map(r: Record<string, unknown>): ChainTxRow {
@@ -11,14 +13,16 @@ function map(r: Record<string, unknown>): ChainTxRow {
     digest: r.digest as string, entityId: r.entity_id as string, accountId: r.account_id as string,
     sender: r.sender as string, intentJson: r.intent_json as string, status: r.status as ChainTxStatus,
     abortCode: r.abort_code as string | null, createdAt: r.created_at as string, expiresAt: r.expires_at as string,
+    canAnchor: r.can_anchor === null ? null : r.can_anchor === 1, snapshotId: r.snapshot_id as string | null,
   };
 }
 
 export function insertChainTx(db: Db, r: ChainTxRow): void {
   db.prepare(
-    `INSERT INTO chain_tx (digest, entity_id, account_id, sender, intent_json, status, abort_code, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(r.digest, r.entityId, r.accountId, r.sender, r.intentJson, r.status, r.abortCode, r.createdAt, r.expiresAt);
+    `INSERT INTO chain_tx (digest, entity_id, account_id, sender, intent_json, status, abort_code, created_at, expires_at, can_anchor, snapshot_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(r.digest, r.entityId, r.accountId, r.sender, r.intentJson, r.status, r.abortCode, r.createdAt, r.expiresAt,
+    r.canAnchor === null ? null : Number(r.canAnchor), r.snapshotId);
 }
 
 export function getChainTx(db: Db, digest: string): ChainTxRow | null {

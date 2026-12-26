@@ -27,7 +27,7 @@ vi.mock('../../data/useCloseCockpit', () => ({
   useCloseCockpit: vi.fn(),
 }));
 vi.mock('../../app/WorkspaceContext', () => ({ useWorkspace: () => ({ setWorkspace: vi.fn() }) }));
-vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-Q2' }) }));
+vi.mock('../../app/EntityContext', () => ({ useEntityCtx: () => ({ setStep: vi.fn(), periodId: '2026-06' }) }));
 
 import { useCloseCockpit } from '../../data/useCloseCockpit';
 
@@ -47,7 +47,7 @@ describe('CloseCockpit stale revaluation light', () => {
 describe('LockPanel stale blocker', () => {
   it('lists a stale revaluation light as a blocker and disables lock', () => {
     const data = cockpit();
-    render(<LockPanel data={data} entityId="e1" periodId="2026-Q2" onChanged={vi.fn()} />);
+    render(<LockPanel data={data} entityId="e1" periodId="2026-06" onChanged={vi.fn()} />);
     expect(screen.getByRole('button', { name: /lock/i })).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent(/revaluation/i);
   });

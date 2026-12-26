@@ -216,8 +216,8 @@ describe('C6a: actions sent straight to the contract', () => {
 describe('anchors the service never saw', () => {
   it('two direct anchors (seq two ahead): unrecordedAnchors, and only the latest is written, because it matches a snapshot', async () => {
     const { h, alice } = await enabled();
-    freeze(h, 's1', { periodId: '2026-Q1' }); freeze(h, 's2');
-    await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's1', '2026-Q1'));
+    freeze(h, 's1', { periodId: '2026-05' }); freeze(h, 's2');
+    await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's1', '2026-05'));
     await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's2'));
     const v = await view(h, alice);
     expect([v.seq, v.unrecordedAnchors]).toEqual([2, true]);
@@ -249,8 +249,8 @@ describe('anchors the service never saw', () => {
 
   it('a transaction that anchored twice: the event is picked by seq and content, not by position', async () => {
     const { h, alice } = await enabled();
-    freeze(h, 's1', { periodId: '2026-Q1' }); freeze(h, 's2');
-    const first = await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's1', '2026-Q1'));
+    freeze(h, 's1', { periodId: '2026-05' }); freeze(h, 's2');
+    const first = await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's1', '2026-05'));
     const second = await h.fake.direct(alice.signers[0]!.address, anchorIntent(h, 's2'));
     // Report the last transaction as one that carried both anchors, the earlier one first.
     const ev = (o: typeof first.outcome) => (o.status === 'success' ? o.events.filter((e) => e.type === 'SnapshotAnchored') : []);

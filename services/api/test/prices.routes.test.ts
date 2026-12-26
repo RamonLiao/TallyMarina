@@ -87,17 +87,23 @@ describe('/entities/:id/prices', () => {
       expect(res.json().asOf).toBe('2026-06-29');
     });
 
-    // External review (should-fix): period cutoffs are now a pure quarter computation, not a
-    // hard-coded table, so a well-formed date in ANY quarter (e.g. 2025-01-01, in 2025-Q1) now
-    // legitimately resolves instead of 400ing — that's the intended fix (an entity is no
-    // longer permanently uncloseable for any period someone forgot to add to a table). Only a
-    // malformed asOf string still 400s.
-    it('201s a well-formed asOf in a period outside the old hard-coded table (now computable)', async () => {
+    // Any month the company has takes a price, not only its first or its current one.
+    it('201s an asOf in a later month', async () => {
       const res = await app.inject({
         method: 'POST', url: `/entities/${TEST_ENTITY_ID}/prices`,
-        payload: { coinType: SUI, asOf: '2025-01-01', price: '1400.00' },
+        payload: { coinType: SUI, asOf: '2026-07-01', price: '1400.00' },
       });
       expect(res.statusCode).toBe(201);
+    });
+
+    // The demo company starts in June 2026: a price for a month it does not have could never be used.
+    it.each([['2026-05-31'], ['2025-01-01'], ['2099-01-01']])('400s %s, a date in none of its months', async (asOf) => {
+      const res = await app.inject({
+        method: 'POST', url: `/entities/${TEST_ENTITY_ID}/prices`,
+        payload: { coinType: SUI, asOf, price: '1400.00' },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('VALIDATION');
     });
 
     it('400s a malformed asOf string', async () => {
@@ -108,10 +114,10 @@ describe('/entities/:id/prices', () => {
       expect(res.statusCode).toBe(400);
     });
 
-    it("400s a well-formed but non-existent calendar day (F3: '2026-04-31' must not persist)", async () => {
+    it("400s a well-formed but non-existent calendar day (F3: '2026-06-31' must not persist)", async () => {
       const res = await app.inject({
         method: 'POST', url: `/entities/${TEST_ENTITY_ID}/prices`,
-        payload: { coinType: SUI, asOf: '2026-04-31', price: '1400.00' },
+        payload: { coinType: SUI, asOf: '2026-06-31', price: '1400.00' },
       });
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('VALIDATION');

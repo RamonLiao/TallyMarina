@@ -19,7 +19,7 @@ function creds(spy: { mock: { calls: unknown[][] } }, i = 0) {
 
 it('useReconciliation sends the session cookie and reports UNAUTHENTICATED', async () => {
   const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => UNAUTH());
-  const { result } = renderHook(() => useReconciliation('e1'));
+  const { result } = renderHook(() => useReconciliation('e1', '2026-06'));
   await waitFor(() => expect(result.current.error).toBeDefined());
   expect(creds(spy)).toBe('include');
   expect(handler).toHaveBeenCalledTimes(1);

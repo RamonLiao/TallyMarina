@@ -15,6 +15,7 @@ import App from '../App';
 import * as endpoints from '../api/endpoints';
 import { chainView, meSigner } from './chainFixtures';
 import { GOOGLE_CRED } from '../signing/testUtils';
+import { periodsBody } from './periodFixtures';
 
 // The signing credential is the account's Google sign-in, ready to sign (no real wallet in jsdom). Built inline: the
 // factory cannot import the test helpers, which import this very module.
@@ -58,6 +59,7 @@ function freshQC() {
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([entity]);
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   vi.spyOn(endpoints, 'ingest').mockResolvedValue({ ingested: 2, events: [] });
   vi.spyOn(endpoints, 'listEvents').mockResolvedValue([
     { id: 'e1', entityId: entity.id, status: 'AUTO', normalized: {}, ai: { eventType: 'X', purpose: 'Y', counterparty: null, confidence: 0.92, reasoning: 'ok' }, final: null, routing: 'AUTO' },
@@ -67,7 +69,7 @@ beforeEach(() => {
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([
     { id: 'j1', eventId: 'e1', idempotencyKey: 'k1', leafHash: '0xabc1234567', je: { idempotencyKey: 'k1', lineageHash: '0xL', reversalOf: null, lines: [{ account: 'A', side: 'DEBIT', amountMinor: '10', origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: null }] } },
   ]);
-  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
+  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-06', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
   // One signer: anchoring is one step. The chain view and the sponsored transaction are the server's; the credential signs.
   vi.spyOn(endpoints, 'getChainView').mockResolvedValue(chainView({ signers: [meSigner({ address: GOOGLE_CRED.address })] }));
   vi.spyOn(endpoints, 'prepareChainTx').mockResolvedValue({ bytes: 'BYTES', digest: 'DIGEST' });

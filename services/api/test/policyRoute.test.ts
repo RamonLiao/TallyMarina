@@ -8,6 +8,7 @@ import { DEMO_POLICY_SET, DEMO_COA_RULES } from '../src/http/policyConstants.js'
 import { insertEntity } from '../src/store/entityStore.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 const cfg = loadConfig({
   SUI_NETWORK: 'testnet', SUI_GRPC_URL: 'https://grpc', ANCHOR_PACKAGE_ID: '0xpkg',
@@ -29,6 +30,7 @@ beforeEach(async () => {
   // openDb's ensurePolicySeed ran before this entity existed; insert it then re-run so
   // /policy/active (which now requires the entity + a persisted policy row) has both.
   insertEntity(db, { id: cfg.entityId, displayName: 'Acme', chainObjectId: '0xchain', originalPackageId: '0xpkg' });
+  withPeriods(db, cfg.entityId);
   ensurePolicySeed(db);
   app = buildSessionApp({
     db, cfg, classifyClient: stubClient, copilotClient: stubClient,
@@ -59,7 +61,7 @@ describe('GET /policy/active', () => {
     // Fail-closed: no suspense default — unmapped legs must MAPPING_MISSING (review C3).
     expect(body.coaMapping.defaultAccount).toBeNull();
     expect(typeof body.periodId).toBe('string');
-    expect(body.periodId).toBe('2026-Q2');
+    expect(body.periodId).toBe('2026-06');
   });
 
   it('exposes the persisted doc and versions (additive fields)', async () => {

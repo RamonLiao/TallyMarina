@@ -19,6 +19,7 @@ vi.mock('@mysten/dapp-kit-react', () => ({ useDAppKit: () => ({}), useWallets: (
 vi.mock('@mysten/enoki', () => ({ isEnokiWallet: () => false }));
 
 import { AnchorStep } from '../steps/AnchorStep';
+import { periodsBody } from './periodFixtures';
 
 it('renders an anchor exactly once even after the refetch returns the same id', async () => {
   const made = {
@@ -27,13 +28,14 @@ it('renders an anchor exactly once even after the refetch returns the same id', 
     proposalId: '7', preparer: GOOGLE_ADDRESS, approvers: [GOOGLE_ADDRESS], legacy: false,
   };
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
-  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-Q2', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
+  vi.spyOn(endpoints, 'snapshot').mockResolvedValue({ id: 's1', periodId: '2026-06', manifestHash: '0xMH', merkleRoot: '0xMR', leafCount: 1, supersedesSeq: null, status: 'FROZEN' });
   vi.spyOn(endpoints, 'getChainView').mockResolvedValue(chainView());
   vi.spyOn(endpoints, 'prepareChainTx').mockResolvedValue({ bytes: 'BYTES', digest: 'DIGEST' });
   vi.spyOn(endpoints, 'executeChainTx').mockResolvedValue({ status: 'SUCCEEDED', chain: chainView(), anchor: made });
   // The refetch returns the SAME anchor the transaction produced: the collision case.
-  vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [{ ...made, merkleRoot: '0xMR', periodId: '2026-Q2', leafCount: 1 }], inclusionProof: null });
+  vi.spyOn(endpoints, 'getAnchors').mockResolvedValue({ anchors: [{ ...made, merkleRoot: '0xMR', periodId: '2026-06', leafCount: 1 }], inclusionProof: null });
   vi.spyOn(endpoints, 'getJournal').mockResolvedValue([]);
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
 
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(

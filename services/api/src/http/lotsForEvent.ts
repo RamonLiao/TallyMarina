@@ -15,7 +15,8 @@ import { basisOf } from '../revaluation/orchestrate.js';
 // derecognize the REVALUED carrying, not raw FIFO cost. Same per-coin basis dispatch a
 // revaluation run used (basisOf), so foldValuationStates' mixed-basis guard (CPA B2) reads
 // consistently with what a run wrote. Lots with no lot_valuation rows (never revalued) are
-// returned untouched — byte-identical to pre-Task-10 behavior (regression lock).
+// returned untouched — byte-identical to pre-Task-10 behavior (regression lock), and so are those whose
+// valuations add up to zero.
 //
 // `doc` (I2 final-review): the two hot callers — run-rules' posting loop and collectExceptions —
 // iterate many events while the entity's active policy is FIXED for the whole pass, so they load
@@ -24,7 +25,8 @@ import { basisOf } from '../revaluation/orchestrate.js';
 // omitted, the same active policy is loaded — behavior is identical either way.
 export function lotsForEvent(db: Db, event: EventRow, doc?: PolicyDoc): PositionLot[] {
   const raw = JSON.parse(event.rawJson) as NormalizedEvent;
-  const lots = foldRemainingLots(db, event.entityId, raw.wallet, raw.coinType);
+  // Ingest takes events without a coin (the engine's type does not say so). They have no lots.
+  const lots = foldRemainingLots(db, event.entityId, raw.wallet, raw.coinType ?? null);
   if (lots.length === 0) return lots;
   const policyDoc = doc ?? getActivePolicy(db, event.entityId).doc;
   const basis = basisOf(policyDoc, raw.coinType);

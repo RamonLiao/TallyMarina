@@ -30,7 +30,7 @@ beforeEach(() => {
 });
 
 it('fetches policy active with the entityId', async () => {
-  const { result } = renderHook(() => usePolicyData('e1'));
+  const { result } = renderHook(() => usePolicyData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
   expect(endpoints.getPolicyActive).toHaveBeenCalledWith('e1');
 });
@@ -40,7 +40,7 @@ it('applyPolicyChanges calls patchPolicySet and refetches on success', async () 
     policyVersion: 2, policyDoc: { policySetVersion: 'demo-ps-2' },
   } as never);
 
-  const { result } = renderHook(() => usePolicyData('e1'));
+  const { result } = renderHook(() => usePolicyData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
   expect(endpoints.getPolicyActive).toHaveBeenCalledTimes(1);
 
@@ -58,7 +58,7 @@ it('applyPolicyChanges calls patchPolicySet and refetches on success', async () 
 it('applyPolicyChanges throws on API error and does not swallow it', async () => {
   vi.mocked(endpoints.patchPolicySet).mockRejectedValue(new Error('CURRENCY_LOCKED'));
 
-  const { result } = renderHook(() => usePolicyData('e1'));
+  const { result } = renderHook(() => usePolicyData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
 
   await expect(
@@ -73,7 +73,7 @@ it('applyCoaMapping calls putCoaMapping and refetches on success', async () => {
     coaVersion: 2, ruleVersion: 'rv-2', policyVersion: 1, rules: [],
   } as never);
 
-  const { result } = renderHook(() => usePolicyData('e1'));
+  const { result } = renderHook(() => usePolicyData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
   expect(endpoints.getPolicyActive).toHaveBeenCalledTimes(1);
 
@@ -90,7 +90,7 @@ it('applyCoaMapping calls putCoaMapping and refetches on success', async () => {
 it('applyCoaMapping throws on API error and does not swallow it', async () => {
   vi.mocked(endpoints.putCoaMapping).mockRejectedValue(new Error('DUPLICATE_RULE'));
 
-  const { result } = renderHook(() => usePolicyData('e1'));
+  const { result } = renderHook(() => usePolicyData('e1', '2026-06'));
   await waitFor(() => expect(result.current.data).toBeDefined());
 
   await expect(

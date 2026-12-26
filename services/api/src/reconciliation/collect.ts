@@ -22,25 +22,30 @@ export interface ReconBreak {
   precision: BreakPrecision | null;
   openingMinor: string; movementMinor: string; computedMinor: string;
   statementMinor: string; breakMinor: string; thresholdMinor: string;
+  /** 'NONE' = there is no statement for this month, so statementMinor '0' is a placeholder, not a stated balance. */
+  statement: 'MOCK' | 'NONE';
+  /** A person must decide this row before the month can lock. */
   material: boolean;
   control: { debitMinor: string; creditMinor: string; legs: number };
 }
 
-function loadReconFixtureTolerant(entityId: string): import('./types.js').ReconFixtureRow[] {
+function loadReconFixtureTolerant(entityId: string, periodId: string): import('./types.js').ReconFixtureRow[] | null {
   try {
-    return loadReconFixture(entityId);
+    return loadReconFixture(entityId, periodId);
   } catch (e) {
     if (e instanceof Error && e.message === `no recon fixture for entity ${entityId}`) {
-      return []; // missing = not configured; treat as empty (vacuously satisfied)
+      return null; // no statement for this month
     }
     throw e; // malformed fixture — fail loud (Rule 12)
   }
 }
 
-export function collectBreaks(db: Db, entityId: string, _periodId: string): ReconBreak[] {
-  const fixture = loadReconFixtureTolerant(entityId); // missing → empty; malformed → throws
-  // TODO(multi-period): _periodId is currently ignored — all entity JEs count toward the single demo period. Apply a date/period cutoff filter here when multi-period lands (spec §8).
-  const { byKey, control } = walletAssetMovements(db, entityId);
+export function collectBreaks(db: Db, entityId: string, periodId: string): ReconBreak[] {
+  const loaded = loadReconFixtureTolerant(entityId, periodId); // missing → null; malformed → throws
+  // Without a statement every coin the month moved is a difference, to be explained by hand before the lock (design 1c §8).
+  const statementSource = loaded === null ? 'NONE' : 'MOCK';
+  const fixture = loaded ?? [];
+  const { byKey, control } = walletAssetMovements(db, entityId, periodId);
 
   // Row keys = union of fixture keys and book-movement keys (two-directional).
   // KNOWN COSMETIC: keys are raw `wallet|coinType` from the fixture and lot_movement as-written.
@@ -69,7 +74,8 @@ export function collectBreaks(db: Db, entityId: string, _periodId: string): Reco
     const abs = brk < 0n ? -brk : brk;
     // material = a nonzero break at or above threshold. A zero break is always balanced,
     // even when threshold === 0 (zero-tolerance still requires an actual difference).
-    const material = abs > 0n && abs >= threshold;
+    // Without a statement there is nothing to balance against: whatever moved must be explained, also when it nets to zero.
+    const material = loaded === null ? ctl.debit > 0n || ctl.credit > 0n : abs > 0n && abs >= threshold;
     const asset = getAssetDecimals(db, entityId, coinType);
     const breakMinor = brk.toString();
     out.push({
@@ -81,6 +87,7 @@ export function collectBreaks(db: Db, entityId: string, _periodId: string): Reco
       precision: asset === null ? null : breakPrecision(breakMinor, asset.decimals),
       openingMinor: opening.toString(), movementMinor: movement.toString(), computedMinor: computed.toString(),
       statementMinor: statement.toString(), breakMinor, thresholdMinor: threshold.toString(),
+      statement: statementSource,
       material,
       control: { debitMinor: ctl.debit.toString(), creditMinor: ctl.credit.toString(), legs: ctl.legs },
     });

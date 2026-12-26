@@ -15,9 +15,10 @@ import { loginAs, makeTestSigner } from './helpers/auth.js';
 import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { reopenPeriodViaRequest } from './helpers/reopen.js';
+import { withPeriods } from './helpers/periods.js';
 
-const P = '2026-Q2';
-const P2 = '2026-Q3';
+const P = '2026-06';
+const P2 = '2026-07';
 
 interface Who { cookie: string; accountId: string; email: string; signer: ReturnType<typeof makeTestSigner> }
 
@@ -149,20 +150,20 @@ describe('separation of duties over HTTP', () => {
 
 describe('request validation: every other field is valid', () => {
   const without = (k: keyof typeof BODY) => Object.fromEntries(Object.entries(BODY).filter(([key]) => key !== k));
-  it.each<[string, unknown, string]>([
-    ['missing periodId', without('periodId'), 'periodId'],
-    ['empty periodId', { ...BODY, periodId: '' }, 'periodId'],
+  it.each<[string, unknown, string, string?]>([
+    ['missing periodId', without('periodId'), 'periodId', 'PERIOD_ID_REQUIRED'],
+    ['empty periodId', { ...BODY, periodId: '' }, 'periodId', 'PERIOD_ID_REQUIRED'],
     ['non-string periodId', { ...BODY, periodId: 5 }, 'periodId'],
     ['empty reason', { ...BODY, restatementReason: '   ' }, 'restatementReason'],
     ['513-character reason', { ...BODY, restatementReason: 'x'.repeat(513) }, 'restatementReason'],
     ['unknown reasonCode', { ...BODY, reasonCode: 'TOTALLY_UNKNOWN' }, 'reasonCode'],
     ['non-string affectedAmountEstimate', { ...BODY, affectedAmountEstimate: 5 }, 'affectedAmountEstimate'],
     ['65-character affectedAmountEstimate', { ...BODY, affectedAmountEstimate: '9'.repeat(65) }, 'affectedAmountEstimate'],
-  ])('%s: 400 VALIDATION naming the field, nothing stored', async (_name, payload, field) => {
+  ])('%s: 400 naming the field, nothing stored', async (_name, payload, field, expected = 'VALIDATION') => {
     lock();
     const r = await signed(a, requestReq(payload));
     expect(r.statusCode, r.body).toBe(400);
-    expect(code(r)).toBe('VALIDATION');
+    expect(code(r)).toBe(expected);
     expect(errMessage(r)).toContain(field);
     expect(count('SELECT COUNT(*) AS n FROM reopen_request')).toBe(0);
     expect(count('SELECT COUNT(*) AS n FROM action_signature')).toBe(0);
@@ -170,19 +171,21 @@ describe('request validation: every other field is valid', () => {
 
   it('the limits themselves are accepted: 512-character reason, 64-character estimate, no estimate', async () => {
     lock();
-    lock(P2);
     await file(a, { ...BODY, restatementReason: 'x'.repeat(512), affectedAmountEstimate: '9'.repeat(64) });
+    lock(P2);
     await file(a, { periodId: P2, restatementReason: 'fix', reasonCode: 'OTHER' });
   });
 
   // WHY: a statement must never be issued for a period the caller did not name.
-  it.each<[string, unknown]>([['missing', { ...BODY, periodId: undefined }], ['non-string', { ...BODY, periodId: ['2026-Q2'] }]])(
-    'a prepare with a %s periodId writes no challenge', async (_name, payload) => {
+  it.each<[string, unknown, string]>([
+    ['missing', { ...BODY, periodId: undefined }, 'PERIOD_ID_REQUIRED'], ['non-string', { ...BODY, periodId: ['2026-06'] }, 'VALIDATION'],
+  ])(
+    'a prepare with a %s periodId writes no challenge', async (_name, payload, expected) => {
       lock();
       const before = count('SELECT COUNT(*) AS n FROM auth_challenge');
       const r = await send(a, requestReq(payload), { 'x-action-prepare': '1' });
       expect(r.statusCode, r.body).toBe(400);
-      expect(code(r)).toBe('VALIDATION');
+      expect(code(r)).toBe(expected);
       expect(count('SELECT COUNT(*) AS n FROM auth_challenge')).toBe(before);
     });
 
@@ -207,8 +210,8 @@ describe('what a client cannot forge or redirect', () => {
 
   it('a signature prepared to request cannot approve', async () => {
     lock();
-    lock(P2);
     const r = await file();
+    lock(P2);
     const body = { ...BODY, periodId: P2 };
     const p = await prepare(a, requestReq(body));
     const out = await submit(a, decideReq(r.id, 'approve', E, body), p);
@@ -219,8 +222,8 @@ describe('what a client cannot forge or redirect', () => {
 
   it('a signature prepared to approve request 1 cannot approve request 2', async () => {
     lock();
-    lock(P2);
     const first = await file();
+    lock(P2);
     const second = await file(a, { ...BODY, periodId: P2 });
     const p = await prepare(a, decideReq(first.id, 'approve'));
     const out = await submit(a, decideReq(second.id, 'approve'), p);
@@ -266,6 +269,7 @@ describe('tenancy', () => {
   it("another company's request id and an unknown id answer the same", async () => {
     const created = await send(a, { method: 'POST', url: '/entities', payload: { displayName: 'Second' } });
     const e2 = (created.json() as { entity: { id: string } }).entity.id;
+    withPeriods(app._db, e2);
     lock(P, e2);
     lock();
     const foreign = await file(a, BODY, e2);

@@ -1,6 +1,6 @@
 // DATA ZONE — pure computation over persisted stores. No writes.
 import type { Db } from '../store/db.js';
-import { periodCutoff } from '../store/pricePointStore.js';
+import { listPeriodRows, requirePeriod } from '../period/store.js';
 
 export type AccountClass = 'asset' | 'liability' | 'equity' | 'income' | 'expense';
 const DEBIT_NORMAL: ReadonlySet<string> = new Set(['asset', 'expense']);
@@ -25,8 +25,10 @@ export interface TbTieOut {
 }
 export interface TrialBalance { rows: TbRow[]; tieOut: TbTieOut }
 
-export function buildTrialBalance(db: Db, entityId: string, periodId: string): TrialBalance {
-  const targetCutoff = periodCutoff(periodId); // malformed *target* periodId → throw（route 已驗證，沿用）
+/** Opening is what was there before `from`, activity what the months from `from` to `to` add, closing what stands at the end of `to`. */
+export function buildTrialBalance(db: Db, entityId: string, from: string, to: string = from): TrialBalance {
+  for (const target of [from, to]) requirePeriod(db, entityId, target); // unknown *target* periodId → throw（route 已驗證，沿用）
+  const known = new Set(listPeriodRows(db, entityId).map((p) => p.periodId));
   const jeRows = db.prepare(
     `SELECT je.id AS jeId, je.je_json AS jeJson, je.period_id AS periodId, ev.final_event_type AS eventType
        FROM journal_entries je JOIN events ev ON ev.id = je.event_id
@@ -42,26 +44,23 @@ export function buildTrialBalance(db: Db, entityId: string, periodId: string): T
   const debit = new Map<string, bigint>();
   const credit = new Map<string, bigint>();
   let sumDr = 0n, sumCr = 0n;
-  // Fix 3 (dual-review external round, fail-closed): a legacy JE with a NULL/malformed period_id
-  // can't be placed relative to the cutoff. Previously periodCutoff(r.periodId) threw straight out
-  // → the read endpoint 500'd. That JE is now excluded from the fold and recorded as a failure so
+  // Fix 3 (dual-review external round, fail-closed): a JE whose period_id is not one of the company's
+  // months can't be placed relative to the target. Throwing would 500 the read endpoint, so that JE
+  // is excluded from the fold and recorded as a failure:
   // the report renders 200 with balanced=false (auditor sees the corrupt row) instead of a 500.
   // NOTE: the amountMinor throw below is DELIBERATELY kept — that's money corruption (500 契約,
   // reports.routes.test 釘著), a different class of fault from an unplaceable period.
   const periodFailures: string[] = [];
 
   for (const r of jeRows) {
-    let cutoff: string;
-    try {
-      cutoff = periodCutoff(r.periodId);
-    } catch {
+    if (!known.has(r.periodId)) {
       periodFailures.push(`unparseable period_id on JE ${r.jeId}`);
       continue;
     }
-    if (cutoff > targetCutoff) continue;                        // 未來期一律不入（spec §4.1）
+    if (r.periodId > to) continue;                              // 未來期一律不入（spec §4.1）
     const je = JSON.parse(r.jeJson) as JeDoc;
     if (je.status === 'VOIDED') continue;                       // §11.1 最終狀態呈現（裁決 7）
-    const toOpening = cutoff < targetCutoff || r.eventType === 'OPENING_LOT'; // 裁決 1
+    const toOpening = r.periodId < from || r.eventType === 'OPENING_LOT'; // 裁決 1
     for (const l of je.lines) {
       if (!/^\d+$/.test(l.amountMinor)) {
         throw new Error(`trialBalance: invalid amountMinor ${JSON.stringify(l.amountMinor)} on ${l.account}`);

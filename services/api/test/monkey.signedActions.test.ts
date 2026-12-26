@@ -25,11 +25,12 @@ import { registerAcmeFixtureAssets } from './helpers/registerTestAsset.js';
 import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { ACTION_CHALLENGE_TTL_MS } from '../src/auth/actionSignature.js';
+import { withPeriods } from './helpers/periods.js';
 
 const require = createRequire(import.meta.url);
 const fixture = require('../src/fixtures/acme-pilot-001.events.json') as unknown;
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 const JSON_CT = { 'content-type': 'application/json' };
 
 function seedAll(db: Db): void {
@@ -74,10 +75,10 @@ const consumedAt = (db: Db, nonce: string) => (db.prepare('SELECT consumed_at AS
 
 /** A request filed by the default account on a locked period, straight into the store: it leaves no signature row. */
 function fileReopen(db: Db, periodId: string): string {
-  lockPeriod(db, { entityId: E, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+  lockPeriod(db, { entityId: E, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: Date.UTC(2026, 7, 1) });
   return createReopenRequest(db, {
     entityId: E, periodId, reasonCode: 'ERROR_CORRECTION', restatementReason: 'fix', affectedAmountEstimate: null,
-    actor: { accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL }, now: 2,
+    actor: { accountId: TEST_ACCOUNT_ID, email: TEST_ACCOUNT_EMAIL }, now: Date.UTC(2026, 7, 1) + 1,
   }).id;
 }
 
@@ -109,7 +110,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
     },
   })],
   ['period.reopen.request', (db) => {
-    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+    lockPeriod(db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: Date.UTC(2026, 7, 1) });
     return {
       action: 'period.reopen.request', target: `period:${P}`,
       req: { method: 'POST', url: `/entities/${E}/period/reopen-requests`, payload: { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION', affectedAmountEstimate: '1' } },
@@ -136,7 +137,7 @@ const cases: Array<[string, (db: Db) => Case]> = [
     seedReviewEvent(db, 'ev-d1');
     return {
       action: 'exception.dispose', target: 'exception:CLASSIFY_REVIEW:ev-d1',
-      req: { method: 'POST', url: `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-d1')}/disposition`, payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', reasonNote: 'n', periodId: P } },
+      req: { method: 'POST', url: `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-d1')}/disposition`, payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', reasonNote: 'n', periodId: P } },
       applied: (d) => n(d, "SELECT COUNT(*) AS n FROM exception_disposition WHERE event_id = 'ev-d1'") === 1,
     };
   }],
@@ -379,7 +380,7 @@ describe('monkey: nonces used across accounts, companies, actions and targets', 
   });
 
   it('a nonce prepared for lock cannot sign a reopen request for the same period with the same body', async () => {
-    lockPeriod(app._db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+    lockPeriod(app._db, { entityId: E, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: Date.UTC(2026, 7, 1) });
     const body = { periodId: P, restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' };
     const lock: InjectOptions = { method: 'POST', url: `/entities/${E}/period/lock`, payload: body };
     const reopen: InjectOptions = { method: 'POST', url: `/entities/${E}/period/reopen-requests`, payload: body };
@@ -412,26 +413,26 @@ describe('monkey: the body that was signed is the body that runs', () => {
   beforeEach(async () => { app = await mkApp(); seedReviewEvent(app._db, 'ev-d1'); });
   const applied = () => n(app._db, "SELECT COUNT(*) AS n FROM exception_disposition WHERE event_id = 'ev-d1'") === 1;
   const note = () => (app._db.prepare("SELECT reason_note AS n FROM exception_disposition WHERE event_id = 'ev-d1'").get() as { n: unknown } | undefined)?.n;
-  const base = '{"state":"resolved","reasonCode":"RECLASSIFIED","reasonNote":NOTE}';
+  const base = '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":NOTE}';
 
   it('key order, whitespace and a trailing newline do not change the meaning: accepted, applied once, with the signed values', async () => {
     const p = await prepare(raw(disposeUrl(), base.replace('NOTE', '"n"')));
-    const sent = raw(disposeUrl(), '\n {  "reasonNote" : "n",\t"reasonCode":"RECLASSIFIED" , "state":"resolved"}\n\n');
+    const sent = raw(disposeUrl(), '\n {  "reasonNote" : "n",\t"periodId":"2026-06","reasonCode":"RECLASSIFIED" , "state":"dismissed"}\n\n');
     const r = await submit(sent, { nonce: p.nonce, signature: await app.session.signer.sign(p.statement), address: app.session.signer.address });
     expect(r.statusCode, r.body).toBeLessThan(300);
     expect(note()).toBe('n');
     expect(sigRows(app._db)).toBe(1);
   });
 
-  const N = '{"state":"resolved","reasonCode":"RECLASSIFIED","reasonNote":"n"}';
+  const N = '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}';
   it.each([
-    ['an extra ignored field', N, '{"state":"resolved","reasonCode":"RECLASSIFIED","reasonNote":"n","zz":1}'],
+    ['an extra ignored field', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n","zz":1}'],
     ['the digits as a string where a number was signed', base.replace('NOTE', '7'), base.replace('NOTE', '"7"')],
     ['a number where the same digits as a string were signed', base.replace('NOTE', '"7"'), base.replace('NOTE', '7')],
-    ['a different note', N, '{"state":"resolved","reasonCode":"RECLASSIFIED","reasonNote":"m"}'],
-    ['the note removed', N, '{"state":"resolved","reasonCode":"RECLASSIFIED"}'],
-    ['a different state', N, '{"state":"dismissed","reasonCode":"RECLASSIFIED","reasonNote":"n"}'],
-    ['a zero-width character appended to the note', N, '{"state":"resolved","reasonCode":"RECLASSIFIED","reasonNote":"n\u200b"}'],
+    ['a different note', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"m"}'],
+    ['the note removed', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED"}'],
+    ['a different state', N, '{"state":"deferred","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}'],
+    ['a zero-width character appended to the note', N, '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n\u200b"}'],
   ])('prepared for one body, submitted with %s: refused 400 ACTION_CHALLENGE_MISMATCH, nothing applied', async (_name, prepared, submitted) => {
     const p = await prepare(raw(disposeUrl(), prepared));
     const w = world(app._db);
@@ -444,10 +445,10 @@ describe('monkey: the body that was signed is the body that runs', () => {
 
   it('a duplicated JSON key is the same body to the parser (last value wins): what runs is the value that was signed', async () => {
     const p = await prepare(raw(disposeUrl(), N));
-    const r = await submit(raw(disposeUrl(), '{"state":"dismissed","state":"resolved","reasonCode":"RECLASSIFIED","reasonNote":"n"}'),
+    const r = await submit(raw(disposeUrl(), '{"state":"deferred","state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED","reasonNote":"n"}'),
       { nonce: p.nonce, signature: await app.session.signer.sign(p.statement), address: app.session.signer.address });
     expect(r.statusCode, r.body).toBeLessThan(500);
-    if (r.statusCode < 300) expect((app._db.prepare("SELECT state FROM exception_disposition WHERE event_id = 'ev-d1'").get() as { state: string }).state).toBe('resolved');
+    if (r.statusCode < 300) expect((app._db.prepare("SELECT state FROM exception_disposition WHERE event_id = 'ev-d1'").get() as { state: string }).state).toBe('dismissed');
     else expect(applied()).toBe(false);
   });
 
@@ -485,8 +486,8 @@ describe('monkey: the body that was signed is the body that runs', () => {
 
   it.each([
     ['text/plain string', 'text/plain', 'hello'],
-    ['text/plain that looks like JSON', 'text/plain', '{"state":"resolved","reasonCode":"RECLASSIFIED"}'],
-    ['JSON array', 'application/json', '[{"state":"resolved","reasonCode":"RECLASSIFIED"}]'],
+    ['text/plain that looks like JSON', 'text/plain', '{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED"}'],
+    ['JSON array', 'application/json', '[{"state":"dismissed","periodId":"2026-06","reasonCode":"RECLASSIFIED"}]'],
     ['JSON bare string', 'application/json', '"resolved"'],
     ['JSON bare number', 'application/json', '5'],
     ['JSON null', 'application/json', 'null'],
@@ -573,13 +574,14 @@ describe('monkey: period lock / reopen request name one period; the statement an
   const changed = (a: Record<string, string>, b: Record<string, string>) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]).sort();
   const hostile: Array<[string, string]> = [
     ['5', '5'], ['0', '0'], ['-0', '-0'], ['empty string', '""'], ['space', '" "'], ['true', 'true'], ['false', 'false'], ['empty array', '[]'], ['array of the period', `["${P}"]`],
-    ['empty object', '{}'], ['1e999', '1e999'], ['null', 'null'], ['very long', `"${'p'.repeat(100_000)}"`], ['unicode', '"2026-Q2🙂"'], ['NUL', '"2026-Q2\\u0000"'], ['sql', `"${P}' OR '1'='1"`],
+    ['empty object', '{}'], ['1e999', '1e999'], ['null', 'null'], ['very long', `"${'p'.repeat(100_000)}"`], ['unicode', '"2026-06🙂"'], ['NUL', '"2026-06\\u0000"'], ['sql', `"${P}' OR '1'='1"`],
   ];
   let e2: string;
   beforeEach(async () => {
     app = await mkApp();
     const created = await app.rawInject({ method: 'POST', url: '/entities', headers: { cookie: app.session.cookie }, payload: { displayName: 'Periods' } });
     e2 = (created.json() as { entity: { id: string } }).entity.id;
+    withPeriods(app._db, e2);
   });
 
   async function signedSend(req: InjectOptions) {
@@ -593,7 +595,8 @@ describe('monkey: period lock / reopen request name one period; the statement an
   it.each(hostile)('reopen request with periodId %s: no 5xx; only the period the signed statement names may be asked for, and a refusal changes nothing', async (_name, value) => {
     // locked rows for every period a hostile value could be coerced into
     for (const periodId of [P, '5', '0', '', ' ', 'true', 'false', 'Infinity', 'inf', '1e999', '[]', '{}', '[object Object]']) {
-      lockPeriod(app._db, { entityId: e2, periodId, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+      // raw: lockPeriod itself refuses an id that is not one of the company's months
+      app._db.prepare("INSERT INTO period_lock (entity_id, period_id, status, locked_at, locked_by, lights_snapshot) VALUES (?, ?, 'LOCKED', 1, 'seed', '[]')").run(e2, periodId);
     }
     const before = statuses(app._db, e2); const w = world(app._db);
     const req: InjectOptions = {
@@ -637,11 +640,11 @@ describe('monkey: period lock / reopen request name one period; the statement an
   // REVERSED by the reopen separation-of-duties design (§6): the removed one-call route fell back to the default period;
   // a reopen request must name its period, so an omitted one is refused before anything is signed or changed.
   it('reopen request with no periodId is refused: nothing defaults, nothing is signed, nothing changes', async () => {
-    lockPeriod(app._db, { entityId: e2, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: 1 });
+    lockPeriod(app._db, { entityId: e2, periodId: P, lightsSnapshot: '[]', lockedBy: 'seed', now: Date.UTC(2026, 7, 1) });
     const w = world(app._db); const ch = n(app._db, 'SELECT COUNT(*) AS n FROM auth_challenge');
     const r = await app.inject({ method: 'POST', url: `/entities/${e2}/period/reopen-requests`, payload: { restatementReason: 'fix', reasonCode: 'ERROR_CORRECTION' } });
     expect(r.statusCode, r.body).toBe(400);
-    expect(code(r)).toBe('VALIDATION');
+    expect(code(r)).toBe('PERIOD_ID_REQUIRED');
     expect(world(app._db)).toBe(w);
     expect(n(app._db, 'SELECT COUNT(*) AS n FROM auth_challenge')).toBe(ch);
     expect(statuses(app._db, e2)).toEqual({ [P]: 'LOCKED' });

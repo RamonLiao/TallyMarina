@@ -11,8 +11,11 @@ export function buildRuleInput(
   event: EventRow,
   opts: {
     periodId: string; periodOpen: boolean; lots: PositionLot[]; policySet: ResolvedPolicySet; coaMapping: CoaMapping;
-    // §4.4.1 (D9): as-of-this-event cumulative GasFeeExpense, event-time ordered, NOT
-    // including this event. Caller (run-rules loop) maintains the running total across
+    // The event's local date (eventDateOf), which only the caller can work out: no database here. The date is never
+    // read off eventTime.
+    eventDate: string;
+    // §4.4.1 (D9): the fiscal year's GasFeeExpense this event may still offset, event-time ordered,
+    // NOT including this event. Caller (run-rules loop) maintains the running total across
     // the sorted candidate list; optional — omitted callers get the engine's '0' default.
     gasExpenseToDateMinor?: string;
     // D14: event-time prices, queried and mapped by the caller (via pricesForEvent /
@@ -35,6 +38,7 @@ export function buildRuleInput(
   const runContext: RunContext = {
     runId: `run-${event.id}`, entityId: event.entityId, bookId: ne.bookId,
     periodId: opts.periodId, mode: 'POST', asOf: ne.eventTime,
+    eventDate: opts.eventDate,
     gasExpenseToDateMinor: opts.gasExpenseToDateMinor,
   };
   // periodOpen resolves from the period_lock store per call — never from the constant

@@ -11,10 +11,18 @@ import { describeApprovalError } from '../../api/client';
 export function ExceptionDetail({
   exception,
   entityId,
+  periodId,
+  closedReason,
+  approveReason,
   proposal,
 }: {
   exception: ExceptionDTO;
   entityId: string;
+  periodId: string;
+  /** Why nothing here can be decided yet (a month after the active one). */
+  closedReason?: string;
+  /** Why the event's type cannot be approved (a locked month). */
+  approveReason?: string;
   proposal?: ProposalDTO | null;
 }) {
   const copilot = useCopilot();
@@ -74,7 +82,7 @@ export function ExceptionDetail({
       </div>
 
       {/* SUGGESTION ZONE — warmer, mascot allowed (§8.5) */}
-      {liveProposal && <AgentProposalCard proposal={liveProposal} exception={exception} entityId={entityId} />}
+      {liveProposal && <AgentProposalCard proposal={liveProposal} exception={exception} entityId={entityId} closedReason={closedReason} />}
       {isClassifyReview && !liveProposal && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 'var(--s-3)' }}>
           <button
@@ -117,13 +125,14 @@ export function ExceptionDetail({
             draft={null}
             pending={decide.isPending}
             demoted={!!liveProposal}
+            blockedReason={approveReason}
             onDecide={(finalEventType, finalPurpose) =>
               decide.mutate({ eventId: exception.eventId, finalEventType, finalPurpose })
             }
           />
         )}
         {decide.isError && <p role="alert" style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--debit)' }}>{describeApprovalError(decide.error)}</p>}
-        <DispositionControls exception={exception} entityId={entityId} demoted={!!liveProposal} />
+        <DispositionControls exception={exception} entityId={entityId} periodId={periodId} closedReason={closedReason} demoted={!!liveProposal} />
       </div>
     </div>
   );

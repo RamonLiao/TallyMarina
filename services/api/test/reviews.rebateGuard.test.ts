@@ -18,6 +18,7 @@ import { buildTestApp, addTestMember } from './helpers/app.js';
 import type { Db } from '../src/store/db.js';
 import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion, getEvent } from '../src/store/eventStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
 const COIN = '0xneg::coin::COIN';
@@ -27,7 +28,7 @@ function gasEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'GAS_FEE', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: COIN,
-    assetDecimals: 0, quantityMinor: '2', eventTime: '2026-04-10T00:00:00Z',
+    assetDecimals: 0, quantityMinor: '2', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'NETWORK_FEE', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -37,12 +38,13 @@ function gasEvent(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   return app;
 }
 /** Seed an event stuck in NEEDS_REVIEW so /decide's state machine accepts a decision. */
 function seedNeedsReview(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.5, aiReasoning: 'seed', nextStatus: 'NEEDS_REVIEW',

@@ -5,7 +5,7 @@ import {
   insertSnapshot, getSnapshot, getLatestSnapshot, getLatestSnapshotSeq, listSnapshotsForPeriod,
 } from '../src/store/snapshotStore.js';
 
-const E = 'ent-1', P = '2026-Q2';
+const E = 'ent-1', P = '2026-06';
 function seed(db: Db) {
   insertEntity(db, { id: E, displayName: 'X', chainObjectId: '0x1', originalPackageId: '0x3' });
 }

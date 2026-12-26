@@ -14,9 +14,9 @@
 import { join } from 'node:path';
 import type { Browser, Locator, Page } from '@playwright/test';
 import { API_URL, DEMO_MEMBER, expect, googleWalletAddress, loginAs, prepare, test } from './fixtures/auth';
+import { chooseMonth, monthsOf, openBooks, type Month } from './helpers';
 
 const WEB_URL = 'http://localhost:5173';
-const PERIOD = '2026-Q2';
 const SHOTS_DIR = process.env['RWD_SHOTS_DIR'];
 const PHASE = process.env['RWD_PHASE'] ?? 'after';
 const VIEWPORTS = [
@@ -78,6 +78,8 @@ async function check(page: Page, screen: string, widths: ReadonlyArray<{ width: 
       // Entry animations and the confidence bars' width transition must be over; endless ones (spinners) never are.
       await Promise.all(document.getAnimations()
         .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        // Nor does one inside something not drawn (the folded step flow): its `finished` may never resolve.
+        .filter((a) => (a.effect as KeyframeEffect).target?.checkVisibility() !== false)
         .map((a) => a.finished.catch(() => undefined)));
     });
     if (SHOTS_DIR) await page.screenshot({ path: join(SHOTS_DIR, `${PHASE}-${screen}-${viewport.width}.png`), fullPage: true });
@@ -111,19 +113,21 @@ const eventOf = (entityId: string, o: Record<string, unknown>) => ({ event: {
   schemaVersion: 'v1', eventGroupId: null, entityId, bookId: 'main', wallet: '0xacmeTreasury', coinType: SUI, assetDecimals: 9,
   considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null, eventIndex: 0, ...o,
 } });
-const opening = { eventId: 'evt-open', rawPayloadHash: 'h-open', txDigest: 'D-open', eventType: 'OPENING_LOT', counterparty: null,
-  quantityMinor: '1000000000000', eventTime: '2026-04-01T00:00:00Z', economicPurpose: 'OPENING_BALANCE', ownershipChange: false, openingCostMinor: '1000000' };
-const receipt = { eventId: 'evt-receipt', rawPayloadHash: 'h-rcpt', txDigest: 'D-rcpt', eventType: 'DIGITAL_ASSET_RECEIPT', counterparty: '0xcustomerA',
-  quantityMinor: '5000000000', eventTime: '2026-06-01T09:00:00Z', economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true };
+const opening = (month: Month) => ({ eventId: 'evt-open', rawPayloadHash: 'h-open', txDigest: 'D-open', eventType: 'OPENING_LOT', counterparty: null,
+  quantityMinor: '1000000000000', eventTime: `${month.periodId}-01T09:00:00Z`, economicPurpose: 'OPENING_BALANCE', ownershipChange: false, openingCostMinor: '1000000' });
+const receipt = (month: Month) => ({ eventId: 'evt-receipt', rawPayloadHash: 'h-rcpt', txDigest: 'D-rcpt', eventType: 'DIGITAL_ASSET_RECEIPT', counterparty: '0xcustomerA',
+  quantityMinor: '5000000000', eventTime: `${month.periodId}-02T09:00:00Z`, economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true });
+/** Books for last month, which is over and so can be locked. */
+const lastMonth = async (page: Page, id: string): Promise<Month> => (await openBooks(page, id, 1))[0]!;
 
 const flow = (page: Page) => page.locator('details.close-steps-secondary');
-/** Close -> the step flow -> Ingest: ends on the Classify step. */
-async function openClassify(page: Page): Promise<Locator> {
+/** Close -> the step flow -> Ingest: ends on the Classify step. A locked month takes no ingest: it has its own way on. */
+async function openClassify(page: Page, way: 'Ingest fixture' | 'Go to classification →' = 'Ingest fixture'): Promise<Locator> {
   await page.reload();
   await openWorkspace(page, 'Close');
   const steps = flow(page);
   await steps.locator('summary').click();
-  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await steps.getByRole('button', { name: way }).click();
   await expect(steps.getByRole('heading', { name: 'Classify' })).toBeVisible();
   await expect(steps.getByRole('button', { name: /Go to review/ })).toBeVisible();
   return steps;
@@ -149,18 +153,19 @@ test('RWD: a brand-new company', async ({ page }) => {
   await loginAs(page, { email: 'a.rather.long.controller.name@treasury-operations.e2e.test', sub: 'sub-rwd-empty' });
   await expect(page.getByRole('heading', { name: 'Create your company' })).toBeVisible();
   await check(page, 'create-company');
-  await createCompany(page, 'International Digital Asset Treasury Holdings');
+  const company = await createCompany(page, 'International Digital Asset Treasury Holdings');
+  const month = (await monthsOf(page, company)).activePeriodId;
 
   const main = page.getByRole('main');
-  await expect(main.getByText(`No revaluable positions in ${PERIOD}.`)).toBeVisible();
+  await expect(main.getByText(`No revaluable positions in ${month}.`)).toBeVisible();
   await check(page, 'empty-close');
   await flow(page).locator('summary').click();
   await expect(flow(page).getByRole('button', { name: 'Ingest fixture' })).toBeVisible();
   await check(page, 'step-ingest');
   const empties: Array<[string, Locator]> = [
     ['Exceptions', main.getByRole('heading', { name: /Clear seas/ })],
-    ['Reconciliation', main.getByRole('heading', { name: /Books balanced/ })],
-    ['Audit', main.getByRole('heading', { name: /Clear seas/ })],
+    ['Reconciliation', main.getByRole('heading', { name: `Nothing to reconcile in ${month}` })],
+    ['Audit', main.getByRole('heading', { name: `No transactions in ${month}` })],
     ['Reports', main.getByText('No data for this period.')],
     ['Export', main.getByRole('heading', { name: 'Nothing to export' })],
     ['Onboarding', main.getByText('No assets registered yet.', { exact: false })],
@@ -183,12 +188,14 @@ test('RWD: an open period with books', async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await loginAs(page, { email: 'rwd-open@e2e.test', sub: 'sub-rwd-open' });
   const id = await createCompany(page, 'Open Books Co');
+  const month = await lastMonth(page, id);
+  const day = `${month.periodId}-02`;
   const post = poster(page, id);
   await post('/assets', { coinType: '0x2::sui::SUI', decimals: 9, symbol: 'SUI', reason: 'e2e manual registration' });
   await post('/assets', { coinType: LONG_COIN, decimals: 6, symbol: 'COIN', reason: 'e2e manual registration' });
-  await post('/events', eventOf(id, opening));
-  await post('/events', eventOf(id, receipt));
-  await post('/events', eventOf(id, { ...receipt, eventId: 'evt-long-coin', rawPayloadHash: 'h-long', txDigest: 'D-long', coinType: LONG_COIN, assetDecimals: 6 }));
+  await post('/events', eventOf(id, opening(month)));
+  await post('/events', eventOf(id, receipt(month)));
+  await post('/events', eventOf(id, { ...receipt(month), eventId: 'evt-long-coin', rawPayloadHash: 'h-long', txDigest: 'D-long', coinType: LONG_COIN, assetDecimals: 6 }));
 
   const steps = await openClassify(page);
   // Shown short; the whole type is still in the step, for a screen reader and Copy.
@@ -222,7 +229,8 @@ test('RWD: an open period with books', async ({ page }) => {
   await expect(layout).toBeVisible();
   await check(page, 'exceptions');
   await layout.locator('.exceptions-list-pane button').first().click();
-  await layout.getByRole('button', { name: 'Resolve' }).click();
+  // An item still in review cannot be resolved, only deferred or dismissed.
+  await layout.getByRole('button', { name: 'Dismiss…' }).click();
   await layout.getByRole('combobox').selectOption('OTHER');
   await check(page, 'exceptions-detail');
 
@@ -239,10 +247,10 @@ test('RWD: an open period with books', async ({ page }) => {
   await expect(steps.getByRole('button', { name: /Post the journal/ })).toBeVisible();
   await check(page, 'step-review-clear');
 
-  await post('/prices', { coinType: '0x2::sui::SUI', asOf: '2026-06-01', price: '1.20' });
-  await post('/prices', { coinType: LONG_COIN, asOf: '2026-06-01', price: '3.10' });
-  await post('/prices', { coinType: '0x2::sui::SUI', asOf: '2026-06-30', price: '1.50' });
-  await post('/run-rules', { periodId: PERIOD });
+  await post('/prices', { coinType: '0x2::sui::SUI', asOf: day, price: '1.20' });
+  await post('/prices', { coinType: LONG_COIN, asOf: day, price: '3.10' });
+  await post('/prices', { coinType: '0x2::sui::SUI', asOf: month.endDate, price: '1.50' });
+  await post('/run-rules', { periodId: month.periodId });
   await steps.getByRole('button', { name: /Post the journal/ }).click();
   await expect(steps.getByRole('heading', { name: 'Journal' })).toBeVisible();
   await page.reload();
@@ -333,16 +341,17 @@ test('RWD: states only a stubbed answer can produce', async ({ page }) => {
   await page.setViewportSize(DESKTOP);
   await loginAs(page, { email: 'rwd-stub@e2e.test', sub: 'sub-rwd-stub' });
   const id = await createCompany(page, 'First Company');
+  const month = await lastMonth(page, id);
   const post = poster(page, id);
   await post('/assets', { coinType: LONG_COIN, decimals: 6, symbol: 'COIN', reason: 'e2e manual registration' });
-  await post('/events', eventOf(id, { ...receipt, coinType: LONG_COIN, assetDecimals: 6 }));
+  await post('/events', eventOf(id, { ...receipt(month), coinType: LONG_COIN, assetDecimals: 6 }));
   await openClassify(page);
 
   // An agent proposal on an exception.
-  const { exceptions } = (await (await page.request.get(`${API_URL}/entities/${encodeURIComponent(id)}/exceptions?periodId=${PERIOD}`)).json()) as
+  const { exceptions } = (await (await page.request.get(`${API_URL}/entities/${encodeURIComponent(id)}/exceptions?periodId=${month.periodId}`)).json()) as
     { exceptions: Array<{ exceptionId: string; eventId: string }> };
   await stub(page, /\/triage\/proposals/, 'GET', { proposals: [{
-    id: 1, exceptionId: exceptions[0]!.exceptionId, eventId: exceptions[0]!.eventId, entityId: id, periodId: PERIOD, action: 'dismissed',
+    id: 1, exceptionId: exceptions[0]!.exceptionId, eventId: exceptions[0]!.eventId, entityId: id, periodId: month.periodId, action: 'dismissed',
     reasonCode: 'DUPLICATE_CONFIRMED', reasonNote: `same transfer as ${LONG_COIN}`, rationale: `The transaction 0x${'34'.repeat(32)} was already recorded.`,
     confidence: 0.82, status: 'proposed', model: 'stub', createdAt: 0,
   }] });
@@ -446,19 +455,20 @@ test('RWD: signers, proposals, anchoring, a locked period', async ({ page, brows
     await confirm(page, 'Sign and withdraw');
 
     // Books, closed and locked (as in S8).
+    const month = await lastMonth(page, id);
     await post('/assets', { coinType: '0x2::sui::SUI', decimals: 9, symbol: 'SUI', reason: 'e2e manual registration' });
-    await post('/events', eventOf(id, opening));
-    await post('/events', eventOf(id, receipt));
+    await post('/events', eventOf(id, opening(month)));
+    await post('/events', eventOf(id, receipt(month)));
     let steps = await openClassify(page);
     await steps.getByRole('button', { name: /Go to review/ }).click();
     await steps.getByLabel('Final event type').fill('DIGITAL_ASSET_RECEIPT');
     await steps.getByLabel('Final purpose').fill('RECEIVABLE_SETTLEMENT');
     await steps.getByRole('button', { name: 'Approve' }).click();
     await expect(steps.getByRole('button', { name: /Post the journal/ })).toBeVisible();
-    await post('/prices', { coinType: '0x2::sui::SUI', asOf: '2026-06-01', price: '1.20' });
-    await post('/prices', { coinType: '0x2::sui::SUI', asOf: '2026-06-30', price: '1.50' });
-    await post('/run-rules', { periodId: PERIOD });
-    await post('/revaluation/run', { periodId: PERIOD });
+    await post('/prices', { coinType: '0x2::sui::SUI', asOf: `${month.periodId}-02`, price: '1.20' });
+    await post('/prices', { coinType: '0x2::sui::SUI', asOf: month.endDate, price: '1.50' });
+    await post('/run-rules', { periodId: month.periodId });
+    await post('/revaluation/run', { periodId: month.periodId });
     await page.reload();
     await openWorkspace(page, 'Reconciliation');
     await page.locator('.recon-workspace tbody tr').first().click();
@@ -481,9 +491,12 @@ test('RWD: signers, proposals, anchoring, a locked period', async ({ page, brows
     await confirm(page, 'Sign and withdraw');
     await expect(page.locator('.reopen-block')).toHaveCount(0);
 
-    steps =await openClassify(page);
+    // Chosen by hand, so that the reloads below stay on the locked month and do not move to the active one.
+    await chooseMonth(page, (await monthsOf(page, id)).activePeriodId);
+    await chooseMonth(page, month.periodId);
+    steps = await openClassify(page, 'Go to classification →');
     await steps.getByRole('button', { name: /Go to review/ }).click();
-    await steps.getByRole('button', { name: /Post the journal/ }).click();
+    await steps.getByRole('button', { name: 'Go to journal →' }).click();
     await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();
     await steps.getByRole('button', { name: 'Freeze snapshot' }).click();
     await steps.getByRole('button', { name: 'Submit for review' }).click();

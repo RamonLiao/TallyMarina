@@ -8,6 +8,7 @@ import { AppProviders } from './providers/AppProviders';
 import App from './App';
 import * as endpoints from './api/endpoints';
 import { appQueryClient } from './api/queryClient';
+import { periodsBody } from './test/periodFixtures';
 
 vi.mock('@mysten/dapp-kit-react/ui', () => ({
   ConnectButton: () => <button type="button">Connect Wallet</button>,
@@ -18,7 +19,7 @@ vi.mock('./data/useCloseCockpit', () => ({
   useCloseCockpit: () => ({
     data: {
       entityId: 'test-entity',
-      period: '2024-Q1',
+      period: '2024-03',
       status: 'OPEN',
       closeable: true,
       lights: [],
@@ -34,6 +35,7 @@ vi.mock('./data/useCloseCockpit', () => ({
 // The company gate hides every workspace until the account has a selected company, so the shell needs one.
 async function renderApp() {
   appQueryClient.clear();
+  vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody());
   vi.spyOn(endpoints, 'listEntities').mockResolvedValue([
     { id: 'e1', displayName: 'Acme', chainObjectId: null, originalPackageId: null },
   ]);

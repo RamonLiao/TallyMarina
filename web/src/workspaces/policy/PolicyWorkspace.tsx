@@ -8,8 +8,8 @@ import { PolicyHistoryCard } from './PolicyHistoryCard';
 import './policy.css';
 
 export function PolicyWorkspace() {
-  const { entity } = useEntityCtx();
-  const { data, loading, error, applyPolicyChanges, applyCoaMapping } = usePolicyData(entity?.id ?? '');
+  const { entity, periodId, periods } = useEntityCtx();
+  const { data, loading, error, applyPolicyChanges, applyCoaMapping } = usePolicyData(entity?.id ?? '', periodId);
 
   if (loading && !data) return <div className="policy-workspace"><p>Loading policy…</p></div>;
   if (error || !data) return <div className="policy-workspace"><p className="policy-bad">policy unavailable{error ? `: ${error}` : ''}</p></div>;
@@ -17,7 +17,8 @@ export function PolicyWorkspace() {
   const { policy, journal, events } = data;
   return (
     <div className="policy-workspace">
-      <PolicySummaryCard policy={policy} />
+      {/* The month the policy answer is for (the active one), not necessarily the one on screen. */}
+      <PolicySummaryCard policy={policy} month={periods?.find((p) => p.periodId === policy.periodId)} />
       <PolicyEditForm doc={policy.policyDoc} onApply={applyPolicyChanges} />
       <CoaMappingTable rules={policy.coaMapping.rules} defaultAccount={policy.coaMapping.defaultAccount} title={`Live COA mapping (v${policy.coaMapping.version})`} />
       <PreviewPanel policy={policy} journal={journal} events={events} onApply={applyCoaMapping} />

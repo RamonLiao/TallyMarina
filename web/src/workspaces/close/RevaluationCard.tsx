@@ -4,10 +4,12 @@
 // strings rendered via the shared fmtMinor (fiat decimals = 2); lot quantities render at the
 // asset registry's scale.
 import { Fragment, useEffect, useState } from 'react';
-import type { EntityAssetDTO, RevaluationRowDTO } from '../../api/types';
+import type { EntityAssetDTO, PeriodDTO, RevaluationRowDTO } from '../../api/types';
 import { getAssets } from '../../api/endpoints';
 import { ApiClientError } from '../../api/client';
 import { useRevaluation } from '../../data/useRevaluation';
+import { refreshOnMonthRefusal } from '../../data/cockpitSignal';
+import { closeFirstReason, lockedReason } from '../../lib/periodLabel';
 import { fmtMinor } from '../../lib/fmtMinor';
 import { PriceEntryForm } from './PriceEntryForm';
 import { PriceHistoryCard } from './PriceHistoryCard';
@@ -16,6 +18,7 @@ import '../policy/policy.css';
 import './close.css';
 
 const FIAT_DECIMALS = 2;
+const REASON_ID = 'reval-reason';
 
 // Wire basis → operator-facing label. Unknown values fall through verbatim (fail loud, not blank).
 const BASIS_LABEL: Record<RevaluationRowDTO['basis'], string> = {
@@ -35,14 +38,22 @@ export function RevaluationCard({
   entityId,
   periodId,
   periodStatus,
+  period,
+  activePeriodId = '',
   onCockpitRefetch,
 }: {
   entityId: string;
   periodId: string;
   periodStatus: 'OPEN' | 'LOCKED';
+  period?: PeriodDTO | null;
+  activePeriodId?: string;
   onCockpitRefetch: () => void;
 }) {
-  const { preview, previewLoading, error, recompute, run, runPending } = useRevaluation(entityId, periodId);
+  const locked = periodStatus === 'LOCKED' || period?.status === 'LOCKED';
+  const future = !locked && period?.status === 'FUTURE';
+  const monthReason = locked ? lockedReason(periodId) : future ? closeFirstReason(activePeriodId) : undefined;
+  // No trial valuation of a month after the active one: with an earlier month open it would be a wrong number.
+  const { preview, previewLoading, error, recompute, run, runPending } = useRevaluation(entityId, future ? '' : periodId);
   const [assets, setAssets] = useState<EntityAssetDTO[]>([]);
   const [assetsError, setAssetsError] = useState<string>();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -80,7 +91,7 @@ export function RevaluationCard({
 
   const missing = preview?.priceMissing ?? [];
   const runDisabledReason =
-    periodStatus === 'LOCKED' ? 'Period is LOCKED — reopen it before running revaluation'
+    monthReason !== undefined ? monthReason
     : runPending ? 'Run in progress…'
     : previewLoading ? 'Preview in progress — wait for it to finish'
     : !preview ? 'Recompute a preview first'
@@ -96,6 +107,7 @@ export function RevaluationCard({
       setRunNotice('Revaluation posted');
       onCockpitRefetch(); // revaluation light flips green immediately
     } catch (e) {
+      refreshOnMonthRefusal(e, entityId);
       if (e instanceof ApiClientError && e.code === 'REVAL_ALREADY_CURRENT') {
         // Neutral outcome, not an error: the books already reflect current prices.
         setRunNotice('Already current — no changes');
@@ -126,7 +138,7 @@ export function RevaluationCard({
         )}
 
         {error && <p className="policy-bad">preview failed: {error}</p>}
-        {!error && !preview && <p>{previewLoading ? 'Computing preview…' : 'No preview yet.'}</p>}
+        {!future && !error && !preview && <p>{previewLoading ? 'Computing preview…' : 'No preview yet.'}</p>}
 
         {preview && preview.rows.length === 0 && <p>No revaluable positions in {periodId}.</p>}
         {preview && preview.rows.length > 0 && (
@@ -187,35 +199,42 @@ export function RevaluationCard({
         )}
 
         <div className="reval-actions">
-          <button
-            type="button"
-            className="export-retry-btn"
-            disabled={previewLoading || runPending}
-            title={previewLoading ? 'Preview in progress…' : runPending ? 'Run in progress…' : undefined}
-            onClick={() => { setRunNotice(undefined); setRunError(undefined); void recompute(); }}
-          >
-            Preview revaluation
-          </button>
+          {!future && (
+            <button
+              type="button"
+              className="export-retry-btn"
+              disabled={previewLoading || runPending}
+              title={previewLoading ? 'Preview in progress…' : runPending ? 'Run in progress…' : undefined}
+              onClick={() => { setRunNotice(undefined); setRunError(undefined); void recompute(); }}
+            >
+              Preview revaluation
+            </button>
+          )}
           <button
             type="button"
             className="btn-primary"
             disabled={runDisabledReason !== undefined}
             title={runDisabledReason}
+            aria-describedby={monthReason ? REASON_ID : undefined}
             onClick={doRun}
           >
             Run revaluation
           </button>
         </div>
+        {monthReason && <p id={REASON_ID} className="month-reason">{monthReason}</p>}
         {runError && <p className="policy-bad">{runError}</p>}
         {runNotice && <div className="policy-applied-badge">{runNotice}</div>}
 
-        <PriceEntryForm
-          entityId={entityId}
-          periodId={periodId}
-          assets={assets}
-          assetsError={assetsError}
-          onSaved={onPriceSaved}
-        />
+        {/* A locked month takes no price; a future one does. The reason is the line above. */}
+        {!locked && (
+          <PriceEntryForm
+            entityId={entityId}
+            period={period}
+            assets={assets}
+            assetsError={assetsError}
+            onSaved={onPriceSaved}
+          />
+        )}
       </section>
       <PriceHistoryCard entityId={entityId} refreshKey={priceRefreshKey} />
     </>

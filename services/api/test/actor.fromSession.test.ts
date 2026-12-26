@@ -29,7 +29,7 @@ const require = createRequire(import.meta.url);
 const fixture = require('../src/fixtures/acme-pilot-001.events.json') as unknown;
 
 const E = 'acme:pilot-001';
-const P = '2026-Q2';
+const P = '2026-06';
 const ME = 'test@example.com';
 const COIN = '0xabc::foo::FOO';
 
@@ -118,10 +118,10 @@ describe('actor columns come from the session, never from the request body', () 
       ['coa mapping', () => app.inject({ method: 'PUT', url: '/policy/coa-mapping', payload: { entity: E, reason: 'r', rules: DEMO_COA_RULES.map((r) => (r.eventType === 'GAS_FEE' && r.leg === 'NETWORK_FEE' ? { ...r, account: 'GasRebateIncome' } : r)), actor: 'mallory' } }), 200,
         ['SELECT * FROM coa_mapping_sets', 'SELECT * FROM policy_sets', 'SELECT * FROM change_log'],
         ['SELECT created_by FROM coa_mapping_sets WHERE version = 2', 'SELECT created_by FROM policy_sets WHERE version = 3']],
-      ['exception disposition', () => post(app, `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-disp')}/disposition`, { state: 'resolved', reasonCode: 'RECLASSIFIED', ...FORGED }), 200,
+      ['exception disposition', () => post(app, `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-disp')}/disposition`, { state: 'dismissed', reasonCode: 'RECLASSIFIED', periodId: P, ...FORGED }), 200,
         ['SELECT * FROM exception_disposition', 'SELECT * FROM exception_disposition_log'],
         ['SELECT decided_by FROM exception_disposition WHERE event_id = \'ev-disp\'', 'SELECT decided_by FROM exception_disposition_log WHERE event_id = \'ev-disp\'']],
-      ['recon disposition', () => post(app, `/entities/${E}/recon-breaks/${encodeURIComponent('0xacmeTreasury|0x2::sui::SUI')}/disposition`, { state: 'resolved', reasonCode: 'error', reasonNote: 'x', ...FORGED }), 200,
+      ['recon disposition', () => post(app, `/entities/${E}/recon-breaks/${encodeURIComponent('0xacmeTreasury|0x2::sui::SUI')}/disposition`, { state: 'resolved', reasonCode: 'error', reasonNote: 'x', periodId: P, ...FORGED }), 200,
         ['SELECT * FROM recon_break_disposition', 'SELECT * FROM recon_break_disposition_log'],
         ['SELECT decided_by FROM recon_break_disposition', 'SELECT decided_by FROM recon_break_disposition_log']],
       ['triage proposal accept', () => post(app, `/triage/proposals/${acceptId}/accept`, FORGED), 200,
@@ -160,7 +160,7 @@ describe('actor columns come from the session, never from the request body', () 
       // a request with its own cookie is not auto-signed by the default wrapper; sign it with that account's own signer
       const r = await signedInject(app, other, {
         method: 'POST', url: `/exceptions/${encodeURIComponent('CLASSIFY_REVIEW:ev-second')}/disposition`,
-        payload: { state: 'resolved', reasonCode: 'RECLASSIFIED', ...FORGED },
+        payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', ...FORGED, periodId: '2026-06' },
       });
       expect(r.statusCode, r.body).toBe(200);
       expect(dump(app._db, 'SELECT decided_by FROM exception_disposition WHERE event_id = \'ev-second\'').actors).toEqual(['second@example.com']);

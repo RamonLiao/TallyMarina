@@ -45,10 +45,11 @@ import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { listLotMovements } from '../src/store/lotMovementStore.js';
 import { lockPeriod, getPeriodLock } from '../src/periodLock/store.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
-const P_NEXT = '2026-Q3';
+const P = '2026-06';
+const P_NEXT = '2026-07';
 const SUI = '0x2::sui::SUI';
 
 interface RawOver { [k: string]: unknown }
@@ -56,7 +57,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-05-10T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -69,7 +70,7 @@ function payment(over: RawOver = {}): RawOver {
   return baseEvent({ eventType: 'DIGITAL_ASSET_PAYMENT', economicPurpose: 'VENDOR_PAYMENT', txDigest: 'DIGPAY', ...over });
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -78,17 +79,18 @@ function seedAuto(db: Db, id: string, raw: RawOver): void {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   // D14: real price_points rows for both event dates in this test — the buildRuleInput.js
   // mock above OVERRIDES the resulting unitPriceMinor at call-time, so the seeded value
   // here is irrelevant; what matters is that a row exists so pricesForEvent doesn't return
   // an empty array (which would PRICE_MISSING before the mock ever runs).
   insertPricePoint(app._db, {
-    entityId: E, coinType: SUI, asOf: '2026-05-10',
+    entityId: E, coinType: SUI, asOf: '2026-06-10',
     priceMinor: '1', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
   });
   insertPricePoint(app._db, {
-    entityId: E, coinType: SUI, asOf: '2026-08-15',
+    entityId: E, coinType: SUI, asOf: '2026-07-15',
     priceMinor: '1', quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
   });
   return app;
@@ -106,7 +108,7 @@ describe('locked-period pin: persisted basis is immutable, P+1 folds from it (C4
     const db = app._db;
 
     // --- Period P: post a single receipt acquire at price 100. Its cost basis is PINNED. ---
-    seedAuto(db, 'r1', receipt({ eventId: 'r1', quantityMinor: '1000000000', eventTime: '2026-05-10T00:00:00Z' }));
+    seedAuto(db, 'r1', receipt({ eventId: 'r1', quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z' }));
     const rrP = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     expect(rrP.statusCode).toBe(200);
 
@@ -129,7 +131,7 @@ describe('locked-period pin: persisted basis is immutable, P+1 folds from it (C4
     priceHolder.unit = '200';
 
     // (a) GET /lots recomputes at the NEW price → drift object with BOTH sides visible.
-    const r1 = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r1 = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r1.statusCode).toBe(200);
     const body = r1.json() as LotsBody;
     expect(body.simulationGaps).toEqual([]); // clean replay — the drift is real, not a gap
@@ -144,7 +146,7 @@ describe('locked-period pin: persisted basis is immutable, P+1 folds from it (C4
     expect(JSON.stringify(db.prepare('SELECT * FROM lot_movement ORDER BY id').all())).toBe(snapshot);
 
     // --- Period P+1: a disposal that fully consumes the pinned lot. ---
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', quantityMinor: '1000000000', eventTime: '2026-08-15T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', quantityMinor: '1000000000', eventTime: '2026-07-15T00:00:00Z' }));
     const rrNext = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P_NEXT } });
     expect(rrNext.statusCode).toBe(200);
     expect((rrNext.json() as { posted: number }).posted).toBeGreaterThanOrEqual(1);

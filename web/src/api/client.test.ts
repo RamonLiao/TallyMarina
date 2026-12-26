@@ -81,7 +81,7 @@ describe('signedFetchJson', () => {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   const envelope = (code: string, status: number) => json({ error: { code, message: `m-${code}` } }, status);
-  const prepared = { nonce: 'n1', statement: 'approve: lock 2026-Q2', expiresAt: 123 };
+  const prepared = { nonce: 'n1', statement: 'approve: lock 2026-06', expiresAt: 123 };
 
   afterEach(() => { setActionSigner(null); setUnauthenticatedHandler(null); });
 
@@ -96,7 +96,7 @@ describe('signedFetchJson', () => {
     const body = '{"b":1,"a":2}';
     await expect(signedFetchJson('/x', { method: 'POST', body })).resolves.toEqual({ ok: 1 });
 
-    expect(signer).toHaveBeenCalledWith('approve: lock 2026-Q2');
+    expect(signer).toHaveBeenCalledWith('approve: lock 2026-06');
     type Req = RequestInit & { headers: Record<string, string> };
     const prep = spy.mock.calls[0]![1] as Req;
     const final = spy.mock.calls[1]![1] as Req;

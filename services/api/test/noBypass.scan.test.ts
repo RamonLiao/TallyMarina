@@ -155,7 +155,6 @@ const API_ENV: Record<string, string> = {
   DEMO_MEMBER_EMAILS: 'emails pre-invited to the demo company (an invitation, not a login bypass: they still sign in with Google)',
   // other
   ONBOARDING_DEMO_WALLET: 'onboarding/constants.ts: address that is seeded as an UNVERIFIED bookkeeping address and flagged isDemoOwned (a label). Verification still needs a signature from that wallet.',
-  C2_MIGRATION_ACCEPT_ROOT_CHANGE: 'store/backfillPeriod.ts: operator-accepted merkle-root mismatch ids for the one-time period migration gate over ANCHORED snapshots. Data-integrity gate at migration, each acceptance persisted to migration_override_log; not authentication, authorization or signature checking.',
 };
 
 const WEB_ENV: Record<string, string> = {

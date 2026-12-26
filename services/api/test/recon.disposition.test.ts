@@ -3,7 +3,7 @@ import { openDb, type Db } from '../src/store/db.js';
 import { applyReconDisposition } from '../src/reconciliation/disposition.js';
 import { getReconDisposition } from '../src/store/reconBreakStore.js';
 
-const base = { entityId: 'acme:pilot-001', periodId: '2026-Q2', wallet: '0xw', coinType: '0x2::sui::SUI', decidedBy: 'demo-controller', now: 1 };
+const base = { entityId: 'acme:pilot-001', periodId: '2026-06', wallet: '0xw', coinType: '0x2::sui::SUI', decidedBy: 'demo-controller', now: 1 };
 
 describe('applyReconDisposition', () => {
   let db: Db;

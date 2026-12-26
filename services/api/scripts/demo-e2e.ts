@@ -24,6 +24,8 @@ import { insertLotMovement, acquireLotSeq } from '../src/store/lotMovementStore.
 import { insertSnapshot } from '../src/store/snapshotStore.js';
 import { buildRuleInput } from '../src/http/buildRuleInput.js';
 import { lotsForEvent } from '../src/http/lotsForEvent.js';
+import { eventDateOf, pricesForEvent } from '../src/http/pricesForEvent.js';
+import { insertPricePoint } from '../src/store/pricePointStore.js';
 import { getActivePolicy, getActiveCoaMapping, toResolvedPolicySet, buildCoaMappingFromRules } from '../src/store/policyStore.js';
 import { evaluate, leafHash, type JournalEntry } from '../src/deps/rulesEngine.js';
 import { buildSnapshot, InMemorySnapshotRepo } from '../src/deps/snapshotSvc.js';
@@ -43,11 +45,18 @@ async function main(): Promise<void> {
     entityId: cfg.entityId,
     originalPackageId: cfg.anchorOriginalPackageId,
   }, fixture);
+  // Valuation needs a price on the day of the receipt and of the payment.
+  for (const asOf of ['2026-06-01', '2026-06-02']) {
+    insertPricePoint(db, {
+      entityId: cfg.entityId, coinType: '0x2::sui::SUI', asOf, priceMinor: '100', quoteCurrency: 'USD',
+      principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
+    });
+  }
   console.log('[demo-e2e] DB seeded');
 
   // ── 1. Classify every event ──
   const ai = makeGeminiClient(cfg.geminiApiKey);
-  const periodId = '2026-Q2';
+  const periodId = '2026-06'; // the seeded company's first month
 
   for (const ev of listEvents(db, cfg.entityId)) {
     const r = await classifyEvent(
@@ -90,7 +99,10 @@ async function main(): Promise<void> {
   const engineCoa = buildCoaMappingFromRules(activeCoa.rules);
   for (const ev of approved) {
     // Fresh in-memory DB — the demo period is never locked here.
-    const out = evaluate(buildRuleInput(ev, { periodId, periodOpen: true, lots: lotsForEvent(db, ev), policySet: enginePolicy, coaMapping: engineCoa }));
+    const out = evaluate(buildRuleInput(ev, {
+      periodId, periodOpen: true, lots: lotsForEvent(db, ev), policySet: enginePolicy, coaMapping: engineCoa,
+      eventDate: eventDateOf(db, ev), prices: pricesForEvent(db, ev),
+    }));
     if (out.decision !== 'POSTABLE') {
       // Fail loud: the curated fixture is all happy-path, a skip here means a real regression.
       throw new Error(`demo-e2e: expected POSTABLE for ${ev.id} but got ${out.decision} ${JSON.stringify(out.exceptions)}`);

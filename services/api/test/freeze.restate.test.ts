@@ -13,7 +13,7 @@ import { makeRevaluationGreen } from './helpers/revaluation.js';
 import { upsertReconDisposition } from '../src/store/reconBreakStore.js';
 import { getSnapshot } from '../src/store/snapshotStore.js';
 
-const PERIOD_ID = '2026-Q2';
+const PERIOD_ID = '2026-06';
 
 // Fixture recon breaks that must be dismissed before the period's lights go green.
 const RECON_BREAKS = [

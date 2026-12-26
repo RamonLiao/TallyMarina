@@ -3,6 +3,9 @@ import { useEntities, useReviewQueue, useCopilot, useDecide } from '../api/hooks
 import { ApiClientError, describeApprovalError } from '../api/client';
 import { useEntityCtx } from '../app/EntityContext';
 import { CopilotDock } from '../components/chrome/CopilotDock';
+import { Button } from '../components/ui/Button';
+import { LoadFailed } from '../components/chrome/LoadFailed';
+import { lockedReason } from '../lib/periodLabel';
 import { DecideForm } from '../components/data/DecideForm';
 import { useSigningContext } from '../signing/SigningCredentialContext';
 import { SigningRestore } from '../signing/SigningCredentialPicker';
@@ -21,10 +24,10 @@ function derivePose(isPending: boolean, advice: CopilotAdvice | null): MascotPos
 
 export function ReviewStep() {
   const { data: entities } = useEntities();
-  const { entity, setEntity, goNext } = useEntityCtx();
+  const { entity, setEntity, periodId, period, goNext } = useEntityCtx();
   useEffect(() => { if (!entity && entities?.[0]) setEntity(entities[0]); }, [entity, entities, setEntity]);
 
-  const { data: queue } = useReviewQueue(entity?.id);
+  const { data: queue, isPending, isError, refetch } = useReviewQueue(entity?.id, periodId);
   const copilot = useCopilot();
   const decide = useDecide(entity?.id ?? '');
   const [advice, setAdvice] = useState<CopilotAdvice | null>(null);
@@ -56,6 +59,20 @@ export function ReviewStep() {
 
   const pose = derivePose(copilot.isPending, advice);
 
+  if (isError && !queue) return <LoadFailed what="the review queue" onRetry={() => void refetch()} />;
+  if (isPending) return <p className="font-body" role="status">Loading review queue…</p>;
+
+  if (empty && (period?.status === 'LOCKED' || period?.status === 'FUTURE')) {
+    return (
+      <div className="card" style={{ padding: 'var(--s-6)' }}>
+        <p className="font-body">Nothing to review in {periodId}.</p>
+        {/* A locked month is anchored from the last step, and the step rail only goes back. */}
+        <div style={{ textAlign: 'right' }}>
+          <Button variant="ghost" onClick={() => goNext()}>Go to journal →</Button>
+        </div>
+      </div>
+    );
+  }
   if (empty) {
     return (
       <div className="card" style={{ padding: 'var(--s-6)' }}>
@@ -87,6 +104,8 @@ export function ReviewStep() {
           event={current!}
           draft={draft}
           pending={decide.isPending}
+          // Approving would change what a locked month posted. A future month takes it.
+          blockedReason={period?.status === 'LOCKED' ? lockedReason(periodId) : undefined}
           onDecide={(finalEventType, finalPurpose) =>
             decide.mutate({ eventId: current!.id, finalEventType, finalPurpose }, { onSuccess: () => setAdvice(null) })
           }

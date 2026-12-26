@@ -9,6 +9,7 @@ import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { loadConfig } from '../src/config.js';
 import type { GeminiClient } from '../src/ai/geminiClient.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 // GET /entities/:id/journal must join the asset registry onto each JE line as origDecimals /
 // origSource so the export can stamp an exact scaled quantity — and so it can refuse to build
@@ -43,10 +44,10 @@ function seedJe(db: Db): void {
       { account: 'Equity', side: 'CREDIT', amountMinor: '150', origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'OPENING_EQUITY' },
     ],
   };
-  insertEvent(db, { id: 'ev1', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-04-01T00:00:00Z', wallet: '0xw' }) });
+  insertEvent(db, { id: 'ev1', entityId: ENTITY, rawJson: JSON.stringify({ eventTime: '2026-06-01T00:00:00Z', wallet: '0xw' }) }, Date.now());
   insertJournalEntry(db, {
     id: 'je1', entityId: ENTITY, eventId: 'ev1', jeJson: JSON.stringify(je),
-    idempotencyKey: 'ik1', leafHash: 'leaf-je1', periodId: '2026-Q2',
+    idempotencyKey: 'ik1', leafHash: 'leaf-je1', periodId: '2026-06',
   });
 }
 
@@ -56,6 +57,7 @@ let db: Db;
 beforeEach(async () => {
   db = openDb(':memory:');
   insertEntity(db, { id: ENTITY, displayName: 'E1', chainObjectId: '0xc', originalPackageId: '0xpkg' });
+  withPeriods(db, ENTITY);
   // Register SUI only (canonical long form). USDC deliberately left unregistered.
   insertAssetIfAbsent(db, {
     entityId: ENTITY, coinType: SUI_LONG, decimals: 9, symbol: 'SUI', displayName: 'Sui',

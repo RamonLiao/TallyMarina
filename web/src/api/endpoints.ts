@@ -10,7 +10,7 @@ import type {
   AccountDTO, MeDTO, LoginChallengeDTO,
   MembersResponse, AddressRowDTO,
   ReconciliationResponse, CloseCockpitResponse, ReopenRequestsResponse,
-  ChainViewDTO, ChainTxResultDTO, ClientIntent,
+  ChainViewDTO, ChainTxResultDTO, ClientIntent, PeriodsDTO, PeriodSettingsChange,
 } from './types';
 
 const enc = encodeURIComponent;
@@ -50,14 +50,36 @@ export async function listEntities(): Promise<EntityDTO[]> {
   return (body['entities'] as unknown[]).map(readEntity);
 }
 
+function readPeriods(body: unknown): PeriodsDTO {
+  need(isObj(body) && isStr(body['activePeriodId']) && isList(body['periods']) && isObj(body['settings']) && isList(body['rollups']));
+  for (const p of body['periods'] as unknown[]) {
+    need(isObj(p) && isStr(p['periodId']) && isStr(p['startDate']) && isStr(p['endDate'])
+      && ['LOCKED', 'ACTIVE', 'FUTURE'].includes(p['status'] as string)
+      && typeof p['anchored'] === 'boolean' && typeof p['ended'] === 'boolean');
+  }
+  // The screen starts from the active month; a list without it is unreadable, not a reason to pick another.
+  need((body['periods'] as Array<Record<string, unknown>>).some((p) => p['periodId'] === body['activePeriodId']));
+  return body as unknown as PeriodsDTO;
+}
+
+// GET /entities/:id/periods
+export async function getPeriods(entityId: string): Promise<PeriodsDTO> {
+  return readPeriods(await fetchJson<unknown>(`/entities/${enc(entityId)}/periods`));
+}
+
+// PATCH /entities/:id/period-settings — answers the month list as it is after the change. Not a signed approval.
+export async function patchPeriodSettings(entityId: string, change: PeriodSettingsChange): Promise<PeriodsDTO> {
+  return readPeriods(await fetchJson<unknown>(`/entities/${enc(entityId)}/period-settings`, { method: 'PATCH', body: JSON.stringify(change) }));
+}
+
 // 2. POST /entities/:id/ingest
 export async function ingest(entityId: string): Promise<{ ingested: number; events: EventDTO[] }> {
   return fetchJson(`/entities/${enc(entityId)}/ingest`, { method: 'POST', body: '{}' });
 }
 
-// 3. GET /entities/:id/events
-export async function listEvents(entityId: string): Promise<EventDTO[]> {
-  return (await fetchJson<{ events: EventDTO[] }>(`/entities/${enc(entityId)}/events`)).events;
+// 3. GET /entities/:id/events?periodId=
+export async function listEvents(entityId: string, periodId: string): Promise<EventDTO[]> {
+  return (await fetchJson<{ events: EventDTO[] }>(`/entities/${enc(entityId)}/events?periodId=${enc(periodId)}`)).events;
 }
 
 // 4. POST /events/:id/classify
@@ -65,9 +87,9 @@ export async function classifyEvent(eventId: string): Promise<{ event: EventDTO;
   return fetchJson(`/events/${enc(eventId)}/classify`, { method: 'POST', body: '{}' });
 }
 
-// 5. GET /entities/:id/review-queue
-export async function reviewQueue(entityId: string): Promise<EventDTO[]> {
-  return (await fetchJson<{ events: EventDTO[] }>(`/entities/${enc(entityId)}/review-queue`)).events;
+// 5. GET /entities/:id/review-queue?periodId=
+export async function reviewQueue(entityId: string, periodId: string): Promise<EventDTO[]> {
+  return (await fetchJson<{ events: EventDTO[] }>(`/entities/${enc(entityId)}/review-queue?periodId=${enc(periodId)}`)).events;
 }
 
 // 6. POST /reviews/:eventId/copilot
@@ -95,9 +117,9 @@ export async function runRules(
   });
 }
 
-// 9. GET /entities/:id/journal
-export async function getJournal(entityId: string): Promise<JournalDTO[]> {
-  return (await fetchJson<{ journal: JournalDTO[] }>(`/entities/${enc(entityId)}/journal`)).journal;
+// 9. GET /entities/:id/journal?periodId=
+export async function getJournal(entityId: string, periodId: string): Promise<JournalDTO[]> {
+  return (await fetchJson<{ journal: JournalDTO[] }>(`/entities/${enc(entityId)}/journal?periodId=${enc(periodId)}`)).journal;
 }
 
 // 10. POST /entities/:id/snapshot
@@ -197,17 +219,17 @@ export async function getAssets(entityId: string): Promise<EntityAssetDTO[]> {
 
 // ---- Reports: trial balance / roll-forward (Task 6/8) ----
 
-// 23. GET /entities/:id/trial-balance?periodId=
-export function getTrialBalance(entityId: string, periodId: string): Promise<TrialBalanceResponseDTO> {
+// 23. GET /entities/:id/trial-balance?from=&to=
+export function getTrialBalance(entityId: string, from: string, to: string): Promise<TrialBalanceResponseDTO> {
   return fetchJson<TrialBalanceResponseDTO>(
-    `/entities/${enc(entityId)}/trial-balance?periodId=${enc(periodId)}`,
+    `/entities/${enc(entityId)}/trial-balance?from=${enc(from)}&to=${enc(to)}`,
   );
 }
 
-// 24. GET /entities/:id/roll-forward?periodId=
-export function getRollForward(entityId: string, periodId: string): Promise<RollForwardResponseDTO> {
+// 24. GET /entities/:id/roll-forward?from=&to=
+export function getRollForward(entityId: string, from: string, to: string): Promise<RollForwardResponseDTO> {
   return fetchJson<RollForwardResponseDTO>(
-    `/entities/${enc(entityId)}/roll-forward?periodId=${enc(periodId)}`,
+    `/entities/${enc(entityId)}/roll-forward?from=${enc(from)}&to=${enc(to)}`,
   );
 }
 
@@ -236,9 +258,9 @@ export async function postLogout(): Promise<void> {
   await fetchJson<null>('/auth/logout', { method: 'POST', body: '{}' });
 }
 
-// GET /entities/:id/reconciliation
-export function getReconciliation(entityId: string): Promise<ReconciliationResponse> {
-  return fetchJson<ReconciliationResponse>(`/entities/${enc(entityId)}/reconciliation`);
+// GET /entities/:id/reconciliation?periodId=
+export function getReconciliation(entityId: string, periodId: string): Promise<ReconciliationResponse> {
+  return fetchJson<ReconciliationResponse>(`/entities/${enc(entityId)}/reconciliation?periodId=${enc(periodId)}`);
 }
 
 // GET /entities/:id/close-cockpit?periodId=
@@ -298,7 +320,7 @@ export function closeReopen(entityId: string, requestId: string): Promise<unknow
 // POST /exceptions/:exceptionId/disposition
 export function disposeException(
   exceptionId: string,
-  body: { state: string; reasonCode: string; reasonNote?: string; periodId?: string },
+  body: { state: string; reasonCode: string; reasonNote?: string; periodId: string },
 ): Promise<unknown> {
   return signedFetchJson(`/exceptions/${enc(exceptionId)}/disposition`, {
     method: 'POST', body: JSON.stringify(body),
@@ -309,7 +331,7 @@ export function disposeException(
 export function disposeReconBreak(
   entityId: string,
   breakId: string,
-  body: { state: string; reasonCode: string; reasonNote: string | null },
+  body: { state: string; reasonCode: string; reasonNote: string | null; periodId: string },
 ): Promise<unknown> {
   return signedFetchJson(`/entities/${enc(entityId)}/recon-breaks/${enc(breakId)}/disposition`, {
     method: 'POST', body: JSON.stringify(body),
@@ -330,8 +352,11 @@ export function rejectProposal(proposalId: number, note?: string): Promise<unkno
 
 // ---- Tenancy: company creation, members, invitations (none of these are signed approvals) ----
 
-export async function createEntity(displayName: string): Promise<EntityDTO> {
-  const res = await fetchJson<unknown>('/entities', { method: 'POST', body: JSON.stringify({ displayName }) });
+/** A setting left out is the server's choice (a first month left out is the current one). */
+export interface NewCompany { displayName: string; timezone?: string; firstPeriod?: string }
+
+export async function createEntity(company: NewCompany): Promise<EntityDTO> {
+  const res = await fetchJson<unknown>('/entities', { method: 'POST', body: JSON.stringify(company) });
   need(isObj(res));
   return readEntity(res['entity']);
 }

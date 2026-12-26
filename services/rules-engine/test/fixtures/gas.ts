@@ -10,7 +10,7 @@ const coa: CoaMapping = {
 export function makeGasInput(variant: Variant): RuleInput {
   // §7.8.5: 2 SUI gas, FV 8 (2*4), FIFO lot 2 units carrying 5
   const base: RuleInput = {
-    runContext: { runId: 'run-gas1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z' },
+    runContext: { runId: 'run-gas1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01' },
     event: {
       schemaVersion: '1', eventId: 'gas1', eventType: 'GAS_FEE', eventGroupId: null,
       entityId: 'ent', bookId: 'bk', wallet: '0xA', counterparty: null,

@@ -768,7 +768,7 @@ describe('the chain view', () => {
     const cid = chainId(h);
     for (let i = 0; i < 2; i++) {
       await h.fake.direct(alice.signers[0]!.address, { kind: 'proposeAnchor', chainObjectId: cid, baseSeq: BigInt(i), args: {
-        manifestHash: new Uint8Array(32).fill(i + 1), merkleRoot: new Uint8Array(32).fill(9), periodId: new TextEncoder().encode('2026-Q2'), supersedesSeq: 0n } });
+        manifestHash: new Uint8Array(32).fill(i + 1), merkleRoot: new Uint8Array(32).fill(9), periodId: new TextEncoder().encode('2026-06'), supersedesSeq: 0n } });
       // anchor threshold is 2 and alice is alone: needed = min(2, 1 member) = 1, so it executes at once
     }
     const v = await view(h, alice);

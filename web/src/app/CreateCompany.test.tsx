@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -32,7 +32,7 @@ it('creates a company with the trimmed name and selects it', async () => {
   await userEvent.type(screen.getByLabelText('Company name'), '  Acme Ltd  ');
   await userEvent.click(screen.getByRole('button', { name: 'Create company' }));
   await waitFor(() => expect(screen.getByLabelText('selected')).toHaveTextContent('e-new'));
-  expect(spy).toHaveBeenCalledWith('Acme Ltd');
+  expect(spy).toHaveBeenCalledWith({ displayName: 'Acme Ltd', timezone: 'Asia/Taipei' });
 });
 
 it('disables submit for an empty or whitespace-only name and for more than 80 characters, counted as code points', async () => {
@@ -58,4 +58,92 @@ it('shows the server message when the name is rejected and does not select anyth
   await userEvent.click(screen.getByRole('button', { name: 'Create company' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('displayName must not contain control characters');
   expect(screen.getByLabelText('selected')).toHaveTextContent('none');
+});
+
+// WHY: the timezone and the first month decide which month every transaction is booked in, and which are refused.
+const zone = () => screen.getByRole('combobox', { name: 'Timezone' });
+const month = () => screen.getByRole('textbox', { name: 'First month (optional)' });
+const submit = () => screen.getByRole('button', { name: /^(Create company|Creating…)$/ });
+async function fill(firstPeriod?: string) {
+  await userEvent.type(screen.getByLabelText('Company name'), 'Acme');
+  if (firstPeriod) await userEvent.type(month(), firstPeriod);
+}
+
+it('asks for a timezone, starting in Taipei, and for an optional first month it does not guess', () => {
+  renderIt();
+  expect(zone()).toHaveValue('Asia/Taipei');
+  expect(zone()).toHaveAccessibleDescription('Decides which month a transaction falls in.');
+  expect(within(zone()).getByRole('option', { name: 'UTC' }).parentElement).toHaveAttribute('label', 'Other');
+  expect(within(zone()).getByRole('option', { name: 'Europe/Paris' }).parentElement).toHaveAttribute('label', 'Europe');
+  expect(month()).toHaveValue('');
+  expect(month()).not.toBeRequired();
+  expect(month()).not.toHaveAttribute('max');
+  expect(month()).not.toHaveAttribute('inputmode');
+  expect(month()).toHaveAttribute('placeholder', 'YYYY-MM');
+  expect(month()).toHaveAttribute('title', 'YYYY-MM, for example 2026-04');
+  expect(month()).toHaveAccessibleDescription('Leave it empty to start the books in the current month. Earlier transactions are refused.');
+  expect(screen.getByText('You can change these in Settings until something is posted.')).toBeInTheDocument();
+  expect(screen.queryByLabelText('Fiscal year starts in')).toBeNull();
+});
+
+it('sends the chosen timezone and first month', async () => {
+  const spy = vi.spyOn(endpoints, 'createEntity').mockResolvedValue(created);
+  renderIt();
+  await fill('2026-04');
+  await userEvent.selectOptions(zone(), 'Europe/Paris');
+  await userEvent.click(submit());
+  expect(spy).toHaveBeenCalledWith({ displayName: 'Acme', timezone: 'Europe/Paris', firstPeriod: '2026-04' });
+});
+
+it('does not send a first month that is not YYYY-MM', async () => {
+  const spy = vi.spyOn(endpoints, 'createEntity').mockResolvedValue(created);
+  renderIt();
+  await fill('2026/04');
+  await userEvent.click(submit());
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it('holds every field while it sends', async () => {
+  let release!: () => void;
+  vi.spyOn(endpoints, 'createEntity').mockReturnValue(new Promise((r) => { release = () => r(created); }));
+  renderIt();
+  await fill();
+  await userEvent.click(submit());
+  expect(submit()).toHaveTextContent('Creating…');
+  expect(submit()).toBeDisabled();
+  for (const f of [screen.getByLabelText('Company name'), zone(), month()]) expect(f).toBeDisabled();
+  release();
+  await waitFor(() => expect(screen.getByLabelText('selected')).toHaveTextContent('e-new'));
+});
+
+it.each([
+  ['firstPeriod', month, 'Leave it empty to start the books in the current month. Earlier transactions are refused. ', '{Backspace}'],
+  ['timezone', zone, 'Decides which month a transaction falls in. ', 'Asia/Tokyo'],
+])('shows a refusal that names %s beside that field, focused, until the field is edited', async (field, control, help, edit) => {
+  vi.spyOn(endpoints, 'createEntity').mockRejectedValue(new ApiClientError('VALIDATION', 'the server says no', 400, field));
+  renderIt();
+  await fill('2027-13');
+  await userEvent.click(submit());
+  await screen.findByText('the server says no');
+  expect(control()).toHaveAttribute('aria-invalid', 'true');
+  expect(control()).toHaveAccessibleDescription(`${help}the server says no`);
+  expect(control()).toHaveFocus();
+  expect(screen.queryByRole('alert')).toBeNull();
+  if (edit === '{Backspace}') await userEvent.type(control(), edit);
+  else await userEvent.selectOptions(control(), edit);
+  expect(screen.queryByText('the server says no')).toBeNull();
+  expect(control()).not.toHaveAttribute('aria-invalid');
+});
+
+it.each([
+  ['a 409', new ApiClientError('PERIOD_NOT_FOUND', 'no period', 409), 'no period'],
+  ['the network', new TypeError('Failed to fetch'), 'Failed to fetch'],
+])('shows %s under the form and marks no field', async (_name, error, message) => {
+  vi.spyOn(endpoints, 'createEntity').mockRejectedValue(error);
+  renderIt();
+  await fill('2026-04');
+  await userEvent.click(submit());
+  expect(await screen.findByRole('alert')).toHaveTextContent(message);
+  for (const f of [zone(), month()]) expect(f).not.toHaveAttribute('aria-invalid');
+  expect(screen.getByRole('alert').closest('form')).toBeNull();
 });

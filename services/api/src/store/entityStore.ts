@@ -22,6 +22,14 @@ export function insertEntity(db: Db, e: EntityRow): void {
   ensurePolicySeed(db);
 }
 
+/** The settings the company's accounting periods are built from (1c §6). The caller validates them. */
+export function setEntityPeriodSettings(
+  db: Db, entityId: string, s: { timezone: string; firstPeriod: string; fiscalYearStartMonth: number },
+): void {
+  db.prepare('UPDATE entities SET timezone = ?, first_period = ?, fiscal_year_start_month = ? WHERE id = ?')
+    .run(s.timezone, s.firstPeriod, s.fiscalYearStartMonth, entityId);
+}
+
 function map(r: Record<string, unknown>): EntityRow {
   return {
     id: r.id as string, displayName: r.display_name as string,

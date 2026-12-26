@@ -13,12 +13,12 @@ function mkDb(): Db {
 }
 
 const runRow = (over: Partial<Parameters<typeof insertRun>[1]> = {}) => ({
-  entityId: 'e1', periodId: '2026-Q2', priceSetHash: 'ph1', lotSetHash: 'lh1',
+  entityId: 'e1', periodId: '2026-06', priceSetHash: 'ph1', lotSetHash: 'lh1',
   policySetVersion: 'ps-1', accountingStandard: 'GAAP', reversalOfRunId: null, ...over,
 });
 
 const valRow = (runId: string, over: Partial<Parameters<typeof insertValuation>[1]> = {}) => ({
-  entityId: 'e1', lotId: 'lot-1', periodId: '2026-Q2', runId, seq: 1, basis: 'GAAP_FV',
+  entityId: 'e1', lotId: 'lot-1', periodId: '2026-06', runId, seq: 1, basis: 'GAAP_FV',
   qtyMinor: '1000', priorCarryingMinor: '500', currentValueMinor: '600', deltaMinor: '100',
   pricePointId: null, jeId: null, reason: 'REVALUE', policySetVersion: 'ps-1', supersededBy: null, ...over,
 });
@@ -36,16 +36,16 @@ describe('revaluation_run store', () => {
 
   it('insertRun seq is scoped per period — a different period restarts at 1', () => {
     const r1 = insertRun(db, runRow());
-    const r2 = insertRun(db, runRow({ periodId: '2026-Q3' }));
+    const r2 = insertRun(db, runRow({ periodId: '2026-07' }));
     expect(r1.seq).toBe(1);
     expect(r2.seq).toBe(1);
   });
 
   it('latestRun returns the highest-seq run, null when none exist', () => {
-    expect(latestRun(db, 'e1', '2026-Q2')).toBeNull();
+    expect(latestRun(db, 'e1', '2026-06')).toBeNull();
     insertRun(db, runRow());
     const r2 = insertRun(db, runRow());
-    const latest = latestRun(db, 'e1', '2026-Q2');
+    const latest = latestRun(db, 'e1', '2026-06');
     expect(latest?.id).toBe(r2.id);
     expect(latest?.seq).toBe(2);
   });
@@ -61,7 +61,7 @@ describe('lot_valuation store: supersede excludes seq-0 (D6)', () => {
     insertValuation(db, valRow(run1.id, { seq: 0, reason: 'OPENING_FV' }));
     insertValuation(db, valRow(run1.id, { seq: 1, reason: 'REVALUE' }));
 
-    const n = supersedeValuationsOfRun(db, run1.id, run2.id);
+    const n = supersedeValuationsOfRun(db, run1.id, run2.id, []);
     expect(n).toBe(1); // only the seq=1 row
 
     const rows = db.prepare('SELECT seq, superseded_by FROM lot_valuation WHERE run_id = ? ORDER BY seq').all(run1.id) as
@@ -78,7 +78,7 @@ describe('lot_valuation store: supersede excludes seq-0 (D6)', () => {
     const run1 = insertRun(db, runRow());
     const run2 = insertRun(db, runRow());
     insertValuation(db, valRow(run1.id, { seq: 0, reason: 'OPENING_FV' }));
-    supersedeValuationsOfRun(db, run1.id, run2.id);
+    supersedeValuationsOfRun(db, run1.id, run2.id, []);
     const opening = db.prepare('SELECT superseded_by FROM lot_valuation WHERE run_id = ? AND seq = 0').get(run1.id) as
       { superseded_by: string | null };
     expect(opening.superseded_by).toBeNull();
@@ -108,7 +108,7 @@ describe('foldValuationStates', () => {
     const run1 = insertRun(db, runRow());
     insertValuation(db, valRow(run1.id, { seq: 1, reason: 'REVALUE', deltaMinor: '100' }));
     const run2 = insertRun(db, runRow());
-    supersedeValuationsOfRun(db, run1.id, run2.id);
+    supersedeValuationsOfRun(db, run1.id, run2.id, []);
     insertValuation(db, valRow(run2.id, { seq: 2, reason: 'REVALUE', deltaMinor: '5' }));
 
     const states = foldValuationStates(db, 'e1', ['lot-1'], 'GAAP_FV');
@@ -143,7 +143,7 @@ describe('foldValuationStates monkey tests: hostile rows must fail loud, never s
 
   function rawInsert(over: Record<string, unknown> = {}): void {
     const base = {
-      id: `lv-raw-${Math.random()}`, entity_id: 'e1', lot_id: 'lot-1', period_id: '2026-Q2',
+      id: `lv-raw-${Math.random()}`, entity_id: 'e1', lot_id: 'lot-1', period_id: '2026-06',
       run_id: run1.id, seq: 1, basis: 'GAAP_FV', qty_minor: '1000', prior_carrying_minor: '500',
       current_value_minor: '600', delta_minor: '100', price_point_id: null, je_id: null,
       reason: 'REVALUE', policy_set_version: 'ps-1', superseded_by: null, created_at: new Date().toISOString(),
@@ -230,7 +230,7 @@ describe('pnlBuckets: exact P&L bucket per lot', () => {
     // Disposal released -20000 total, of which -10000 was the P&L share (stored).
     insertValuation(db, valRow(run1.id, { seq: 1, reason: 'DISPOSAL_RELEASE', deltaMinor: '-20000', pnlDeltaMinor: '-10000' }), 'evt-1');
     // Rerun: old REVALUE superseded (release survives), fresh REVALUE +30000 under run2.
-    supersedeValuationsOfRun(db, run1.id, run2.id);
+    supersedeValuationsOfRun(db, run1.id, run2.id, []);
     insertValuation(db, valRow(run2.id, { seq: 2, reason: 'REVALUE', deltaMinor: '30000' }));
 
     // Live rows: opening +20000 (not P&L), release pnl −10000, new REVALUE +30000 → bucket 20000.

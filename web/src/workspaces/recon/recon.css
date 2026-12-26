@@ -15,8 +15,10 @@
 
 .recon-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .recon-tablewrap { overflow-x: auto; }
-.recon-table th, .recon-table td { padding: 8px 10px; text-align: right; white-space: nowrap; }
+.recon-table th, .recon-table td { padding: 8px 6px; text-align: right; }
 .recon-table th:first-child, .recon-table td:first-child { text-align: left; }
+.recon-table .recon-pill--unregistered { white-space: nowrap; }
+.recon-table .td--mono { font-size: var(--text-sm); }
 .td--mono { font-family: var(--font-mono, monospace); }
 .recon-row { cursor: pointer; }
 .recon-row.is-selected { background: var(--paper-2, #f3efe6); }
@@ -33,14 +35,13 @@
 /* The direction note goes under the number, or it pushes Chain and Status out of view. */
 .recon-table .brk-dir { display: block; white-space: normal; }
 
-/* TABLET: hide the two derivation columns (Opening, +Movements). */
-@media (max-width: 1024px) {
-  .recon-table th, .recon-table td { padding: 8px 6px; }
+/* Until the column has its full width: hide the two derivation columns (Opening, +Movements). */
+@media (max-width: 1199px) {
   .recon-table th:nth-child(2), .recon-table td:nth-child(2),
   .recon-table th:nth-child(3), .recon-table td:nth-child(3) { display: none; }
 }
-/* PHONE: card-ify — never horizontal-scroll an 8-col financial grid. */
-@media (max-width: 640px) {
+/* PHONE, and beside the side navigation while the column is as narrow: card-ify — never horizontal-scroll an 8-col financial grid. */
+@media (max-width: 640px), (min-width: 769px) and (max-width: 1023px) {
   .recon-table thead { display: none; }
   .recon-table, .recon-table tbody, .recon-table tr, .recon-table td { display: block; width: 100%; }
   .recon-table tr { border: 1px solid var(--line, #e0d9cc); border-radius: var(--radius, 12px); margin-bottom: 10px; padding: 6px 10px; }

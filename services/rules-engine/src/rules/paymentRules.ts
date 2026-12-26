@@ -4,30 +4,14 @@ import type { JeLine, Measurement, DisclosureFact, RuleException, LotMovement } 
 import { allocateFifo, type ConsumedLot } from '../core/fifo.js';
 import { subMinor, ltMinor, negMinor, isZeroMinor } from '../core/decimal.js';
 import { balanceCheck } from './receiptRules.js';
+import { revaluedCarrying, reclassLines } from './valuedDisposal.js';
 
-interface FifoOk { consumed: ConsumedLot[]; movements: LotMovement[]; carrying: string }
+interface FifoOk { consumed: ConsumedLot[]; movements: LotMovement[] }
 
 function fifoOrEx(ctx: PipelineCtx): FifoOk | RuleException {
   const { event } = ctx.input;
   const r = allocateFifo(ctx.input.lots, event.coinType, event.wallet, event.quantityMinor);
   if (!r.ok) return { phase: 7, code: 'INSUFFICIENT_LOT', detail: { available: r.availableQtyMinor, needed: event.quantityMinor } };
-  // Fail-closed (external review): only swapRules carries the §4.5 revalued-carrying + reclass
-  // treatment. This path derecognizes at RAW FIFO cost, so letting it consume a lot that holds
-  // a valuation state would post a JE that ignores the booked delta/impairment while the
-  // api-side DISPOSAL_RELEASE writer still drains the lot's valuation — GL and lot detail
-  // desync in one step. Until payments/gas get the swap treatment, surface an exception
-  // instead of silently corrupting the books.
-  const valued = r.consumed.filter((c) => {
-    const lot = ctx.input.lots.find((l) => l.lotId === c.lotId);
-    return lot !== undefined && (lot.valuationDeltaMinor !== undefined
-      || lot.valuationPnlDeltaMinor !== undefined || lot.valuationImpairMinor !== undefined);
-  });
-  if (valued.length > 0) {
-    return {
-      phase: 7, code: 'REVALUED_LOT_NON_SWAP_DISPOSAL',
-      detail: { lotIds: valued.map((c) => c.lotId), reason: 'revalued/impaired lots can only be disposed via SPOT_TRADE_SWAP (§4.5 reclass treatment) in this slice' },
-    };
-  }
   const movements: LotMovement[] = r.consumed.map((c) => ({
     lotId: c.lotId,
     coinType: event.coinType,
@@ -35,7 +19,7 @@ function fifoOrEx(ctx: PipelineCtx): FifoOk | RuleException {
     deltaQtyMinor: negMinor(c.qtyMinor),
     deltaCostMinor: negMinor(c.costMinor),
   }));
-  return { consumed: r.consumed, movements, carrying: r.totalCarryingMinor };
+  return { consumed: r.consumed, movements };
 }
 
 export const paymentStrategy: EventStrategy = {
@@ -45,7 +29,9 @@ export const paymentStrategy: EventStrategy = {
   buildLotPlan: (ctx): LotPlan | RuleException => {
     const r = fifoOrEx(ctx);
     if ('code' in r) return r;
-    ctx.carry.carryingMinor = r.carrying;
+    const { carryingMinor, reclassDeltaMinor } = revaluedCarrying(ctx.input.lots, r.consumed);
+    ctx.carry.carryingMinor = carryingMinor;
+    ctx.carry.reclassDeltaMinor = reclassDeltaMinor;
     return { movements: r.movements, consumed: r.consumed };
   },
   buildMeasurements: (ctx): Measurement[] => {
@@ -80,6 +66,9 @@ export const paymentStrategy: EventStrategy = {
         lines.push({ account: gainAcct, side: 'CREDIT', amountMinor: gain, origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'DISPOSAL_GAIN' });
       }
     }
+    const reclass = reclassLines(coaMapping, 'DIGITAL_ASSET_PAYMENT', event.coinType, ctx.carry.reclassDeltaMinor as string);
+    if (!Array.isArray(reclass)) return reclass;
+    lines.push(...reclass);
     return balanceCheck(lines);
   },
   buildDisclosure: (ctx): DisclosureFact[] => {

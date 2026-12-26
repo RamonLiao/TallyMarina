@@ -16,7 +16,7 @@ import { openDb } from '../src/store/db.js';
 // migrated index actually enforces uniqueness and that colliding legacy data fails loud.
 
 const E = 'ent-1';
-const P = '2026-Q2';
+const P = '2026-06';
 
 // Columns mirror schema.sql's snapshots table, minus the table-level UNIQUE and FK —
 // this is exactly the shape a DB created before the constraint/seq migration would carry.
@@ -73,7 +73,7 @@ describe('snapshots seq unique-index migration', () => {
         .prepare(
           `INSERT INTO snapshots
              (id, entity_id, period_id, manifest_json, manifest_hash, merkle_root, leaf_count, status, seq)
-           VALUES (?, 'ent-1', '2026-Q2', '{}', ?, ?, 3, 'FINAL', 1)`,
+           VALUES (?, 'ent-1', '2026-06', '{}', ?, ?, 3, 'FINAL', 1)`,
         )
         .run(`snap-${root}`, `mh-${root}`, root);
     ins('aa');

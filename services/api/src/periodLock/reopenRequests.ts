@@ -4,6 +4,7 @@ import { isMember } from '../store/tenancyStore.js';
 import { ApiError, entityNotFound } from '../http/errors.js';
 import { getPeriodLock, reopenPeriod, type PeriodLockRow } from './store.js';
 import { judgeSeparation, type Separation } from './separation.js';
+import { assertReopenable } from '../period/active.js';
 import type { ReopenReasonCode } from './state.js';
 
 export type ReopenRequestStatus = 'OPEN' | 'APPROVED' | 'WITHDRAWN' | 'DECLINED';
@@ -105,6 +106,7 @@ export function createReopenRequest(
     if (getPeriodLock(db, a.entityId, a.periodId).status !== 'LOCKED') {
       throw new ApiError(409, 'ILLEGAL_TRANSITION', `period ${a.periodId} is not locked`);
     }
+    assertReopenable(db, a.entityId, a.periodId, a.now); // asked again at the approval, by reopenPeriod
     if (db.prepare("SELECT 1 FROM reopen_request WHERE entity_id = ? AND period_id = ? AND status = 'OPEN'")
       .get(a.entityId, a.periodId)) {
       throw new ApiError(409, 'REOPEN_REQUEST_EXISTS', `period ${a.periodId} already has an open reopen request`);

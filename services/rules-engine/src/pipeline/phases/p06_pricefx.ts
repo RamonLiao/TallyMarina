@@ -9,7 +9,7 @@ export const phasePriceFx: Phase = (ctx) => {
   const vCoin = (ctx.carry.valuationCoinType as string) ?? event.coinType;
   const vQty = (ctx.carry.valuationQtyMinor as string) ?? event.quantityMinor;
   const vDec = (ctx.carry.valuationDecimals as number) ?? event.assetDecimals;
-  const eventDate = event.eventTime.slice(0, 10);
+  const { eventDate } = ctx.input.runContext;
   const price = prices.find((p) => p.coinType === vCoin && p.asOfDate === eventDate);
   if (!price) return { phase: 6, code: 'PRICE_MISSING', detail: { coinType: vCoin, date: eventDate } };
 

@@ -139,11 +139,12 @@ export { buildMerkle } from './core/merkle.js';
 export type { MerkleManifest, InclusionProof } from './core/merkle.js';
 export type { RuleInput, RuleOutput, JournalEntry, JeLine, LotMovement, DisclosureFact, RuleException } from './domain/types.js';
 export { leafHash, inclusionProof, verifyInclusion } from './core/merkle.js';
+export { lineageHash } from './core/idempotency.js';
 export type {
   NormalizedEvent, RunContext, ResolvedPolicySet, ClassificationAssessment,
   PositionLot, PricePoint, FxRate, CoaMapping, EventType,
 } from './domain/types.js';
 export { eventTypeSchema } from './domain/schemas.js';
-export { periodOf, type PeriodId } from './core/period.js';
 export { revalueLots } from './revaluation/revalue.js';
+export { takenShare } from './revaluation/value.js';
 export * from './revaluation/types.js';

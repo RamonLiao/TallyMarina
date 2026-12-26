@@ -5,9 +5,11 @@ import { openDb, type Db } from '../src/store/db.js';
 import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 function seedEntity(db: Db) {
   db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('acme:pilot-001','Acme','0x1','0x2','0x3')").run();
+  withPeriods(db, 'acme:pilot-001');
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
@@ -27,16 +29,16 @@ describe('recon close gate', () => {
     // Force-insert a LOCKED period_lock row so only the recon gate is tested here.
     db.prepare(
       `INSERT INTO period_lock (entity_id, period_id, status, locked_at, locked_by, lights_snapshot, reopen_count)
-       VALUES ('acme:pilot-001', '2026-Q2', 'LOCKED', 0, 'test', '[]', 0)`,
+       VALUES ('acme:pilot-001', '2026-06', 'LOCKED', 0, 'test', '[]', 0)`,
     ).run();
     // No JEs → USDC/WETH/USDT fixture breaks are material & open → must block.
-    const res = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-Q2' } });
+    const res = await app.inject({ method: 'POST', url: '/entities/acme:pilot-001/snapshot', payload: { periodId: '2026-06' } });
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe('RECON_BREAKS_BLOCKING');
   });
 
   it('close-readiness returns {exceptions, recon, closeable}', async () => {
-    const res = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-readiness' });
+    const res = await app.inject({ method: 'GET', url: '/entities/acme:pilot-001/close-readiness?periodId=2026-06' });
     const body = res.json();
     expect(body).toHaveProperty('exceptions.blocking');
     expect(body).toHaveProperty('recon.blocking');
@@ -50,6 +52,7 @@ describe('recon gate — fixture-less entity', () => {
     db = openDb(':memory:');
     // 'other:entity' exists but has NO recon fixture in the fixture file
     db.prepare("INSERT INTO entities (id, display_name, chain_object_id, cap_object_id, original_package_id) VALUES ('other:entity','Other','0x10','0x20','0x30')").run();
+    withPeriods(db, 'other:entity');
     ensurePolicySeed(db);
     app = buildSessionApp({ db, cfg: { reconLiveWallet: '0xreal', explorerBase: 'https://x' } as never, classifyClient: {} as never, copilotClient: {} as never, anchorAdapter: null as never, mutex: { run: (_k: string, fn: () => Promise<never>) => fn() }, memory: new OffMemory() });
     await app.ready();
@@ -57,7 +60,7 @@ describe('recon gate — fixture-less entity', () => {
 
   it('close-readiness for fixture-less entity returns 200 with recon.blocking=0', async () => {
     // WHY: missing fixture = not configured → recon gate vacuously satisfied, must not 500
-    const res = await app.inject({ method: 'GET', url: '/entities/other:entity/close-readiness' });
+    const res = await app.inject({ method: 'GET', url: '/entities/other:entity/close-readiness?periodId=2026-06' });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.recon.blocking).toBe(0);
@@ -65,14 +68,14 @@ describe('recon gate — fixture-less entity', () => {
 
   it('GET /reconciliation for fixture-less entity returns 200 with empty rows', async () => {
     // WHY: fixture-less entity should return empty reconciliation, not 500
-    const res = await app.inject({ method: 'GET', url: '/entities/other:entity/reconciliation' });
+    const res = await app.inject({ method: 'GET', url: '/entities/other:entity/reconciliation?periodId=2026-06' });
     expect(res.statusCode).toBe(200);
     expect(res.json().rows).toEqual([]);
   });
 
   it('snapshot freeze for fixture-less entity with no exceptions is not blocked by recon', async () => {
     // WHY: missing fixture contributes 0 recon blockers; if exceptions also clear, should allow
-    const res = await app.inject({ method: 'POST', url: '/entities/other:entity/snapshot', payload: { periodId: '2026-Q2' } });
+    const res = await app.inject({ method: 'POST', url: '/entities/other:entity/snapshot', payload: { periodId: '2026-06' } });
     // 409 is possible if exceptions block (state machine); but NOT due to RECON_BREAKS_BLOCKING
     if (res.statusCode === 409) {
       expect(res.json().error?.code).not.toBe('RECON_BREAKS_BLOCKING');

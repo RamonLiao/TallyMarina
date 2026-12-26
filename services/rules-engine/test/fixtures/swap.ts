@@ -16,7 +16,7 @@ export function makeSwapInput(variant: Variant): RuleInput {
   // §7.8.4: 100 SUI (FIFO carrying 200) swapped for 300 USDC (FV 300)
   // → Dr USDC 300 / Cr SUI 200 / Cr disposal_gain 100
   const base: RuleInput = {
-    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z' },
+    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01' },
     event: {
       schemaVersion: '1', eventId: 'swp1', eventType: 'SPOT_TRADE_SWAP', eventGroupId: null,
       entityId: 'ent', bookId: 'bk', wallet: '0xA', counterparty: null,

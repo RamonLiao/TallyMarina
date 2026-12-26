@@ -21,9 +21,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion, getEvent } from '../src/store/eventStore.js';
 import { listLotMovements, acquireLotSeq } from '../src/store/lotMovementStore.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const SUI = '0x2::sui::SUI';
 
 interface RawOver { [k: string]: unknown }
@@ -32,7 +33,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: '0x2::sui::SUI',
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-10T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -53,10 +54,11 @@ function payment(over: RawOver = {}): RawOver {
 async function freshApp(client?: GeminiClient): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false, client);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase). Seed every date used below.
-  for (const asOf of ['2026-04-01', '2026-04-05', '2026-04-10', '2026-04-20']) {
+  for (const asOf of ['2026-06-01', '2026-06-05', '2026-06-10', '2026-06-20']) {
     insertPricePoint(app._db, {
       entityId: E, coinType: SUI, asOf, priceMinor: '100',
       quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
@@ -67,7 +69,7 @@ async function freshApp(client?: GeminiClient): Promise<FastifyInstance & { _db:
 
 /** Seed an event and drive it INGESTED→AUTO deterministically (no LLM) so run-rules picks it up. */
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -78,8 +80,8 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
   it('persists lot movements alongside JEs; second run is a no-op (spec §6 #1/#3)', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
 
     const r1 = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     expect(r1.statusCode).toBe(200);
@@ -94,7 +96,7 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
   it('non-zero OPENING_LOT posts ONE anchored JE (Dr ACQUISITION / Cr OPENING_EQUITY) and a real je_id (Task 1+2)', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
 
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     const openingMoves = listLotMovements(db, E).filter((m) => m.lotId.startsWith('OPEN-'));
@@ -115,7 +117,7 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
   it('atomicity: injected movement-insert failure rolls back the JE too (spec §6 #5)', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
     // Sabotage: drop the movement table so the movement write throws mid-transaction.
     db.exec('DROP TABLE lot_movement');
 
@@ -135,7 +137,7 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
     const app = await freshApp(throwing);
     const db = app._db;
     // Seed a raw OPENING_LOT event in INGESTED (the state ingest() sweeps).
-    insertEvent(db, { id: 'ol1', entityId: E, rawJson: JSON.stringify(opening({ eventId: 'ol1' })) });
+    insertEvent(db, { id: 'ol1', entityId: E, rawJson: JSON.stringify(opening({ eventId: 'ol1' })) }, Date.now());
 
     const r = await app.inject({ method: 'POST', url: `/entities/${E}/ingest`, payload: {} });
     expect(r.statusCode).toBe(200); // no 500 → the throwing AI client was never called
@@ -148,8 +150,8 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
   it('consume rows carry the ACQUIRE lot_seq and provenance stamps (spec §2)', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     const consume = listLotMovements(db, E).find((m) => m.deltaQtyMinor.startsWith('-'))!;
     expect(consume.lotSeq).toBe(acquireLotSeq(db, E, consume.lotId));
@@ -161,8 +163,8 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
     const app = await freshApp();
     const db = app._db;
     // Payment inserted BEFORE the opening in the events table but dated LATER.
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-20T00:00:00Z' }));
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-20T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
     const r = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     // Both post a JE now (opening's Dr/Cr anchor + the payment's disposal JE) — the point of
     // this test is the ORDER (opening must post before the payment can find a lot to consume),
@@ -179,13 +181,13 @@ describe('run-rules persists lot movements atomically (C4 Task 3)', () => {
   it('consume stamps the ACQUIRE seq — the deleted provisional self-stamp is gone; missing acquire fails loud', async () => {
     const app = await freshApp();
     const db = app._db;
-    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-04-05T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', eventTime: '2026-06-05T00:00:00Z' }));
     await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     const consume = listLotMovements(db, E).find((m) => m.deltaQtyMinor.startsWith('-'))!;
     // Carries the OPENING acquire's stamp, NOT the payment's own (the old fallback value).
-    expect(consume.lotSeq).toBe('2026-04-01T00:00:00Z|open1');
-    expect(consume.lotSeq).not.toBe('2026-04-05T00:00:00Z|pay1');
+    expect(consume.lotSeq).toBe('2026-06-01T00:00:00.000Z|open1');
+    expect(consume.lotSeq).not.toBe('2026-06-05T00:00:00.000Z|pay1');
     // The primitive the consume path relies on: no acquire row → throw, never a fabricated seq.
     expect(() => acquireLotSeq(db, E, 'OPEN-ghost')).toThrow(/no acquire row/i);
   });

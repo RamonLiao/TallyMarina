@@ -1,4 +1,5 @@
-import type { PolicyActiveDTO } from '../../api/types';
+import type { PeriodDTO, PolicyActiveDTO } from '../../api/types';
+import { monthKind, monthLabel } from '../../lib/periodLabel';
 import './policy.css';
 
 function Row({ label, value, chip }: { label: string; value: string; chip?: string }) {
@@ -11,7 +12,9 @@ function Row({ label, value, chip }: { label: string; value: string; chip?: stri
   );
 }
 
-export function PolicySummaryCard({ policy }: { policy: PolicyActiveDTO }) {
+const CHIP = { active: 'policy-chip-open', locked: 'policy-chip-locked', anchored: 'policy-chip-locked', upcoming: 'policy-chip-period' };
+
+export function PolicySummaryCard({ policy, month }: { policy: PolicyActiveDTO; month?: PeriodDTO }) {
   const p = policy.policySet;
   return (
     <section className="card policy-card">
@@ -21,10 +24,9 @@ export function PolicySummaryCard({ policy }: { policy: PolicyActiveDTO }) {
         <div className="policy-chips">
           <span className="status-chip policy-chip-version">{p.policySetVersion}</span>
           <span className="status-chip policy-chip-version">policy v{policy.policyVersion}</span>
-          <span className={`status-chip ${p.periodOpen ? 'policy-chip-open' : 'policy-chip-locked'}`}>
-            {p.periodOpen ? 'PERIOD OPEN' : 'PERIOD LOCKED'}
+          <span className={`status-chip ${month ? CHIP[monthKind(month)] : 'policy-chip-period'}`}>
+            {month ? monthLabel(month) : policy.periodId}
           </span>
-          <span className="status-chip policy-chip-period">{policy.periodId}</span>
         </div>
       </div>
       <div className="policy-cluster">

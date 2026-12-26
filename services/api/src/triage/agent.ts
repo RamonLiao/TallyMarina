@@ -9,8 +9,8 @@ import { collectExceptions } from '../exceptions/collect.js';
 import { getDisposition } from '../store/dispositionStore.js';
 import { getEvent } from '../store/eventStore.js';
 import { getPeriodLock } from '../periodLock/store.js';
-import { hasAnchoredSnapshot } from '../store/snapshotStore.js';
-import { REASON_CODES, type Exception, type ReasonCode } from '../exceptions/types.js';
+import { isReadOnlyMonth } from '../store/snapshotStore.js';
+import { REASON_CODES, type Exception, type ExceptionCategory, type ReasonCode } from '../exceptions/types.js';
 import { getActiveCoaMapping, type CoaRule } from '../store/policyStore.js';
 import {
   getOpenProposal, hasRejectedProposal, insertProposal, type ProposalAction,
@@ -28,19 +28,25 @@ export interface ValidatedProposal {
   rationale: string; confidence: number;
 }
 
-const ACTIONS: ReadonlySet<string> = new Set(['resolved', 'deferred', 'dismissed']);
+const ACTIONS: Record<ProposalAction, string> = {
+  resolved: 'issue addressed', deferred: 'needs follow-up next period', dismissed: 'not an issue',
+};
 
-const TRIAGE_SCHEMA: GeminiSchema = {
+/** An event in review is settled by its review: the accept route refuses 'resolved' for it (STILL_IN_REVIEW). */
+const actionsFor = (category: ExceptionCategory): ProposalAction[] =>
+  (Object.keys(ACTIONS) as ProposalAction[]).filter((a) => !(a === 'resolved' && category === 'CLASSIFY_REVIEW'));
+
+const triageSchema = (category: ExceptionCategory): GeminiSchema => ({
   type: 'OBJECT',
   properties: {
-    action: { type: 'STRING', enum: ['resolved', 'deferred', 'dismissed'] },
+    action: { type: 'STRING', enum: actionsFor(category) },
     reasonCode: { type: 'STRING', enum: [...REASON_CODES] },
     reasonNote: { type: 'STRING', nullable: true },
     rationale: { type: 'STRING' },
     confidence: { type: 'NUMBER' },
   },
   required: ['action', 'reasonCode', 'rationale', 'confidence'],
-};
+});
 
 // Strict decimal literal: optional leading '-', digits, optional '.digits'. Rejects '', whitespace,
 // '0x10', '1e999' and any other Number()-coercible-but-not-affirmatively-numeric string.
@@ -51,7 +57,7 @@ export function validateProposal(
   ex: Exception, raw: unknown, materialityThreshold: number,
 ): { ok: true; value: ValidatedProposal } | { ok: false; reason: string } {
   const r = (raw ?? {}) as Record<string, unknown>;
-  if (typeof r.action !== 'string' || !ACTIONS.has(r.action)) return { ok: false, reason: 'BAD_ACTION' };
+  if (!actionsFor(ex.category).includes(r.action as ProposalAction)) return { ok: false, reason: 'BAD_ACTION' };
   const action = r.action as ProposalAction;
   if (typeof r.reasonCode !== 'string' || !REASON_CODES.includes(r.reasonCode as ReasonCode)) return { ok: false, reason: 'BAD_REASON_CODE' };
   const reasonCode = r.reasonCode as ReasonCode;
@@ -79,7 +85,7 @@ function buildTriagePrompt(ex: Exception, rawJson: string, fewshot: string, coaR
     'You are an accounting close assistant. Draft ONE disposition proposal for this exception.',
     'A human controller reviews and accepts or rejects it — you decide nothing.',
     'Respond with valid JSON only: {action, reasonCode, reasonNote, rationale, confidence}.',
-    'Actions: resolved (issue addressed), deferred (needs follow-up next period), dismissed (not an issue).',
+    `Actions: ${actionsFor(ex.category).map((a) => `${a} (${ACTIONS[a]})`).join(', ')}.`,
     `Reason codes: ${REASON_CODES.join(', ')} (OTHER requires reasonNote).`,
     'Constraints you must respect: never dismiss a RULES_FAILED exception; prefer deferred+PENDING_DOC when documentation is missing.',
     'rationale: plain-language justification a controller will read (max 2000 chars). confidence: 0.0-1.0.',
@@ -103,9 +109,9 @@ export async function runTriageOnce(
   const { db, cfg, client, memory } = deps;
   const none = { scanned: 0, proposed: 0, skipped: 0, failed: 0 };
   // Locked projection turns every event into RULES_FAILED:PERIOD_CLOSED noise (CPA F8c);
-  // anchored entity is read-only, proposing would burn LLM calls on unacceptable drafts (I2).
+  // a locked and anchored month is read-only, proposing would burn LLM calls on unacceptable drafts (I2).
+  if (isReadOnlyMonth(db, entityId, periodId)) return { ...none, roundSkipped: 'ANCHORED' };
   if (getPeriodLock(db, entityId, periodId).status === 'LOCKED') return { ...none, roundSkipped: 'PERIOD_LOCKED' };
-  if (hasAnchoredSnapshot(db, entityId)) return { ...none, roundSkipped: 'ANCHORED' };
 
   const coaRules = getActiveCoaMapping(db, entityId).rules;
   const summary: TriageRunSummary = { ...none, roundSkipped: null };
@@ -131,14 +137,15 @@ export async function runTriageOnce(
             hits,
           })
         : null;
-      const raw = await client.generateJson<unknown>(cfg.aiModelCopilot, buildTriagePrompt(ex, ev?.rawJson ?? '{}', renderFewShotBlock(hits), coaRules), TRIAGE_SCHEMA);
+      const raw = await client.generateJson<unknown>(cfg.aiModelCopilot, buildTriagePrompt(ex, ev?.rawJson ?? '{}', renderFewShotBlock(hits), coaRules), triageSchema(ex.category));
       const v = validateProposal(ex, raw, cfg.triageMaterialityThreshold);
       if (!v.ok) { summary.failed++; console.warn(`triage: discarded proposal for ${ex.exceptionId}: ${v.reason}`); continue; }
-      // F1b TOCTOU: the lock/anchored gate above was checked once at round start, but this
+      // F1b TOCTOU: the lock gate above was checked once at round start, but this
       // exception just awaited an LLM round-trip — a lock (+stale-sweep) landing mid-round
       // would otherwise let this insert dodge the sweep entirely. Re-check immediately
-      // before the write, not just at round start.
-      if (getPeriodLock(db, entityId, periodId).status === 'LOCKED' || hasAnchoredSnapshot(db, entityId)) {
+      // before the write, not just at round start. So may a change of the period settings, which moves the event
+      // to another month: the next round proposes for it there.
+      if (getPeriodLock(db, entityId, periodId).status === 'LOCKED' || getEvent(db, ex.eventId)?.periodId !== periodId) {
         summary.skipped++;
         continue;
       }

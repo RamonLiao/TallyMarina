@@ -16,7 +16,7 @@ const unregisteredAndMaterial: ReconRowDTO = {
   // ReconDetail's client-side computeBreak ALSO returns material. Without this the disposition
   // block never renders and the "suppresses controls" assertion would pass vacuously.
   statementMinor: '5000500000', breakMinor: '-500000', thresholdMinor: '100000',
-  material: true, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
+  statement: 'MOCK', material: true, control: { debitMinor: '0', creditMinor: '0', legs: 0 },
   provenance: { computed: 'book', statement: 'mock', chain: 'n/a' },
   disposition: null,
 };
@@ -25,14 +25,14 @@ describe('ReconDetail cannot dismiss an unregistered asset', () => {
   it('suppresses every disposition control when the scale is unknown', () => {
     // WHY (D12): ReconDetail rendered Resolve/Defer/Dismiss on b.material alone. A cosmetic dismiss
     // would clear a control gap the backend still blocks on — a UI-only guard failing open.
-    render(<ReconDetail entityId="e1" row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
+    render(<ReconDetail periodId="2026-06" entityId="e1" row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
     expect(screen.queryByRole('button', { name: /dismiss/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /resolve/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /defer/i })).toBeNull();
   });
 
   it('offers a route to register the asset instead', () => {
-    render(<ReconDetail entityId="e1" row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
+    render(<ReconDetail periodId="2026-06" entityId="e1" row={unregisteredAndMaterial} realWallet={null} anchored={false} onDisposed={() => {}} />);
     expect(screen.getByText(/register asset/i)).toBeInTheDocument();
   });
 });

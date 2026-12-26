@@ -5,8 +5,9 @@ import { insertProposal, getProposal, type ProposalRow } from '../src/store/prop
 import { ensurePolicySeed } from '../src/store/policyStore.js';
 import type { Db } from '../src/store/db.js';
 import type { MemoryClient, MemoryRecord } from '../src/triage/memory/types.js';
+import { withPeriods } from './helpers/periods.js';
 
-const P = '2026-Q2';
+const P = '2026-06';
 
 function recordingMemory(sink: MemoryRecord[]): MemoryClient {
   return {
@@ -50,6 +51,7 @@ function ensureEntity(db: Db) {
   // Raw SQL bypasses insertEntity's ensurePolicySeed call (Task 3 read-path switchover
   // requires every entity have a persisted policy row) — re-run it explicitly.
   ensurePolicySeed(db);
+  withPeriods(db, TEST_ENTITY_ID);
   addTestMember(db, TEST_ENTITY_ID);
 }
 

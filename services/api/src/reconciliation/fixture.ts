@@ -37,7 +37,10 @@ export function validateReconRows(raw: unknown, entityId: string): ReconFixtureR
   });
 }
 
-export function loadReconFixture(entityId: string): ReconFixtureRow[] {
+/** The statement rows of one company for one month: the file is `{ entity: { month: rows } }`. */
+export function loadReconFixture(entityId: string, periodId: string): ReconFixtureRow[] {
   const all = JSON.parse(readFileSync(FILE, 'utf8')) as Record<string, unknown>;
-  return validateReconRows(all[entityId], entityId);
+  const months = all[entityId] ?? {};
+  if (typeof months !== 'object' || Array.isArray(months)) throw new Error(`recon fixture ${entityId}: expected rows per month`);
+  return validateReconRows((months as Record<string, unknown>)[periodId], entityId);
 }

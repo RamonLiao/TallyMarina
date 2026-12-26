@@ -16,7 +16,7 @@ const coaNoGain: CoaMapping = {
 export function makePaymentInput(variant: Variant): RuleInput {
   // §7.8.2: 支付 20 SUI 取得服務 FV 80；FIFO lot 20 units carrying 50
   const base: RuleInput = {
-    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z' },
+    runContext: { runId: 'run1', entityId: 'ent', bookId: 'bk', periodId: '2026-06', mode: 'PREVIEW', asOf: '2026-06-01T00:00:00Z', eventDate: '2026-06-01' },
     event: {
       schemaVersion: '1', eventId: 'pay1', eventType: 'DIGITAL_ASSET_PAYMENT', eventGroupId: null,
       entityId: 'ent', bookId: 'bk', wallet: '0xA', counterparty: '0xVENDOR',

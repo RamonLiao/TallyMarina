@@ -6,6 +6,7 @@ import { EntityProvider, useEntityCtx } from '../app/EntityContext';
 import { ClassifyStep } from './ClassifyStep';
 import * as endpoints from '../api/endpoints';
 import type { EntityDTO, EventDTO } from '../api/types';
+import { periodsBody } from '../test/periodFixtures';
 
 const BASE_ENTITY: EntityDTO = { id: 'acme:pilot-001', displayName: 'Acme Pilot', chainObjectId: '0x1', originalPackageId: '0x3' };
 
@@ -15,6 +16,8 @@ function EntitySeeder({ entity, children }: { entity: EntityDTO; children: React
   useEffect(() => { setEntity(entity); }, [entity, setEntity]);
   return <>{children}</>;
 }
+
+beforeEach(() => { vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody()); });
 
 function wrap(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -1,11 +1,17 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { EntityProvider } from '../app/EntityContext';
+import { EntityProvider, useEntityCtx } from '../app/EntityContext';
 import { ReviewStep } from './ReviewStep';
 import * as endpoints from '../api/endpoints';
+import { useAcceptProposal, useDisposition } from '../api/hooks';
 import { ApiClientError } from '../api/client';
 import { StubSigningCredentialProvider, type StubSigningProps } from '../signing/testUtils';
+import { periodsBody } from '../test/periodFixtures';
+
+afterEach(() => { sessionStorage.clear(); });
+beforeEach(() => { vi.spyOn(endpoints, 'getPeriods').mockResolvedValue(periodsBody()); });
 
 function wrap(ui: React.ReactNode, signing: Partial<StubSigningProps> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -144,6 +150,38 @@ it('renders queue-clear message when reviewQueue is empty', async () => {
   expect(screen.getByRole('button', { name: /post the journal/i })).toBeInTheDocument();
 });
 
+// A month that takes no approval still has to lead on: a locked month is anchored from the last step, and the step rail
+// only goes back.
+/** The close flow as it stands on its third step, showing which step it is on. */
+function OnReview() {
+  const { step, setStep } = useEntityCtx();
+  useEffect(() => { setStep('review'); }, [setStep]);
+  return <><ReviewStep /><p data-testid="step">{step}</p></>;
+}
+it.each([
+  ['locked', '2026-05'],
+  ['future', '2026-07'],
+])('an empty queue in a %s month leads on to the journal step', async (_name, month) => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
+  vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([]);
+  sessionStorage.setItem(`tally.period.${ENTITY.id}`, month);
+
+  render(wrap(<OnReview />));
+  await screen.findByText(`Nothing to review in ${month}.`);
+  expect(screen.queryByRole('button', { name: /post the journal/i })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Go to journal →' }));
+  expect(screen.getByTestId('step')).toHaveTextContent('journal');
+});
+
+it('the active month still offers to post', async () => {
+  vi.spyOn(endpoints, 'listEntities').mockResolvedValue([ENTITY]);
+  vi.spyOn(endpoints, 'reviewQueue').mockResolvedValue([]);
+  render(wrap(<OnReview />));
+  await userEvent.click(await screen.findByRole('button', { name: 'Post the journal →' }));
+  expect(screen.getByTestId('step')).toHaveTextContent('journal');
+  expect(screen.queryByRole('button', { name: 'Go to journal →' })).toBeNull();
+});
+
 // ---- the signing credential on the sign-off path ----
 const ENTITY = { id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' };
 function seed(decideError?: unknown) {
@@ -249,4 +287,44 @@ it('a real (non-signer) error is not cleared when the credential becomes ready',
   view.rerender(wrap(<ReviewStep />, { status: 'ready' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign in with Google again' })).toBeNull());
   expect(screen.getByRole('alert')).toHaveTextContent('This approval was already submitted.');
+});
+
+// An event dismissed as an exception (by hand, or by accepting the agent's proposal) is no longer to be reviewed. The step
+// may be read already: it must not go on offering the event until its answer happens to be old enough to be asked for again.
+describe('an event dismissed as an exception leaves the step that is on screen', () => {
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    return { promise: new Promise<T>((r) => { resolve = r; }), resolve };
+  };
+  function Dismissals() {
+    const { entity, periodId } = useEntityCtx();
+    const dispose = useDisposition(entity?.id);
+    const accept = useAcceptProposal(entity?.id);
+    return (
+      <>
+        <button onClick={() => dispose.mutate({ exceptionId: 'CLASSIFY_REVIEW:e9', state: 'dismissed', reasonCode: 'DUPLICATE_CONFIRMED', periodId })}>dismiss by hand</button>
+        <button onClick={() => accept.mutate(7)}>accept the proposal</button>
+      </>
+    );
+  }
+
+  it.each(['dismiss by hand', 'accept the proposal'])('%s', async (how) => {
+    vi.spyOn(endpoints, 'listEntities').mockResolvedValue([{ id: 'acme:pilot-001', displayName: 'Acme', chainObjectId: '0x1', originalPackageId: '0x3' }]);
+    const queue = vi.spyOn(endpoints, 'reviewQueue').mockReset().mockResolvedValueOnce([ev]);
+    const [dismissed, reread] = [deferred<never>(), deferred<never[]>()];
+    vi.spyOn(endpoints, 'disposeException').mockReturnValue(dismissed.promise);
+    vi.spyOn(endpoints, 'acceptProposal').mockReturnValue(dismissed.promise);
+    render(wrap(<><ReviewStep /><Dismissals /></>));
+    await screen.findByText('e9');
+    queue.mockReturnValue(reread.promise);
+
+    await userEvent.click(screen.getByRole('button', { name: how }));
+    expect(queue).toHaveBeenCalledTimes(1); // nothing to read again before the server has taken it
+    dismissed.resolve({} as never);
+    await waitFor(() => expect(queue).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('e9')).toBeInTheDocument();
+    reread.resolve([]);
+    await waitFor(() => expect(screen.queryByText('e9')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Post the journal →' })).toBeInTheDocument();
+  });
 });

@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReportsWorkspace } from './ReportsWorkspace';
 import type { TrialBalanceResponseDTO, RollForwardResponseDTO } from '../../api/types';
+import { periodsBody } from '../../test/periodFixtures';
 
 // Mock hooks so we control TB/RF payloads without network (pattern: AuditWorkspace.test.tsx).
 const mockTrialBalance = vi.fn();
@@ -62,7 +63,7 @@ beforeEach(() => {
 it('renders TB opening/Dr/Cr/closing via fmtMinor(…,2), right-aligned tabular-nums', () => {
   mockTrialBalance.mockReturnValue({ data: tb(), isLoading: false });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   // fmtMinor('100000', 2) => "1,000.00" etc — exact formatted strings must appear.
   expect(screen.getByText('1,000.00')).toBeInTheDocument(); // opening
@@ -84,7 +85,7 @@ it('tie-out banner shows failures when balanced=false', () => {
     isLoading: false,
   });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   expect(screen.getByText(/unknown account class: Mystery/)).toBeInTheDocument();
   expect(screen.getByText(/period activity imbalance: Dr 50000 != Cr 40000/)).toBeInTheDocument();
@@ -94,7 +95,7 @@ it('tie-out banner shows failures when balanced=false', () => {
 it('tie-out banner shows PASS styling when balanced=true', () => {
   mockTrialBalance.mockReturnValue({ data: tb(), isLoading: false });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   expect(screen.getAllByText(/PASS/).length).toBeGreaterThan(0);
 });
@@ -102,11 +103,11 @@ it('tie-out banner shows PASS styling when balanced=true', () => {
 it('meta row shows standard + policySetVersion + periodStatus', () => {
   mockTrialBalance.mockReturnValue({ data: tb(), isLoading: false });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" period={periodsBody().periods[2]} />);
 
   expect(screen.getByText(/US_GAAP/)).toBeInTheDocument();
   expect(screen.getByText(/v7/)).toBeInTheDocument();
-  expect(screen.getByText(/OPEN/)).toBeInTheDocument();
+  expect(screen.getByText('2026-06 · Active')).toBeInTheDocument();
 });
 
 it('drift warning: non-null drift renders a blocked/danger alert, never aqua', () => {
@@ -118,7 +119,7 @@ it('drift warning: non-null drift renders a blocked/danger alert, never aqua', (
     isLoading: false,
   });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   const alert = screen.getByRole('alert');
   expect(alert).toBeInTheDocument();
@@ -140,7 +141,7 @@ it('roll-forward renders both identities as PASS/FAIL rows', () => {
     }),
     isLoading: false,
   });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   // Identity ① (per-coin) and Identity ② (TB tie) each render their own PASS/FAIL text.
   expect(screen.getAllByText(/FAIL/i).length).toBeGreaterThanOrEqual(2);
@@ -152,7 +153,7 @@ it('roll-forward shows N/A explanation for IFRS with text + icon (non-colour cue
     data: rf({ notApplicable: true, reason: 'IFRS', rows: [], tbTie: null, identitiesOk: true }),
     isLoading: false,
   });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   expect(screen.getByText(/N\/A/)).toBeInTheDocument();
   expect(screen.getByText(/IFRS/)).toBeInTheDocument();
@@ -169,7 +170,7 @@ it('unknown-class row renders — with a ? superscript, never a default 0', () =
     isLoading: false,
   });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   const tbTable = screen.getByRole('table', { name: 'Trial balance' });
   const dash = within(tbTable).getByText('—');
@@ -185,7 +186,7 @@ it('unknown-class row renders — with a ? superscript, never a default 0', () =
 it('renders an explicit empty state when the period has no TB rows', () => {
   mockTrialBalance.mockReturnValue({ data: tb({ rows: [], tieOut: { sumDebitMinor: '0', sumCreditMinor: '0', sumSignedClosingMinor: '0', balanced: true, failures: [] } }), isLoading: false });
   mockRollForward.mockReturnValue({ data: rf({ rows: [] }), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2099-Q4" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2099-12" />);
 
   expect(screen.getByText(/no.*data/i)).toBeInTheDocument();
 });
@@ -193,7 +194,7 @@ it('renders an explicit empty state when the period has no TB rows', () => {
 it('renders NO otter mascot on the reports data-surface (§8.4)', () => {
   mockTrialBalance.mockReturnValue({ data: tb(), isLoading: false });
   mockRollForward.mockReturnValue({ data: rf(), isLoading: false });
-  wrap(<ReportsWorkspace entityId="e1" periodId="2026-Q2" />);
+  wrap(<ReportsWorkspace entityId="e1" periodId="2026-06" />);
 
   expect(screen.queryByRole('img', { name: /otter/i })).toBeNull();
 });

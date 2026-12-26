@@ -28,13 +28,13 @@ describe('exceptions routes + close gate', () => {
 
   it('GET /entities/:id/exceptions returns categorized list + summary', async () => {
     // Seed a NEEDS_REVIEW event so collectExceptions surfaces CLASSIFY_REVIEW
-    insertEvent(app._db, { id: 'ev-nr1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(app._db, { id: 'ev-nr1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(app._db, 'ev-nr1', {
       aiEventType: 'X', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
     });
 
-    const r = await app.inject({ method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-Q2` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-06` });
     expect(r.statusCode).toBe(200);
     const body = r.json() as { exceptions: unknown[]; summary: { blocking: number; open: number } };
     expect(body).toHaveProperty('exceptions');
@@ -47,7 +47,7 @@ describe('exceptions routes + close gate', () => {
     const r = await app.inject({
       method: 'POST',
       url: `/exceptions/${encodeURIComponent('RULES_FAILED:does-not-exist')}/disposition`,
-      payload: { state: 'dismissed', reasonCode: 'OTHER', reasonNote: 'x' },
+      payload: { state: 'dismissed', reasonCode: 'OTHER', reasonNote: 'x', periodId: '2026-06' },
     });
     expect(r.statusCode).toBe(404);
     expect((r.json() as { error: { code: string } }).error.code).toBe('EXCEPTION_NOT_FOUND');
@@ -55,7 +55,7 @@ describe('exceptions routes + close gate', () => {
 
   it('POST disposition rejects illegal transition with 409', async () => {
     // Create a real CLASSIFY_REVIEW exception: NEEDS_REVIEW event
-    insertEvent(app._db, { id: 'ev-t1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(app._db, { id: 'ev-t1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(app._db, 'ev-t1', {
       aiEventType: 'X', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
@@ -63,19 +63,19 @@ describe('exceptions routes + close gate', () => {
 
     const exId = encodeURIComponent('CLASSIFY_REVIEW:ev-t1');
 
-    // First disposition: open → resolved (legal)
+    // First disposition: open → dismissed (legal)
     const r1 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'RECLASSIFIED' },
+      payload: { state: 'dismissed', reasonCode: 'RECLASSIFIED', periodId: '2026-06' },
     });
     expect(r1.statusCode).toBe(200);
 
-    // Second disposition: resolved → deferred (illegal — resolved is terminal)
+    // Second disposition: dismissed → deferred (illegal — dismissed is terminal)
     const r2 = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'deferred', reasonCode: 'PENDING_DOC' },
+      payload: { state: 'deferred', reasonCode: 'PENDING_DOC', periodId: '2026-06' },
     });
     expect(r2.statusCode).toBe(409);
     expect((r2.json() as { error: { code: string } }).error.code).toBe('ILLEGAL_TRANSITION');
@@ -87,14 +87,14 @@ describe('exceptions routes + close gate', () => {
     await app.inject({ method: 'POST', url: '/events/evt-001/classify', payload: {} });
     await app.inject({ method: 'POST', url: '/events/evt-002/classify', payload: {} });
     const rrRes = await app.inject({
-      method: 'POST', url: `/entities/${EID}/run-rules`, payload: { periodId: '2026-Q2' },
+      method: 'POST', url: `/entities/${EID}/run-rules`, payload: { periodId: '2026-06' },
     });
     const rrBody = rrRes.json() as { posted: number; skipped: number };
     // Guard: if run-rules didn't post anything the snapshot would fail for an unrelated reason.
     expect(rrBody.posted).toBeGreaterThanOrEqual(1);
 
     // Seed a CLASSIFY_REVIEW exception (NEEDS_REVIEW event = blocking)
-    insertEvent(app._db, { id: 'ev-gate1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(app._db, { id: 'ev-gate1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(app._db, 'ev-gate1', {
       aiEventType: 'X', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.4, aiReasoning: 'r', nextStatus: 'NEEDS_REVIEW',
@@ -104,13 +104,13 @@ describe('exceptions routes + close gate', () => {
     // (PERIOD_NOT_LOCKED is now the first guard — we bypass it with a direct DB insert here).
     app._db.prepare(
       `INSERT INTO period_lock (entity_id, period_id, status, locked_at, locked_by, lights_snapshot, reopen_count)
-       VALUES (?, '2026-Q2', 'LOCKED', 0, 'test', '[]', 0)`,
+       VALUES (?, '2026-06', 'LOCKED', 0, 'test', '[]', 0)`,
     ).run(EID);
 
     // Snapshot must be blocked by the CLASSIFY_REVIEW exception
     const snap1 = await app.inject({
       method: 'POST', url: `/entities/${EID}/snapshot`,
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     expect(snap1.statusCode).toBe(409);
     expect((snap1.json() as { error: { code: string } }).error.code).toBe('EXCEPTIONS_BLOCKING');
@@ -120,17 +120,17 @@ describe('exceptions routes + close gate', () => {
     const disp = await app.inject({
       method: 'POST',
       url: `/exceptions/${exId}/disposition`,
-      payload: { state: 'dismissed', reasonCode: 'IMMATERIAL_WAIVED' },
+      payload: { state: 'dismissed', reasonCode: 'IMMATERIAL_WAIVED', periodId: '2026-06' },
     });
     expect(disp.statusCode).toBe(200);
 
     // Dismiss recon breaks so the recon gate also passes
-    dismissReconBreaks(app._db, EID, '2026-Q2');
+    dismissReconBreaks(app._db, EID, '2026-06');
 
     // Now snapshot should proceed (both gates pass, journal entries exist from run-rules, period LOCKED)
     const snap2 = await app.inject({
       method: 'POST', url: `/entities/${EID}/snapshot`,
-      payload: { periodId: '2026-Q2' },
+      payload: { periodId: '2026-06' },
     });
     expect(snap2.statusCode).toBe(200);
     expect((snap2.json() as { snapshot: { status: string } }).snapshot.status).toBe('FROZEN');
@@ -138,7 +138,7 @@ describe('exceptions routes + close gate', () => {
 
   it('LOW_CONFIDENCE_AUTO open does NOT block close', async () => {
     // Seed an AUTO event with confidence < 0.85 (LOW_CONFIDENCE_AUTO, advisory only)
-    insertEvent(app._db, { id: 'ev-lo1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-05-01T00:00:00Z' }) });
+    insertEvent(app._db, { id: 'ev-lo1', entityId: EID, rawJson: JSON.stringify({ kind: 'x', eventTime: '2026-06-01T00:00:00Z' }) }, Date.now());
     setAiSuggestion(app._db, 'ev-lo1', {
       aiEventType: 'DIGITAL_ASSET_RECEIPT', aiPurpose: 'p', aiCounterparty: null,
       aiConfidence: 0.8, aiReasoning: 'r', nextStatus: 'AUTO',
@@ -146,7 +146,7 @@ describe('exceptions routes + close gate', () => {
 
     // Verify LOW_CONFIDENCE_AUTO is never counted as a blocker in close-readiness
     const cr = await app.inject({
-      method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-Q2`,
+      method: 'GET', url: `/entities/${EID}/close-readiness?periodId=2026-06`,
     });
     expect(cr.statusCode).toBe(200);
     const crBody = cr.json() as { exceptions: { blocking: number; blockers: Array<{ category: string }> }; recon: { blocking: number; blockers: string[] }; closeable: boolean };
@@ -156,7 +156,7 @@ describe('exceptions routes + close gate', () => {
 
     // Verify LOW_CONFIDENCE_AUTO is surfaced in the exceptions list (it IS an exception, just advisory)
     const ex = await app.inject({
-      method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-Q2`,
+      method: 'GET', url: `/entities/${EID}/exceptions?periodId=2026-06`,
     });
     const exBody = ex.json() as { exceptions: Array<{ category: string }> };
     expect(exBody.exceptions.some((e) => e.category === 'LOW_CONFIDENCE_AUTO')).toBe(true);

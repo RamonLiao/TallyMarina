@@ -6,6 +6,7 @@ import { OffMemory } from '../src/triage/memory/offMemory.js';
 import { applyReconDisposition } from '../src/reconciliation/disposition.js';
 import { validateReconRows } from '../src/reconciliation/fixture.js';
 import { buildSessionApp } from './helpers/app.js';
+import { withPeriods } from './helpers/periods.js';
 
 // ---------------------------------------------------------------------------
 // App factory — matches shape from recon.routes.test.ts
@@ -34,6 +35,7 @@ describe('recon monkey — routes', () => {
   beforeEach(async () => {
     db = openDb(':memory:');
     db.prepare(ENT).run();
+    withPeriods(db, 'acme:pilot-001');
     app = mk(db);
     await app.ready();
   });
@@ -42,7 +44,7 @@ describe('recon monkey — routes', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/entities/acme:pilot-001/recon-breaks/nopipe/disposition',
-      payload: { state: 'resolved', reasonCode: 'error' },
+      payload: { state: 'resolved', reasonCode: 'error', periodId: '2026-06' },
     });
     expect(res.statusCode).toBe(400);
   });
@@ -54,7 +56,7 @@ describe('recon monkey — routes', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/entities/acme:pilot-001/recon-breaks/${encodeURIComponent('0xacmeTreasury|0xbeef::usdc::USDC')}/disposition`,
-      payload: { state: 'dismissed', reasonCode: 'unidentified' },
+      payload: { state: 'dismissed', reasonCode: 'unidentified', periodId: '2026-06' },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().disposition.coinType).toBe('0xbeef::usdc::USDC');
@@ -64,7 +66,7 @@ describe('recon monkey — routes', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/entities/acme:pilot-001/recon-breaks/${encodeURIComponent('0xacmeTreasury|0x2::sui::SUI')}/disposition`,
-      payload: { state: 'resolved', reasonCode: 'NOPE' },
+      payload: { state: 'resolved', reasonCode: 'NOPE', periodId: '2026-06' },
     });
     expect(res.statusCode).toBe(400);
   });
@@ -79,12 +81,13 @@ describe('recon monkey — disposition service', () => {
   beforeEach(() => {
     db = openDb(':memory:');
     db.prepare(ENT).run();
+    withPeriods(db, 'acme:pilot-001');
   });
 
   it('serial re-disposition: last write wins, log keeps both, no corruption', () => {
     const args = {
       entityId: 'acme:pilot-001',
-      periodId: '2026-Q2',
+      periodId: '2026-06',
       wallet: '0xw',
       coinType: '0x2::sui::SUI',
       decidedBy: 'demo-controller',
@@ -102,7 +105,7 @@ describe('recon monkey — disposition service', () => {
   it('in-transit is a valid resolution code (tracked reconciling item, not dismiss)', () => {
     const row = applyReconDisposition(db, {
       entityId: 'acme:pilot-001',
-      periodId: '2026-Q2',
+      periodId: '2026-06',
       wallet: '0xacmeTreasury',
       coinType: '0xcafe::weth::WETH',
       to: 'resolved',
@@ -142,6 +145,6 @@ describe('recon monkey — fixture validation guards', () => {
 
   it('throws on unknown entity — real loadReconFixture (fail-loud, no silent empty)', async () => {
     const { loadReconFixture } = await import('../src/reconciliation/fixture.js');
-    expect(() => loadReconFixture('no:such')).toThrow(/no recon fixture/i);
+    expect(() => loadReconFixture('no:such', '2026-06')).toThrow(/no recon fixture/i);
   });
 });

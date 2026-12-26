@@ -11,12 +11,11 @@
  * period only with both people's signatures, each made with the identity that person logged in with.
  */
 import type { Browser, Locator, Page } from '@playwright/test';
-import { expectBrassPill } from './helpers';
+import { chooseMonth, expectBrassPill, monthButton, openBooks } from './helpers';
 import { API_URL, expect, googleWalletAddress, loginAs, prepare, test, walletCalls } from './fixtures/auth';
 import { TEST_GOOGLE_WALLET_NAME } from './fixtures/wallet';
 
 const WEB_URL = 'http://localhost:5173';
-const PERIOD = '2026-Q2';
 const SUI = `0x${'0'.repeat(63)}2::sui::SUI`;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
@@ -103,8 +102,13 @@ async function twoSignerCompany(browser: Browser, a: Person, tag: string) {
   return { id, b };
 }
 
-/** Books for one period, closed and locked: what a company needs before a snapshot can be anchored. */
-async function lockPeriod(page: Page, id: string): Promise<void> {
+/**
+ * Books for last month, closed and locked: what a company needs before a snapshot can be anchored. Returns that month and
+ * leaves it chosen.
+ */
+async function lockPeriod(page: Page, id: string): Promise<string> {
+  const [month, current] = await openBooks(page, id, 1);
+  const PERIOD = month!.periodId;
   const e = `${API_URL}/entities/${encodeURIComponent(id)}`;
   const post = async (path: string, data: unknown) => {
     const r = await page.request.post(`${e}${path}`, { data });
@@ -116,10 +120,10 @@ async function lockPeriod(page: Page, id: string): Promise<void> {
     assetDecimals: 9, considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null, eventIndex: 0,
   };
   await post('/events', { event: { ...base, eventId: 'evt-open', rawPayloadHash: 'h-open', txDigest: 'D-open', eventType: 'OPENING_LOT',
-    counterparty: null, quantityMinor: '1000000000000', eventTime: '2026-04-01T00:00:00Z', economicPurpose: 'OPENING_BALANCE',
+    counterparty: null, quantityMinor: '1000000000000', eventTime: `${PERIOD}-01T09:00:00Z`, economicPurpose: 'OPENING_BALANCE',
     ownershipChange: false, openingCostMinor: '1000000' } });
   await post('/events', { event: { ...base, eventId: 'evt-receipt', rawPayloadHash: 'h-rcpt', txDigest: 'D-rcpt', eventType: 'DIGITAL_ASSET_RECEIPT',
-    counterparty: '0xcustomerA', quantityMinor: '5000000000', eventTime: '2026-06-01T09:00:00Z', economicPurpose: 'RECEIVABLE_SETTLEMENT',
+    counterparty: '0xcustomerA', quantityMinor: '5000000000', eventTime: `${PERIOD}-02T09:00:00Z`, economicPurpose: 'RECEIVABLE_SETTLEMENT',
     ownershipChange: true } });
 
   // Ingest -> classify -> a person decides the receipt (a signed approval, as in S7).
@@ -136,8 +140,8 @@ async function lockPeriod(page: Page, id: string): Promise<void> {
   await expect(steps.getByRole('button', { name: /Post the journal/ })).toBeVisible();
 
   // Prices must exist for the exact dates (event day, period end) or the rules and the revaluation refuse.
-  await post('/prices', { coinType: '0x2::sui::SUI', asOf: '2026-06-01', price: '1.20' });
-  await post('/prices', { coinType: '0x2::sui::SUI', asOf: '2026-06-30', price: '1.50' });
+  await post('/prices', { coinType: '0x2::sui::SUI', asOf: `${PERIOD}-02`, price: '1.20' });
+  await post('/prices', { coinType: '0x2::sui::SUI', asOf: month!.endDate, price: '1.50' });
   await post('/run-rules', { periodId: PERIOD });
   await post('/revaluation/run', { periodId: PERIOD });
 
@@ -150,6 +154,10 @@ async function lockPeriod(page: Page, id: string): Promise<void> {
   await openWorkspace(page, 'Close');
   await page.getByRole('button', { name: 'Lock the period' }).click();
   await expect(page.getByRole('button', { name: 'Period locked' })).toBeVisible();
+  // A lock does not move the screen; a reload would, to the month that is now active, unless this one was chosen.
+  await chooseMonth(page, current!.periodId);
+  await chooseMonth(page, PERIOD);
+  return PERIOD;
 }
 
 /** Close workspace -> step flow -> Anchor step -> Freeze (the same snapshot every time: content unchanged). */
@@ -158,21 +166,21 @@ async function openAnchorStep(page: Page): Promise<Locator> {
   await openWorkspace(page, 'Close');
   const steps = page.locator('details.close-steps-secondary');
   await steps.locator('summary').click();
-  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await steps.getByRole('button', { name: 'Go to classification →' }).click(); // a locked month takes no ingest
   await steps.getByRole('button', { name: /Go to review/ }).click();
-  await steps.getByRole('button', { name: /Post the journal/ }).click();
+  await steps.getByRole('button', { name: 'Go to journal →' }).click();
   await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();
   await expect(steps.getByRole('heading', { name: 'Snapshot & Anchor' })).toBeVisible();
   return steps;
 }
 
-async function freezeAndSubmit(a: Person): Promise<Locator> {
+async function freezeAndSubmit(a: Person, period: string): Promise<Locator> {
   const steps = await openAnchorStep(a.page);
   await steps.getByRole('button', { name: 'Freeze snapshot' }).click();
   await expect(steps.getByText('2 signers must agree. You count as the first.')).toBeVisible();
   await expectBrassPill(steps.getByRole('button', { name: 'Submit for review' }));
   await steps.getByRole('button', { name: 'Submit for review' }).click();
-  await expect(steps.getByText(`Submitting ${PERIOD} for review. It is anchored once 1 more signer approves.`)).toBeVisible();
+  await expect(steps.getByText(`Submitting ${period} for review. It is anchored once 1 more signer approves.`)).toBeVisible();
   await confirmAs(a, 'Sign and submit');
   await expect(steps.getByText('Awaiting review', { exact: true })).toBeVisible();
   return steps;
@@ -230,9 +238,9 @@ async function expectAnchoredForBoth(a: Person, b: Person, id: string): Promise<
 async function openAnchorStepNoFreeze(page: Page): Promise<Locator> {
   const steps = page.locator('details.close-steps-secondary');
   await steps.locator('summary').click();
-  await steps.getByRole('button', { name: 'Ingest fixture' }).click();
+  await steps.getByRole('button', { name: 'Go to classification →' }).click(); // a locked month takes no ingest
   await steps.getByRole('button', { name: /Go to review/ }).click();
-  await steps.getByRole('button', { name: /Post the journal/ }).click();
+  await steps.getByRole('button', { name: 'Go to journal →' }).click();
   await steps.getByRole('button', { name: /Snapshot & anchor/ }).click();
   return steps;
 }
@@ -242,17 +250,21 @@ test('C8: enable the chain, add a signer, submit an anchor, the second signer ap
   const a = await signIn(page, 'a-main@e2e.test', 'sub-a-main');
   const { id, b } = await twoSignerCompany(browser, a, 'main');
   try {
-    await lockPeriod(a.page, id);
-    const stepsA = await freezeAndSubmit(a);
+    const period = await lockPeriod(a.page, id);
+    const stepsA = await freezeAndSubmit(a, period);
     await expect(stepsA.getByText('Waiting for: b-main@e2e.test')).toBeVisible();
     await expect(approvals(a.page), 'the preparer has nothing to approve').toHaveCount(0);
 
     // B sees the count in the navigation, reaches the anchor step from it and approves.
     await b.page.reload();
     await expect(approvals(b.page)).toHaveAccessibleName('1 proposal waiting for you');
+    // B's screen is on the current month: following the item moves it to the month the proposal is about.
+    await expect(monthButton(b.page)).not.toHaveAccessibleName(new RegExp(period));
     await approvals(b.page).click();
     await b.page.locator('#approvals-list').getByRole('button').first().click();
+    await expect(monthButton(b.page)).toHaveAccessibleName(new RegExp(`^Accounting month: ${period} `));
     const stepsB = b.page.locator('details.close-steps-secondary');
+    await expect(stepsB.getByRole('heading', { name: 'Snapshot & Anchor' })).toBeVisible();
     await expect(stepsB.getByText('Awaiting your review')).toBeVisible();
     await expect(stepsB.getByText('Prepared by')).toBeVisible();
     await expect(stepsB.locator('dd').getByText(a.email, { exact: true })).toBeVisible();
@@ -273,8 +285,8 @@ test('C8: the preparer withdraws before the second signer approves; the snapshot
   const a = await signIn(page, 'a-wd@e2e.test', 'sub-a-wd');
   const { id, b } = await twoSignerCompany(browser, a, 'wd');
   try {
-    await lockPeriod(a.page, id);
-    const stepsA = await freezeAndSubmit(a);
+    const period = await lockPeriod(a.page, id);
+    const stepsA = await freezeAndSubmit(a, period);
 
     await b.page.reload();
     await expect(approvals(b.page)).toHaveAccessibleName('1 proposal waiting for you');

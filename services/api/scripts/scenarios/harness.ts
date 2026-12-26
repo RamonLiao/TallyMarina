@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { openDb, type Db } from '../../src/store/db.js';
 import { seed } from '../../src/store/seed.js';
+import { insertPricePoint } from '../../src/store/pricePointStore.js';
+import { canonicalCoinType } from '../../src/assets/normalize.js';
 import { buildApp as buildApiApp, type AppDeps } from '../../src/app.js';
 import { OffMemory } from '../../src/triage/memory/offMemory.js';
 import { makeFakeAuth } from '../../test/helpers/auth.js';
@@ -15,6 +17,7 @@ import { makeEntityMutex } from '@subledger/anchor-svc';
 import { makeGrpcAdapter } from '../../src/grpcClient.js';
 import type { FixtureBundle } from '../../src/deps/ingestion.js';
 
+const SUI = '0x2::sui::SUI';
 const FIX = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'fixtures');
 
 // Deterministic stub: high-confidence AUTO for every event (control scenarios don't need real AI).
@@ -41,6 +44,14 @@ export async function buildApp(opts: BuildOpts = {}): Promise<{ app: FastifyInst
   const db = openDb(':memory:');
   const fixture = JSON.parse(readFileSync(join(FIX, 'acme-pilot-001.events.json'), 'utf8')) as FixtureBundle;
   seed(db, { entityId: cfg.entityId, originalPackageId: cfg.anchorOriginalPackageId }, fixture);
+  // Posting looks a price up under the spelling the events carry; the month-end revaluation under the long form, which
+  // is what the price route stores.
+  for (const [asOf, coinType] of [['2026-06-01', SUI], ['2026-06-02', SUI], ['2026-06-30', canonicalCoinType(SUI)]] as const) {
+    insertPricePoint(db, {
+      entityId: cfg.entityId, coinType, asOf, priceMinor: '100', quoteCurrency: 'USD',
+      principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
+    });
+  }
 
   let anchorAdapter: unknown = null;
   let grpc: ReturnType<typeof makeGrpcAdapter> | undefined;

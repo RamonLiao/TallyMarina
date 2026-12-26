@@ -22,6 +22,16 @@ describe('phase 6-9', () => {
     const r = runPipeline(makeReceiptInput('NO_PRICE'), phases);
     expect(r.exception).toMatchObject({ phase: 6, code: 'PRICE_MISSING' });
   });
+  // why: the engine does not know the company's timezone. Just after local midnight the UTC date is still yesterday's,
+  // so the date must come from the caller and never be read off eventTime.
+  it('looks the price up by runContext.eventDate, not by the date in eventTime', () => {
+    const input = makeReceiptInput('HAPPY');
+    const later = { ...input, runContext: { ...input.runContext, eventDate: '2026-06-02' } };
+    expect(runPipeline(later, phases).exception)
+      .toMatchObject({ code: 'PRICE_MISSING', detail: { date: '2026-06-02' } });
+    const priced = { ...later, prices: [{ ...input.prices[0]!, asOfDate: '2026-06-02' }] };
+    expect(runPipeline(priced, phases).exception).toBeNull();
+  });
   it('missing fx → FX_MISSING at phase 6', () => {
     const r = runPipeline(makeReceiptInput('NO_FX'), phases);
     expect(r.exception).toMatchObject({ phase: 6, code: 'FX_MISSING' });

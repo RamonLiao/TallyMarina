@@ -27,9 +27,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion } from '../src/store/eventStore.js';
 import { listLotMovements, insertLotMovement } from '../src/store/lotMovementStore.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const SUI = '0x2::sui::SUI';
 
 interface RawOver { [k: string]: unknown }
@@ -37,7 +38,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-01T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-01T00:00:00Z',
     economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -48,10 +49,10 @@ function opening(over: RawOver = {}): RawOver {
 }
 function receipt(over: RawOver = {}): RawOver { return baseEvent(over); }
 function payment(over: RawOver = {}): RawOver {
-  return baseEvent({ eventType: 'DIGITAL_ASSET_PAYMENT', economicPurpose: 'VENDOR_PAYMENT', quantityMinor: '400000000', txDigest: 'DIGPAY', eventTime: '2026-04-20T00:00:00Z', ...over });
+  return baseEvent({ eventType: 'DIGITAL_ASSET_PAYMENT', economicPurpose: 'VENDOR_PAYMENT', quantityMinor: '400000000', txDigest: 'DIGPAY', eventTime: '2026-06-20T00:00:00Z', ...over });
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -60,10 +61,11 @@ function seedAuto(db: Db, id: string, raw: RawOver): void {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase).
-  for (const asOf of ['2026-04-01', '2026-04-20']) {
+  for (const asOf of ['2026-06-01', '2026-06-20']) {
     insertPricePoint(app._db, {
       entityId: E, coinType: SUI, asOf, priceMinor: '100',
       quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
@@ -90,7 +92,7 @@ interface LotsBody {
   simulationGaps: string[];
 }
 async function getLots(app: FastifyInstance & { _db: Db }): Promise<LotsBody> {
-  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
   expect(r.statusCode).toBe(200);
   return r.json() as LotsBody;
 }
@@ -208,10 +210,11 @@ describe('monkey: lot ledger integrity under garbage, concurrency, restart (C4 T
       // First process lifetime: post, capture the persisted count.
       let db = openDb(dbPath);
       insertEntity(db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+      withPeriods(db, E);
       addTestMember(db, E);
       // D14: RECEIPT/PAYMENT need a price on their event date (this test builds its own db,
       // bypassing freshApp's seeding above).
-      for (const asOf of ['2026-04-01', '2026-04-20']) {
+      for (const asOf of ['2026-06-01', '2026-06-20']) {
         insertPricePoint(db, {
           entityId: E, coinType: SUI, asOf, priceMinor: '100',
           quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
@@ -242,7 +245,7 @@ describe('monkey: lot ledger integrity under garbage, concurrency, restart (C4 T
 
   it('GET /lots on a zero-event entity → empty groups, no 500', async () => {
     const app = await freshApp(); // entity E exists but has no events
-    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+    const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
     expect(r.statusCode).toBe(200);
     expect((r.json() as { groups: unknown[] }).groups).toEqual([]);
     await app.close();

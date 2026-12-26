@@ -14,6 +14,8 @@ export const internalTransferStrategy: EventStrategy = {
     const dest = event.counterparty!;
     const r = allocateFifo(ctx.input.lots, event.coinType, event.wallet, event.quantityMinor);
     if (!r.ok) return { phase: 7, code: 'INSUFFICIENT_LOT', detail: { available: r.availableQtyMinor } };
+    // Movements and entry are at raw cost, valued lot or not: the valuation follows the units in the lot's valuation rows
+    // (the caller's), and every valuation entry is on DigitalAssets, whichever wallet the units are in.
     ctx.carry.carryingMinor = r.totalCarryingMinor;
     const moves = r.consumed.flatMap((c) => ([
       { lotId: c.lotId, coinType: event.coinType, wallet: event.wallet, deltaQtyMinor: negMinor(c.qtyMinor), deltaCostMinor: negMinor(c.costMinor) },

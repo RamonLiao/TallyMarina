@@ -35,9 +35,10 @@ import { insertEntity } from '../src/store/entityStore.js';
 import { insertEvent, setAiSuggestion, markPosted } from '../src/store/eventStore.js';
 import { insertLotMovement } from '../src/store/lotMovementStore.js';
 import { insertPricePoint } from '../src/store/pricePointStore.js';
+import { withPeriods } from './helpers/periods.js';
 
 const E = 'e1';
-const P = '2026-Q2';
+const P = '2026-06';
 const SUI = '0x2::sui::SUI';
 
 interface RawOver { [k: string]: unknown }
@@ -45,7 +46,7 @@ function baseEvent(over: RawOver = {}): RawOver {
   return {
     schemaVersion: 'v1', eventId: 'evt', eventType: 'DIGITAL_ASSET_RECEIPT', eventGroupId: null,
     entityId: E, bookId: 'main', wallet: '0xacme', counterparty: null, coinType: SUI,
-    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-04-10T00:00:00Z',
+    assetDecimals: 9, quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z',
     economicPurpose: 'RECEIVABLE_SETTLEMENT', ownershipChange: true,
     considerationAsset: null, considerationQtyMinor: null, considerationDecimals: null,
     rawPayloadHash: 'deadbeef', txDigest: 'DIG', eventIndex: 0, ...over,
@@ -62,11 +63,12 @@ function opening(over: RawOver = {}): RawOver {
 async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   const app = await buildTestApp(false);
   insertEntity(app._db, { id: E, displayName: 'Acme', chainObjectId: '0xc', originalPackageId: '0xp' });
+  withPeriods(app._db, E);
   addTestMember(app._db, E);
   // D14: RECEIPT/PAYMENT events in this file need a price on their exact event date
   // (OPENING_LOT doesn't — historical cost, no valuation phase). Seed every date the tests
   // below use; the value is irrelevant to the tie-out identity assertions.
-  for (const asOf of ['2026-04-10', '2026-04-20']) {
+  for (const asOf of ['2026-06-10', '2026-06-20']) {
     insertPricePoint(app._db, {
       entityId: E, coinType: SUI, asOf, priceMinor: '100',
       quoteCurrency: 'USD', principalMarket: 'manual', source: 'manual', level: 'LEVEL_2',
@@ -75,7 +77,7 @@ async function freshApp(): Promise<FastifyInstance & { _db: Db }> {
   return app;
 }
 function seedAuto(db: Db, id: string, raw: RawOver): void {
-  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) });
+  insertEvent(db, { id, entityId: E, rawJson: JSON.stringify(raw) }, Date.now());
   setAiSuggestion(db, id, {
     aiEventType: raw.eventType as string, aiPurpose: 'seed', aiCounterparty: null,
     aiConfidence: 0.9, aiReasoning: 'seed', nextStatus: 'AUTO',
@@ -116,7 +118,7 @@ interface LotsBody {
   simulationGaps: string[];
 }
 async function getLots(app: FastifyInstance & { _db: Db }): Promise<LotsBody> {
-  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots` });
+  const r = await app.inject({ method: 'GET', url: `/entities/${E}/lots?periodId=${P}` });
   expect(r.statusCode).toBe(200);
   return r.json() as LotsBody;
 }
@@ -136,8 +138,8 @@ describe('subledger ↔ GL tie-out invariant (C4 Task 6, spec §8)', () => {
     // Distinct txDigest per event: real on-chain events are uniquely referenced, and the JE
     // idempotency key derives from (txDigest, eventIndex) — sharing it would collide the receipt's
     // acquire movement with the payment's consume, silently dropping the disposal (fail-loud now).
-    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', quantityMinor: '1000000000', eventTime: '2026-04-10T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', txDigest: 'DIG-PAY1', quantityMinor: '400000000', eventTime: '2026-04-20T00:00:00Z' }));
+    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', quantityMinor: '1000000000', eventTime: '2026-06-10T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', txDigest: 'DIG-PAY1', quantityMinor: '400000000', eventTime: '2026-06-20T00:00:00Z' }));
     const rr = await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } });
     expect(rr.statusCode).toBe(200);
 
@@ -151,9 +153,9 @@ describe('subledger ↔ GL tie-out invariant (C4 Task 6, spec §8)', () => {
 
   it('JE-backed opening lot joins the FULL identity: total === DigitalAssets GL; OBE carries the credit', async () => {
     const app = await freshApp(); const db = app._db;
-    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-04-10T00:00:00Z' }));
-    seedAuto(db, 'open1', opening({ eventId: 'open1', txDigest: 'DIG-OPEN1', openingCostMinor: '500000', eventTime: '2026-04-02T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', txDigest: 'DIG-PAY1', eventTime: '2026-04-20T00:00:00Z' }));
+    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-06-10T00:00:00Z' }));
+    seedAuto(db, 'open1', opening({ eventId: 'open1', txDigest: 'DIG-OPEN1', openingCostMinor: '500000', eventTime: '2026-06-02T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', txDigest: 'DIG-PAY1', eventTime: '2026-06-20T00:00:00Z' }));
     expect((await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } })).statusCode).toBe(200);
     const body = await getLots(app);
     expect(body.simulationGaps).toEqual([]);
@@ -168,9 +170,9 @@ describe('subledger ↔ GL tie-out invariant (C4 Task 6, spec §8)', () => {
     // Legacy lot is the OLDEST → FIFO consumes it first. 1e9 qty @ 500000 cost; payment takes 4e8
     // → consumed carrying c = 200000, remaining r = 300000. GL got the 200000 disposal credit but
     // never an opening debit, so: total − ORIGINAL(500000) === GL, while total − r misses by c.
-    seedLegacyOpening(db, 'legacy1', opening({ eventId: 'legacy1', txDigest: 'DIG-LEG1', openingCostMinor: '500000', eventTime: '2026-04-01T00:00:00Z' }));
-    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-04-10T00:00:00Z' }));
-    seedAuto(db, 'pay1', payment({ eventId: 'pay1', txDigest: 'DIG-PAY1', quantityMinor: '400000000', eventTime: '2026-04-20T00:00:00Z' }));
+    seedLegacyOpening(db, 'legacy1', opening({ eventId: 'legacy1', txDigest: 'DIG-LEG1', openingCostMinor: '500000', eventTime: '2026-06-01T00:00:00Z' }));
+    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-06-10T00:00:00Z' }));
+    seedAuto(db, 'pay1', payment({ eventId: 'pay1', txDigest: 'DIG-PAY1', quantityMinor: '400000000', eventTime: '2026-06-20T00:00:00Z' }));
     expect((await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } })).statusCode).toBe(200);
     const body = await getLots(app);
     expect(body.simulationGaps).toEqual([]);
@@ -184,8 +186,8 @@ describe('subledger ↔ GL tie-out invariant (C4 Task 6, spec §8)', () => {
 
   it('zero-basis opening lot stays excluded and harmless (D2)', async () => {
     const app = await freshApp(); const db = app._db;
-    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-04-10T00:00:00Z' }));
-    seedAuto(db, 'zero1', opening({ eventId: 'zero1', txDigest: 'DIG-Z1', openingCostMinor: '0', eventTime: '2026-04-02T00:00:00Z' }));
+    seedAuto(db, 'r1', receipt({ eventId: 'r1', txDigest: 'DIG-R1', eventTime: '2026-06-10T00:00:00Z' }));
+    seedAuto(db, 'zero1', opening({ eventId: 'zero1', txDigest: 'DIG-Z1', openingCostMinor: '0', eventTime: '2026-06-02T00:00:00Z' }));
     expect((await app.inject({ method: 'POST', url: `/entities/${E}/run-rules`, payload: { periodId: P } })).statusCode).toBe(200);
     const body = await getLots(app);
     // zero basis contributes 0 to both sides — full identity unaffected, no JE, no OBE entry:

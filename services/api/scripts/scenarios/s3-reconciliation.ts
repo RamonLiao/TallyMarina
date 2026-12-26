@@ -5,7 +5,7 @@ import { encodeReconBreakId } from '../../src/reconciliation/breakId.js';
 export async function run(): Promise<void> {
   const { app, db, cfg } = await buildApp();
   const entity = encodeURIComponent(cfg.entityId);
-  const periodId = '2026-Q2';
+  const periodId = '2026-06'; // the seeded company's first month
 
   // ── Step 1: Run classify → rules → snapshot to satisfy non-recon lights ──
   await runPipeline(db, cfg, stubClassify, { periodId });

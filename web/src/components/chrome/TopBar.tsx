@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
 import { Mascot } from './Mascot';
 import { EntitySwitcher } from './EntitySwitcher';
-import { PeriodPill } from './PeriodPill';
+import { PeriodSwitcher } from './PeriodSwitcher';
+import { useEntityCtx } from '../../app/EntityContext';
 import { NavDrawer } from './NavDrawer';
 import { AccountMenu } from './AccountMenu';
 import { PendingApprovals } from './PendingApprovals';
@@ -9,6 +10,7 @@ import { PendingApprovals } from './PendingApprovals';
 // All layout, colour and type live in base.css .topbar* so the mobile reflow
 // is a clean media query rather than an !important fight with inline styles.
 export function TopBar() {
+  const { entity } = useEntityCtx();
   return (
     <header className="topbar">
       <div className="topbar-inner">
@@ -19,7 +21,8 @@ export function TopBar() {
         </Link>
         <div className="topbar-context">
           <EntitySwitcher />
-          <PeriodPill />
+          {/* Keyed by company: an open list and the last announcement belong to one. */}
+          <PeriodSwitcher key={entity?.id ?? ''} />
         </div>
         <PendingApprovals />
         <div className="wallet-slot topbar-wallet">
