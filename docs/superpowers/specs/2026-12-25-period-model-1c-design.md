@@ -201,3 +201,4 @@ Reports 頁另有：  Month | Quarter | Year
 - 2026-12-25〔C〕§9 待覆核清單不列已駁回的事件：`CLASSIFY_REVIEW` 處置為 `dismissed` 的事件不再出現在待覆核清單，判斷沿用鎖帳把關的同一個條件。Why：否則清單永遠不會空，Review 步驟沒有出路，而該事件其實已不擋鎖帳。代價：已駁回的事件不能再從 Review 畫面核准（API 仍可）。
 - 2026-12-25〔C〕§8 某個月的重估預覽只算該月月底持有的批次。Why：原本不分月份讀取所有剩餘批次，已鎖月份的重估卡片會把之後月份才收到的幣算進去。
 - 2026-12-25〔C，待使用者看畫面〕§9 對帳表依寬度調整欄位：1025–1199px 隱藏 `Opening` 與 `+ Movements` 兩欄（點開明細仍看得到），769–1023px 改用卡片版面。Why：1280 寬時表格比欄位寬，`Status` 被切掉。另一個做法是 1199px 以下都用卡片、八個欄位全留。
+- 2026-12-26〔使〕§8.1 兩條補充（2026-12-25「已有估值列的批次不能在自有錢包之間轉移」與「批次編號與估值列」）由 1c-B2 修訂：自有錢包轉帳可以搬已估值批次，估值按比例跟著單位走；`REVALUED_LOT_NON_SWAP_DISPOSAL` 不再產生（gas、付款亦同，以帳面金額出帳）；`ARRIVAL_INTO_REVALUED_LOT` 對轉帳的轉入放行，條件是該批次過去的轉入全來自轉帳，其餘事件照舊拒絕；`LOT_ID_USED_IN_ANOTHER_WALLET_OR_COIN`、`ARRIVAL_INTO_LOT_BEING_SOLD` 不變。Why 與細節：`docs/superpowers/specs/2026-12-25-valued-lot-disposals-1c-b2-design.md`（使用者 2026-12-25 裁決 merge 前修、會計讀法「照推薦」，2026-12-26 核可設計）。
