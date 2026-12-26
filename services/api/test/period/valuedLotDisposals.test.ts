@@ -4,9 +4,10 @@
  * meets a valued lot. Refusing it either loses the expense or stops the month from locking. Every expected amount is
  * written out here: one unit is one SUI, prices are cents a unit.
  */
-import { describe, it, expect } from 'vitest';
-import { SUI } from '../helpers/month.js';
-import { BASES, Company, UNIT, type Basis } from '../helpers/valuationCompany.js';
+import { describe, it, expect, vi } from 'vitest';
+import { C, SUI } from '../helpers/month.js';
+import { executeRun } from '../../src/revaluation/orchestrate.js';
+import { BASES, Company, ok, UNIT, type Basis } from '../helpers/valuationCompany.js';
 
 /** The lots held carry exactly what the ledger does; asked after every step. */
 const agree = (co: Company, amount: bigint) => {
@@ -83,5 +84,50 @@ describe('a payment across a valued lot and a newer one', () => {
     expect(co.ledger('DisposalGain', undefined, '2026-06')).toBe(0n);
     expect(co.ledger('DisposalLoss', undefined, '2026-06')).toBe(0n);
     expect(await co.reasons('2026-06')).toEqual([]);
+  });
+});
+
+// Design 1c-B2 §5.9: the entry is computed on lots read before the transaction. Written from those after a revaluation
+// came in between, it credits one amount while the release beside it follows the new rows.
+describe('what is written comes from lots read in the write', () => {
+  // `left` is what the units still held are carried at once the event is in: at May's 8, then at 7.
+  const EVENTS = {
+    gas: { queue: (co: Company) => co.queueGas('2026-05', 1, 10), left: [792n, 693n] },
+    payment: { queue: (co: Company) => co.queuePay('2026-05', 10, 10), left: [720n, 630n] },
+    sale: { queue: (co: Company) => co.queueSale('2026-05', 10), left: [720n, 630n] },
+  } as const;
+  const CASES = BASES.flatMap((basis) => (['gas', 'payment', 'sale'] as const).map((kind) => [basis, kind] as const));
+
+  it.each(CASES)('%s %s: a revaluation that lands before any of the transactions of a run', async (basis, kind) => {
+    const { queue, left } = EVENTS[kind];
+    let landings = 0;
+    for (let nth = 1; ; nth++) {
+      const co = await Company.open(basis);
+      await co.opening(100, 1000);
+      agree(co, 1000n);
+      await co.priceMonthEnd('2026-05', 8);
+      const id = await queue(co);
+      const race = co.letIn((n) => n === nth, () => { executeRun(co.db, C, '2026-05', co.app._auth.now()); });
+      const r = await ok(co.c.runRules('2026-05'));
+      vi.restoreAllMocks();
+      if (!race.landed) { expect(co.status(id)).toBe('POSTED'); break; } // past the last one: nothing was in the way
+      landings += 1;
+      const at = `before transaction ${nth}`;
+      if (co.status(id) !== 'POSTED') { // left for the next run, with nothing of it written
+        expect(r.json(), at).toMatchObject({ posted: 0, skipped: 1 });
+        expect(co.status(id), at).toBe('AUTO');
+        agree(co, 800n);
+        for (const table of ['journal_entries', 'lot_movement']) {
+          expect(co.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE event_id = ?`).get(id), at).toEqual({ n: 0 });
+        }
+        expect(await co.reasons('2026-05'), at).toEqual([]);
+        expect((await ok(co.c.runRules('2026-05'))).json(), at).toMatchObject({ skipped: 0 });
+        expect(co.status(id), at).toBe('POSTED');
+      }
+      agree(co, left[0]);
+      await co.revalue('2026-05', 7);
+      agree(co, left[1]);
+    }
+    expect(landings).toBeGreaterThan(0);
   });
 });

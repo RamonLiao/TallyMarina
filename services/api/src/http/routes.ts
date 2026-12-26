@@ -1026,8 +1026,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         // A lock that lands between two events stops the rest: the request ends with the refusal, the earlier events stay posted.
         assertActivePeriod(db, req.params.id, periodId, deps.auth.now());
         assertValuationsCurrent(db, ev, periodId);
+        // The entry was computed on lots read before this transaction. When they have changed since (a revaluation came in
+        // between), nothing of it may be written: the release below follows the rows of now. The next run posts the event.
+        const stale = JSON.stringify(lotsForEvent(db, ev, activePolicy.doc)) !== JSON.stringify(preLots);
         // Skipped like any event that cannot post; the exception queue reports it as RULES_FAILED with the reason.
-        refused = isMisplacedOpeningLot(db, ev) || valuedLotRefusal(db, ev, output.lotMovements) !== null;
+        refused = stale || isMisplacedOpeningLot(db, ev) || valuedLotRefusal(db, ev, output.lotMovements) !== null;
         if (refused) return;
         let anchorJeId: string | null = null;
         for (const je of output.journalEntries) {
