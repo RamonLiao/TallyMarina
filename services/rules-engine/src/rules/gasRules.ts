@@ -4,6 +4,7 @@ import type { JeLine, Measurement, DisclosureFact, RuleException } from '../doma
 import { subMinor, ltMinor, negMinor, isZeroMinor } from '../core/decimal.js';
 import { balanceCheck } from './receiptRules.js';
 import { paymentStrategy } from './paymentRules.js';
+import { reclassLines } from './valuedDisposal.js';
 
 // §4.4.1 (D9): gas 淨額 = computation + storage − rebate 可為負（entity 淨收 SUI）。此時非
 // §4.4 支出模板而比照 §4.1 建新 lot（contra-expense + 其他收入兩段貸方）。quantityMinor 之
@@ -95,6 +96,9 @@ export const gasStrategy: EventStrategy = {
         lines.push({ account: gainAcct, side: 'CREDIT', amountMinor: gain, origCoinType: null, origQtyMinor: null, priceRef: null, fxRef: null, leg: 'DISPOSAL_GAIN' });
       }
     }
+    const reclass = reclassLines(coaMapping, 'GAS_FEE', event.coinType, ctx.carry.reclassDeltaMinor as string);
+    if (!Array.isArray(reclass)) return reclass;
+    lines.push(...reclass);
     return balanceCheck(lines);
   },
   buildDisclosure: (ctx): DisclosureFact[] => {

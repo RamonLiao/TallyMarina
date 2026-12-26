@@ -208,11 +208,9 @@ describe('§4.5 處分吃重估後 carrying（CPA B1）', () => {
   });
 });
 
-// External review (2026-07-12 follow-up round): non-swap disposals lack the §4.5 revalued-
-// carrying + reclass treatment — they derecognize at RAW FIFO cost. Consuming a lot that holds
-// a valuation state through that path would ignore the booked delta in the JE while the api
-// layer still drains the lot's valuation rows (GL/lot-detail desync). fifoOrEx fails closed.
-describe('fail-closed: non-swap disposal of a valued lot (REVALUED_LOT_NON_SWAP_DISPOSAL)', () => {
+// Design 1c-B2 §3.1: a payment leaves a valued lot at carrying amount, as a swap does (gas and the mapping rules are in
+// disposal.paymentGas.test.ts). A move between own wallets out of such a lot is still refused.
+describe('non-swap disposal of a valued lot', () => {
   function paymentInput(lot: PositionLot): RuleInput {
     const base = makeInput(lot, '0', '50');
     return {
@@ -226,25 +224,30 @@ describe('fail-closed: non-swap disposal of a valued lot (REVALUED_LOT_NON_SWAP_
     };
   }
 
-  it('payment consuming a GAAP_FV-revalued lot -> exception, not a raw-cost JE', () => {
-    const lot: PositionLot = {
-      lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA',
-      remainingQtyMinor: '100', costMinor: '100000',
-      valuationDeltaMinor: '40000', valuationPnlDeltaMinor: '40000',
-    };
-    const out = evaluate(paymentInput(lot));
-    expect(out.decision).not.toBe('POSTABLE');
-    expect(out.exceptions.some((e) => e.code === 'REVALUED_LOT_NON_SWAP_DISPOSAL')).toBe(true);
-    expect(out.journalEntries).toHaveLength(0);
+  const lines = (out: ReturnType<typeof evaluate>) => out.journalEntries[0]!.lines.map((l) => [l.leg, l.side, l.amountMinor]);
+  /** 1 unit of a lot of 100 costing 100000, carried at 90000, paid out at 950. */
+  const onePaid = (lot: Partial<PositionLot>) => {
+    const input = paymentInput({ lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA', remainingQtyMinor: '100', costMinor: '100000', ...lot });
+    return evaluate({
+      ...input,
+      event: { ...input.event, quantityMinor: '1' },
+      prices: [{ ...input.prices[0]!, unitPriceMinor: '950' }],
+      coaMapping: { resolve: ({ leg }) => ({ EXPENSE: 'Expense', DISPOSAL: 'ASSET-SUI', DISPOSAL_GAIN: 'DisposalGain', DISPOSAL_LOSS: 'DisposalLoss', UNREALIZED_LOSS_RECLASS: 'UnrealizedLossCryptoPnL' }[leg] ?? null) },
+    });
+  };
+  const THREE = [['EXPENSE', 'DEBIT', '950'], ['DISPOSAL', 'CREDIT', '900'], ['DISPOSAL_GAIN', 'CREDIT', '50']];
+
+  it('payment consuming an impaired (cost-track) lot leaves at cost less impairment', () => {
+    const out = onePaid({ valuationImpairMinor: '10000' });
+    expect(out.decision).toBe('POSTABLE');
+    expect(lines(out)).toEqual(THREE);
+    expect(out.lotMovements[0]).toMatchObject({ deltaQtyMinor: '-1', deltaCostMinor: '-1000' });
   });
 
-  it('payment consuming an impaired (cost-track) lot -> same exception (carrying would ignore the impairment)', () => {
-    const lot: PositionLot = {
-      lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA',
-      remainingQtyMinor: '100', costMinor: '100000', valuationImpairMinor: '5000',
-    };
-    const out = evaluate(paymentInput(lot));
-    expect(out.exceptions.some((e) => e.code === 'REVALUED_LOT_NON_SWAP_DISPOSAL')).toBe(true);
+  it('payment consuming a GAAP_FV-revalued lot reclassifies the P&L share', () => {
+    const out = onePaid({ valuationDeltaMinor: '-10000', valuationPnlDeltaMinor: '-10000' });
+    expect(out.decision).toBe('POSTABLE');
+    expect(lines(out)).toEqual([...THREE, ['DISPOSAL_LOSS_RECLASS', 'DEBIT', '100'], ['UNREALIZED_LOSS_RECLASS', 'CREDIT', '100']]);
   });
 
   it.each([[true, false], [undefined, true]])('a move between own wallets out of a lot with valued=%s posts: %s', (valued, posts) => {
@@ -262,7 +265,7 @@ describe('fail-closed: non-swap disposal of a valued lot (REVALUED_LOT_NON_SWAP_
     expect(out.exceptions.map((e) => e.code)).toEqual(posts ? [] : ['REVALUED_LOT_NON_SWAP_DISPOSAL']);
   });
 
-  it('payment consuming a never-valued lot still posts (regression lock: guard is presence-scoped)', () => {
+  it('payment consuming a never-valued lot still posts (regression lock)', () => {
     const lot: PositionLot = {
       lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA',
       remainingQtyMinor: '100', costMinor: '100000',
