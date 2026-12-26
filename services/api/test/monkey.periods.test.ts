@@ -523,11 +523,32 @@ async function monkey(basis: Basis, seed: number, steps: number = STEPS) {
     }
     return undefined;
   }
+  /** The events already counted as posted from a valued lot. */
+  const fromValued = new Set<string>();
+  /**
+   * Counts, by kind, what has been posted from a valued lot since the last look: the units' release from that lot is a
+   * valuation row whose id ends in the reason and the event's id. A TRANSFER_IN row alone would not tell: a move out of a
+   * lot with nothing to release writes one too, when the lot it arrives in is valued.
+   */
+  const countValued = () => {
+    for (const e of db.prepare(
+      `SELECT DISTINCT e.id AS id, ifnull(e.final_event_type, json_extract(e.raw_json, '$.eventType')) AS type
+       FROM events e JOIN lot_valuation v ON v.entity_id = e.entity_id AND v.reason = 'DISPOSAL_RELEASE'
+         AND substr(v.id, -length('-DISPOSAL_RELEASE-' || e.id)) = '-DISPOSAL_RELEASE-' || e.id
+       WHERE e.entity_id = ?`,
+    ).all(C) as Array<{ id: string; type: string }>) {
+      const what = VALUED[e.type];
+      if (what === undefined || fromValued.has(e.id)) continue;
+      fromValued.add(e.id);
+      count(what);
+    }
+  };
   /** How many entries it posted. */
   async function runRules(month: string): Promise<number> {
     const { told, body } = await post('run-rules', workAnswer(month), { periodId: month });
     if (told !== 'ok') return 0;
     count('posted', body.posted);
+    countValued();
     return body.posted as number;
   }
   async function postOne(month: string): Promise<unknown> {
@@ -853,6 +874,9 @@ async function monkey(basis: Basis, seed: number, steps: number = STEPS) {
   return { tally, months: months().length, locked: lockedMonths(db).length };
 }
 
+/** The events that were refused while they drew on a valued lot (design 1c-B2), and what each is counted as. */
+const VALUED: Record<string, string | undefined> = { GAS_FEE: 'valued gas', DIGITAL_ASSET_PAYMENT: 'valued payment', INTERNAL_TRANSFER: 'valued move' };
+
 /** The states the walk is for, and how often it must at least reach each. A walk that stops reaching one proves nothing about it. */
 const FLOORS: ReadonlyArray<[string, number]> = [
   ['steps that changed something', 150], ['posted', 20], ['revalued', 5], ['decided', 3], ['dismissed', 3], ['reconciled', 3],
@@ -864,11 +888,21 @@ const FLOORS: ReadonlyArray<[string, number]> = [
 ];
 
 describe(`monkey: ${STEPS} random steps over several months`, () => {
-  it.each([['IFRS_COST', 20261225], ['GAAP_FV', 1225]] as const)('%s, seed %i', async (basis, seed) => {
+  const tallies: Array<Record<string, number>> = [];
+  it.each([['IFRS_COST', 20261228], ['GAAP_FV', 1225]] as const)('%s, seed %i', async (basis, seed) => {
     const { tally, months, locked } = await monkey(basis, seed);
     console.log(`[monkey.periods] ${basis} seed ${seed}: ${months} months, ${locked} locked ${JSON.stringify(tally)}`);
+    tallies.push(tally);
     // A lock outside the full closing sequence that found nothing in its way.
     expect(['plain', 'early', 'unclean'].reduce((n, how) => n + (tally[`${how} lock locked`] ?? 0), 0), 'random locks that locked').toBeGreaterThanOrEqual(1);
     for (const [what, least] of FLOORS) expect(tally[what] ?? 0, what).toBeGreaterThanOrEqual(least);
   }, 120_000);
+
+  // Over both walks together: one basis need not meet all three. That nothing was refused for a valued lot shows nothing,
+  // as the reason is gone; only an event posted from one does.
+  it('gas, payments and moves were posted from valued lots', () => {
+    for (const what of Object.values(VALUED) as string[]) {
+      expect(tallies.reduce((n, t) => n + (t[what] ?? 0), 0), what).toBeGreaterThan(0);
+    }
+  });
 });
