@@ -1062,6 +1062,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         // Movement idempotency root: the first JE's key (a JE-less opening lot roots on the
         // event id). Guarantees replay collides on idempotency_key → INSERT OR IGNORE no-op.
         const anchorKey = output.journalEntries[0]?.idempotencyKey ?? ev.id;
+        // A move out of several lots brings several in, listed first in first out. They would tie on the event's stamp and
+        // fall back to the order of their ids, so from the second one on the stamp also says which it is.
+        let arrived = 0;
+        const arrivalSeq = (nth: number): string => (nth === 0 ? acquireStamp : `${acquireStamp}#${String(nth).padStart(6, '0')}`);
         for (const m of output.lotMovements) {
           const isAcquire = !m.deltaQtyMinor.startsWith('-');
           insertLotMovement(db, {
@@ -1071,7 +1075,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
             // Consume rows stamp the ACQUIRE lot's own lot_seq (spec §2). acquireLotSeq
             // fails loud if the referenced lot has no persisted acquire row — the Task-3
             // provisional fallback is gone now that buildRuleInput folds real lots.
-            lotSeq: isAcquire ? acquireStamp : acquireLotSeq(db, ev.entityId, m.lotId),
+            lotSeq: isAcquire ? arrivalSeq(arrived++) : acquireLotSeq(db, ev.entityId, m.lotId),
             periodId: ev.periodId!, coinType: m.coinType, wallet: m.wallet,
             deltaQtyMinor: m.deltaQtyMinor, deltaCostMinor: m.deltaCostMinor,
             costBasisMethod: 'FIFO', policySetVersion: activePolicy.doc.policySetVersion,

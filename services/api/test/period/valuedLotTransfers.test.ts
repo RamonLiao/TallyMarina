@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { answer, C, SUI } from '../helpers/month.js';
 import { BASES, Company, ok, POLICY, sale, transfer, UNIT, USDC, WALLET_B, type Basis } from '../helpers/valuationCompany.js';
-import { foldAllRemainingLots } from '../../src/store/lotMovementStore.js';
+import { acquireLotSeq, foldAllRemainingLots } from '../../src/store/lotMovementStore.js';
 import { insertValuation, latestRun, pnlBuckets, valuedLotIdsOfRun } from '../../src/store/revaluationStore.js';
 import { buildRollForward } from '../../src/reports/rollForward.js';
 
@@ -386,6 +386,97 @@ describe('units arriving in a lot that is valued already', () => {
     co.db.prepare("UPDATE events SET raw_json = '{' WHERE id = ?").run(first);
     await refused(co, '2026-05', id, 'ARRIVAL_INTO_UNRELATED_LOT');
     agree(co, 1000n);
+  });
+});
+
+/**
+ * First in, first out goes on in the receiving wallet. WHY: lots arriving together share one time of arrival; were their
+ * order left to their ids, which come from transaction digests, a digest would decide which cost a sale takes.
+ */
+describe('lots arriving by one move keep their age order', () => {
+  type Lots = { groups: Array<{ lots: Array<{ lotId: string; drift: unknown }> }> };
+  const drifts = async (co: Company, month: string) => ((await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/lots?periodId=${month}` }))).json() as Lots)
+    .groups.flatMap((g) => g.lots).filter((l) => l.drift !== null);
+  const arrivals = (co: Company, eventId: string) =>
+    (co.db.prepare("SELECT lot_id AS lot, lot_seq AS seq FROM lot_movement WHERE event_id = ? AND delta_qty_minor NOT LIKE '-%' ORDER BY rowid").all(eventId) as Array<{ lot: string; seq: string }>);
+  /** Each on a day of its own: the replay behind the drift reads the price of the day as it is now. */
+  const receipt = async (co: Company, day: number, price: string, txDigest: string) => {
+    const date = `2026-05-${String(day).padStart(2, '0')}`;
+    await co.c.price(date, price);
+    await co.queue(`${date}T00:00:00Z`, { quantityMinor: String(10n * UNIT), txDigest });
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ posted: 1, skipped: 0 });
+  };
+
+  /** Bought in May: 10 at 1000, then 10 at 200; worth 900 each at its end. All 20 are moved in June. */
+  async function twoMoved(older: string, newer: string, basis: Basis): Promise<[Company, string]> {
+    const co = await Company.open(basis);
+    await receipt(co, 1, '10.00', older);
+    await receipt(co, 2, '2.00', newer);
+    agree(co, 12000n);
+    await co.revalue('2026-05', 900);
+    agree(co, basis === 'GAAP_FV' ? 18000n : 11000n);
+    co.lock('2026-05');
+    const id = await co.queueMove('2026-06', 20);
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ skipped: 0 });
+    expect(co.status(id)).toBe('POSTED');
+    agree(co, basis === 'GAAP_FV' ? 18000n : 11000n);
+    return [co, id];
+  }
+
+  it.each(BASES.flatMap((basis) => [[basis, 'first', 'AAA', 'ZZZ'], [basis, 'second', 'ZZZ', 'AAA']] as const))(
+    '%s: the older lot’s id sorts %s, and its units are the first sold', async (basis, _, older, newer) => {
+      const [co, id] = await twoMoved(older, newer, basis);
+      expect(arrivals(co, id).map((a) => a.lot.includes(older))).toEqual([true, false]);
+      expect(await drifts(co, '2026-06')).toEqual([]);
+      await ok(co.c.post('prices', { coinType: USDC, asOf: '2026-06-10', price: '1.00' }), 201);
+      await co.queue(co.at('2026-06'), { ...sale(10, WALLET_B), considerationQtyMinor: '90' }); // 9000 cents
+      expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ skipped: 0 });
+      if (basis !== 'GAAP_FV') for (const account of ['DisposalGain', 'DisposalLoss']) expect(co.ledger(account), account).toBe(0n);
+      expect(co.lots().map((l) => [l.units / UNIT, l.cost])).toEqual([[10n, 2000n]]);
+      agree(co, basis === 'GAAP_FV' ? 9000n : 2000n);
+      expect(await drifts(co, '2026-06')).toEqual([]);
+    });
+
+  it('they keep it through a second move, back to the first wallet', async () => {
+    const [co] = await twoMoved('ZZZ', 'AAA', 'IFRS_COST');
+    await co.move('2026-06', 20, WALLET_B, A);
+    expect(co.lots().map((l) => l.cost)).toEqual([10000n, 2000n]);
+    agree(co, 11000n);
+    expect(await drifts(co, '2026-06')).toEqual([]);
+  });
+
+  it('a lot arriving alone is stamped with the time and the event, and a second move into it keeps its place', async () => {
+    const co = await Company.open();
+    await receipt(co, 1, '10.00', 'ZZZ');
+    await receipt(co, 2, '2.00', 'AAA');
+    const stamp = (id: string) => `${(JSON.parse((co.db.prepare('SELECT raw_json AS j FROM events WHERE id = ?').get(id) as { j: string }).j) as { eventTime: string }).eventTime}|${id}`;
+    const one = await co.queueMove('2026-05', 4);
+    await ok(co.c.runRules('2026-05'));
+    expect(arrivals(co, one).map((a) => a.seq)).toEqual([stamp(one)]);
+    agree(co, 12000n);
+
+    // The rest of the older lot and all of the newer one: the older goes on standing where it stood.
+    const two = await co.queueMove('2026-05', 16);
+    await ok(co.c.runRules('2026-05'));
+    expect(co.status(two)).toBe('POSTED');
+    expect(arrivals(co, two)).toHaveLength(2);
+    agree(co, 12000n);
+    expect(co.lots()).toEqual([lot(10, 10000, 10000, 0), lot(10, 2000, 2000, 0)]);
+    const held = foldAllRemainingLots(co.db, C).filter((l) => l.coinType === SUI)[0]!.lotId;
+    expect(acquireLotSeq(co.db, C, held)).toBe(stamp(one));
+    expect(await drifts(co, '2026-05')).toEqual([]);
+  });
+
+  // More than nine, so that an order by the text of a plain count would put the eleventh before the third.
+  it('twelve lots at once', async () => {
+    const co = await Company.open();
+    for (let i = 0; i < 12; i++) await receipt(co, i + 1, `${i + 1}.00`, `D${90 - i}`);
+    const id = await co.queue('2026-05-13T00:00:00Z', transfer(120));
+    await ok(co.c.runRules('2026-05'));
+    expect(co.status(id)).toBe('POSTED');
+    expect(co.lots().map((l) => l.cost)).toEqual([...Array(12).keys()].map((i) => BigInt(1000 * (i + 1))));
+    agree(co, 78000n);
+    expect(await drifts(co, '2026-05')).toEqual([]);
   });
 });
 
