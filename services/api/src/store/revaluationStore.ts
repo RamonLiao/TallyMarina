@@ -112,7 +112,7 @@ export function latestValuationForLot(db: Db, entityId: string, lotId: string): 
   return liveValuationsOfLot(db, entityId, lotId).at(-1) ?? null;
 }
 
-function liveValuationsOfLot(db: Db, entityId: string, lotId: string): LotValuationRow[] {
+export function liveValuationsOfLot(db: Db, entityId: string, lotId: string): LotValuationRow[] {
   return (db.prepare(
     `${LOT_VALUATIONS} WHERE lv.entity_id = ? AND lv.lot_id = ? AND lv.superseded_by IS NULL ORDER BY ${OLDEST_FIRST}`,
   ).all(entityId, lotId) as Record<string, unknown>[]).map(fromValuationRow);

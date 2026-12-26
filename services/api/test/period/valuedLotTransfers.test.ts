@@ -26,6 +26,15 @@ const lot = (units: number, cost: number, carrying: number, base: number) =>
 const carried = (co: Company) => co.lots().map((l) => l.carrying);
 const transferIns = (co: Company) => co.db.prepare("SELECT * FROM lot_valuation WHERE entity_id = ? AND reason = 'TRANSFER_IN'").all(C) as Array<Record<string, unknown>>;
 
+/** Posting it is refused: no error, nothing written, and the exception queue has the reason. */
+async function refused(co: Company, month: string, id: string, reason: string): Promise<void> {
+  const before = co.books();
+  expect((await ok(co.c.runRules(month))).json()).toMatchObject({ posted: 0, skipped: 1 });
+  expect(co.books()).toEqual(before);
+  expect(co.status(id)).toBe('AUTO');
+  expect(await co.reasons(month)).toEqual([[id, reason]]);
+}
+
 /** 100 units at a cost of 10 each, worth `price` at the end of May; May is locked. */
 async function mayAt(price: number, basis: Basis = 'IFRS_COST'): Promise<Company> {
   const co = await Company.open(basis);
@@ -241,6 +250,143 @@ describe('units arriving in a lot that is valued already', () => {
     expect(await co.reasons('2026-06')).toEqual([[id, 'ARRIVAL_INTO_REVALUED_LOT']]);
     agree(co, 180n);
   });
+
+  // Sold out, the lot no longer holds up a change of standard, but its rows of a locked month stay. Every arrival in it was
+  // a move and its source is on the new basis, so nothing else would stop a move back in: the two bases would meet.
+  it.each([['IFRS_COST', 'GAAP_FV'], ['GAAP_COST', 'GAAP_FV'], ['IFRS_COST', 'GAAP_COST']] as const)(
+    'a sold-out lot written down on %s takes no units measured on %s', async (from, to) => {
+      const co = await Company.open(from);
+      await ok(co.c.post('prices', { coinType: USDC, asOf: '2026-05-10', price: '1.00' }), 201);
+      await ok(co.c.post('prices', { coinType: USDC, asOf: '2026-06-10', price: '1.00' }), 201);
+      const of = (q: string) => ({ quantityMinor: q });
+      await co.queue('2026-05-01T00:00:00Z', { eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', openingCostMinor: '200', ...of('600000000') });
+      await co.queue(co.at('2026-05'), { ...transfer(1), ...of('300000000') });
+      await co.queue(co.at('2026-05'), { ...sale(1, WALLET_B), ...of('100000000') });
+      expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
+      await co.revalue('2026-05', 334); // rounding leaves only the second wallet's lot above its value, by one
+      expect(co.lots().map((l) => l.cost - l.carrying)).toEqual([0n, 1n]);
+      agree(co, 166n);
+      co.lock('2026-05');
+      await co.queue(co.at('2026-06'), { ...sale(1, WALLET_B), ...of('200000000') });
+      expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ skipped: 0 });
+      agree(co, 100n);
+      await ok(co.policy(POLICY[to]!));
+      co.basis = to;
+      await co.revalue('2026-06', 300);
+      agree(co, 90n);
+
+      const id = await co.queue(co.at('2026-06'), { ...transfer(1), ...of('100000000') });
+      await refused(co, '2026-06', id, 'ARRIVAL_INTO_REVALUED_LOT');
+      agree(co, 90n);
+      await co.revalue('2026-06', 320);
+      expect(carried(co)).toEqual([96n]);
+      agree(co, 96n);
+      const lights = async () => [(await co.c.light('2026-06', 'classification')).status, (await co.c.light('2026-06', 'je')).status];
+      expect(await lights()).toEqual(['red', 'red']);
+      await ok(co.app.inject({
+        method: 'POST', url: `/exceptions/${encodeURIComponent(`RULES_FAILED:${id}`)}/disposition`,
+        payload: { periodId: '2026-06', state: 'dismissed', reasonCode: 'DUPLICATE_CONFIRMED' },
+      }));
+      expect(await lights()).toEqual(['green', 'green']);
+      agree(co, 96n);
+    });
+
+  /** `e1` in the first wallet, and one in the second under the id a move of `e1` there would arrive in: 10 units each. */
+  async function namesakes(cost: [string, string], second: Record<string, unknown> = {}, co?: Company): Promise<Company> {
+    co ??= await Company.open();
+    for (const [i, [eventId, wallet]] of ([['e1', A], [`e1@${WALLET_B}`, WALLET_B]] as const).entries()) {
+      await co.queue('2026-05-01T00:00:00Z', {
+        eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', eventId, wallet, quantityMinor: String(10n * UNIT), openingCostMinor: cost[i],
+        ...(i === 1 ? second : {}),
+      });
+    }
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
+    return co;
+  }
+
+  // The second lot is worth more than it cost, so it has no rows to speak for it. Merged, June would write back 400 of the
+  // first lot's loss at an unchanged price, against the second lot's room.
+  it('a lot that only has the name is refused when it was never written down', async () => {
+    const co = await namesakes(['1000', '100']);
+    agree(co, 1100n);
+    await co.revalue('2026-05', 50);
+    expect(co.lots()).toEqual([lot(10, 1000, 500, 10), lot(10, 100, 100, 0)]);
+    agree(co, 600n);
+    co.lock('2026-05');
+    const id = await co.queueMove('2026-06', 10);
+    await refused(co, '2026-06', id, 'ARRIVAL_INTO_UNRELATED_LOT');
+    agree(co, 600n);
+    await co.revalue('2026-06', 50);
+    expect(co.ledger('ImpairmentReversalGain')).toBe(0n);
+    expect(carried(co)).toEqual([500n, 100n]);
+    agree(co, 600n);
+  });
+
+  it('and when neither lot was ever valued', async () => {
+    const co = await namesakes(['1000', '100']);
+    const id = await co.queueMove('2026-05', 10);
+    await refused(co, '2026-05', id, 'ARRIVAL_INTO_UNRELATED_LOT');
+    expect(co.lots().map((l) => [l.units / UNIT, l.cost])).toEqual([[10n, 1000n], [10n, 100n]]);
+    agree(co, 1100n);
+  });
+
+  it('a second move joins the lot the first one made, neither valued', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.move('2026-05', 30);
+    agree(co, 1000n);
+    await co.move('2026-05', 20);
+    expect(co.lots()).toEqual([lot(50, 500, 500, 0), lot(50, 500, 500, 0)]);
+    agree(co, 1000n);
+  });
+
+  // A payload SQLite's JSON functions do not read (they stop at a depth of 1000). JSON.parse does, and ingest takes it. It is
+  // sent last: ingest looks for the same event among those stored with these functions, and takes no other after it.
+  const DEEP = { memo: JSON.parse('['.repeat(1500) + ']'.repeat(1500)) as unknown };
+
+  it('an earlier arrival with a deeply nested payload is no move: the move is refused, and the next event posts', async () => {
+    const co = await Company.open();
+    const id = await co.queueMove('2026-06', 5);
+    const gas = await co.queueGas('2026-06', 1, 9);
+    await namesakes(['100', '100'], DEEP, co);
+    await co.revalue('2026-05', 9);
+    expect(carried(co)).toEqual([90n, 90n]);
+    agree(co, 180n);
+    co.lock('2026-05');
+    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 1, skipped: 1 });
+    expect([co.status(id), co.status(gas)]).toEqual(['AUTO', 'POSTED']);
+    expect(await co.reasons('2026-06')).toEqual([[id, 'ARRIVAL_INTO_REVALUED_LOT']]);
+    agree(co, 171n);
+  });
+
+  it('an earlier move with a deeply nested payload is still a move: the next one joins what it brought', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    const id = await co.queueMove('2026-06', 20);
+    const gas = await co.queueGas('2026-06', 1, 9);
+    await co.queue(co.at('2026-05'), { ...transfer(30), ...DEEP });
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
+    await co.revalue('2026-05', 9);
+    agree(co, 900n);
+    co.lock('2026-05');
+    await ok(co.c.runRules('2026-06'));
+    expect([co.status(id), co.status(gas)]).toEqual(['POSTED', 'POSTED']);
+    expect(co.lots()).toEqual([lot(49, 490, 441, 49), lot(50, 500, 450, 50)]);
+    agree(co, 891n);
+  });
+
+  // Ingest lets no such payload in; a row damaged later must not pass for a move, nor stop the run.
+  it('an earlier arrival whose payload cannot be read is no move', async () => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    const first = await co.queueMove('2026-05', 30);
+    await ok(co.c.runRules('2026-05'));
+    const id = await co.queueMove('2026-05', 20);
+    agree(co, 1000n);
+    co.db.prepare("UPDATE events SET raw_json = '{' WHERE id = ?").run(first);
+    await refused(co, '2026-05', id, 'ARRIVAL_INTO_UNRELATED_LOT');
+    agree(co, 1000n);
+  });
 });
 
 describe('around the move', () => {
@@ -318,8 +464,8 @@ describe('around the move', () => {
     expect(co.ledger('UnrealizedLossCryptoPnL')).toBe(200n);
   });
 
-  // The receiving lot is still on the old standard until the month is run again, and only the source was asked about it.
-  it.each(['GAAP_COST', 'GAAP_FV'] as const)('unvalued units join a lot that waits for the run after a change to %s', async (to) => {
+  // The receiving lot is still on the old standard until the month is run again; its source, never written down, is not.
+  it.each(['GAAP_COST', 'GAAP_FV'] as const)('unvalued units wait for the run after a change to %s before they join a lot it valued', async (to) => {
     const co = await Company.open();
     await ok(co.c.post('prices', { coinType: USDC, asOf: '2026-05-10', price: '1.00' }), 201);
     const of = (q: string) => ({ quantityMinor: q });
@@ -329,12 +475,18 @@ describe('around the move', () => {
     expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
     await co.revalue('2026-05', 334); // rounding leaves only the second wallet's lot above its value, by one
     expect(co.lots().map((l) => l.cost - l.carrying)).toEqual([0n, 1n]);
+    agree(co, 166n);
     await ok(co.policy(POLICY[to]!));
-    co.basis = to;
     const id = await co.queue(co.at('2026-05'), { ...transfer(1), ...of('100000000') });
-    await ok(co.c.runRules('2026-05'));
+    await refused(co, '2026-05', id, 'ARRIVAL_INTO_REVALUED_LOT');
+    agree(co, 166n); // read on the old basis, which its rows are still on
+    co.basis = to;
+    await co.revalue('2026-05', 300); // 0.3 and 0.2 of a coin at 300
+    expect(carried(co)).toEqual([90n, 60n]);
+    agree(co, 150n);
+    expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
     expect(co.status(id)).toBe('POSTED');
-    await co.revalue('2026-05', 300); // 0.2 and 0.3 of a coin at 300
+    expect(await co.reasons('2026-05')).toEqual([]);
     expect(carried(co)).toEqual([60n, 90n]);
     agree(co, 150n);
   });
