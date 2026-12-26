@@ -121,4 +121,16 @@ describe('POST /entities/:id/events — HTTP response envelopes', () => {
     expect(body.error.code).toBe('ASSET_DECIMALS_MISMATCH');
     expect(typeof body.error.message).toBe('string');
   });
+
+  // WHY: SQLite's JSON parser stops at 1000 levels of nesting and JSON.parse does not. Stored, such an event made
+  // the already-stored lookup throw for every later event of the company: one request turned the door into a 500.
+  it('400 VALIDATION for an event nested deeper than the store can parse, and the next event still gets 201', async () => {
+    const identity = { eventTime: '2026-06-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', eventIndex: 0 };
+    const deep = { ...identity, txDigest: 'D-deep', memo: JSON.parse('['.repeat(2000) + ']'.repeat(2000)) as unknown };
+    const refused = await app.inject({ method: 'POST', url: `/entities/${EID}/events`, payload: { event: deep } });
+    expect(refused.statusCode).toBe(400);
+    expect((refused.json() as { error: { code: string } }).error.code).toBe('VALIDATION');
+    const next = await app.inject({ method: 'POST', url: `/entities/${EID}/events`, payload: { event: { ...identity, txDigest: 'D-1' } } });
+    expect(next.statusCode).toBe(201);
+  });
 });
