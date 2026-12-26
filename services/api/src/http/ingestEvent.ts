@@ -119,6 +119,14 @@ function findSameEvent(db: Db, entityId: string, parsed: Record<string, unknown>
 }
 
 /**
+ * Whether SQLite can parse this JSON. Its parser stops at 1000 levels of nesting and JSON.parse does not; once
+ * stored, an event it cannot parse makes findSameEvent throw for every later event of the company.
+ */
+function storeCanRead(db: Db, rawJson: string): boolean {
+  return (db.prepare('SELECT json_valid(?) AS ok').get(rawJson) as { ok: number }).ok === 1;
+}
+
+/**
  * Atomic ingest gate: find the event's month, refuse+log if the company has no such month, if it is LOCKED, or if an
  * opening lot is not in the first month; else insert (spec §5.2, design 1c §4 and §6).
  * An event that is already stored (see findSameEvent) is answered with the stored one and `duplicate: true`;
@@ -131,6 +139,7 @@ function findSameEvent(db: Db, entityId: string, parsed: Record<string, unknown>
  */
 export function ingestEvent(db: Db, entityId: string, rawJson: string, now: number, id?: string): { eventId: string; periodId: string; duplicate?: true } {
   const { eventTime: utc, original: eventTime } = normalizeEventTime(rawJson); // throws on a bad time
+  if (!storeCanRead(db, rawJson)) throw new ApiError(400, 'VALIDATION', 'event JSON is nested too deeply to store');
   const month = localMonth(db, entityId, utc);
   const parsed = JSON.parse(rawJson) as Record<string, unknown>;
   const eventId = id ?? `evt-${randomUUID()}`;

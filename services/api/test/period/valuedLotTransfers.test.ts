@@ -292,13 +292,13 @@ describe('units arriving in a lot that is valued already', () => {
     });
 
   /** `e1` in the first wallet, and one in the second under the id a move of `e1` there would arrive in: 10 units each. */
-  async function namesakes(cost: [string, string], second: Record<string, unknown> = {}, co?: Company): Promise<Company> {
+  async function namesakes(cost: [string, string], second: (co: Company, id: string) => void = () => {}, co?: Company): Promise<Company> {
     co ??= await Company.open();
     for (const [i, [eventId, wallet]] of ([['e1', A], [`e1@${WALLET_B}`, WALLET_B]] as const).entries()) {
-      await co.queue('2026-05-01T00:00:00Z', {
+      const id = await co.queue('2026-05-01T00:00:00Z', {
         eventType: 'OPENING_LOT', economicPurpose: 'OPENING_BALANCE', eventId, wallet, quantityMinor: String(10n * UNIT), openingCostMinor: cost[i],
-        ...(i === 1 ? second : {}),
       });
+      if (i === 1) second(co, id);
     }
     expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
     return co;
@@ -340,15 +340,19 @@ describe('units arriving in a lot that is valued already', () => {
     agree(co, 1000n);
   });
 
-  // A payload SQLite's JSON functions do not read (they stop at a depth of 1000). JSON.parse does, and ingest takes it. It is
-  // sent last: ingest looks for the same event among those stored with these functions, and takes no other after it.
-  const DEEP = { memo: JSON.parse('['.repeat(1500) + ']'.repeat(1500)) as unknown };
+  // A payload SQLite's JSON functions do not read (they stop at a depth of 1000) and JSON.parse does. Ingest refuses one now,
+  // so it is written into the stored event: one taken before ingest refused them must still be read for what it is.
+  const deepen = (co: Company, id: string): void => {
+    const { raw } = co.db.prepare('SELECT raw_json AS raw FROM events WHERE id = ?').get(id) as { raw: string };
+    const deep = { ...(JSON.parse(raw) as object), memo: JSON.parse('['.repeat(1500) + ']'.repeat(1500)) as unknown };
+    co.db.prepare('UPDATE events SET raw_json = ? WHERE id = ?').run(JSON.stringify(deep), id);
+  };
 
   it('an earlier arrival with a deeply nested payload is no move: the move is refused, and the next event posts', async () => {
     const co = await Company.open();
     const id = await co.queueMove('2026-06', 5);
     const gas = await co.queueGas('2026-06', 1, 9);
-    await namesakes(['100', '100'], DEEP, co);
+    await namesakes(['100', '100'], deepen, co);
     await co.revalue('2026-05', 9);
     expect(carried(co)).toEqual([90n, 90n]);
     agree(co, 180n);
@@ -364,7 +368,7 @@ describe('units arriving in a lot that is valued already', () => {
     await co.opening(100, 1000);
     const id = await co.queueMove('2026-06', 20);
     const gas = await co.queueGas('2026-06', 1, 9);
-    await co.queue(co.at('2026-05'), { ...transfer(30), ...DEEP });
+    deepen(co, await co.queue(co.at('2026-05'), transfer(30)));
     expect((await ok(co.c.runRules('2026-05'))).json()).toMatchObject({ skipped: 0 });
     await co.revalue('2026-05', 9);
     agree(co, 900n);

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type Db } from '../src/store/db.js';
 import { ingestEvent, PeriodLockedError } from '../src/http/ingestEvent.js';
+import { ApiError } from '../src/http/errors.js';
 import { lockPeriod } from '../src/periodLock/store.js';
 import { lockThrough, withPeriods } from './helpers/periods.js';
 
@@ -119,6 +120,36 @@ describe('ingestEvent gate', () => {
     it('leaves a caller-supplied id to the primary key', () => {
       ingestEvent(db, 'acme', JSON.stringify(ev), Date.now(), 'evt-fixed');
       expect(() => ingestEvent(db, 'acme', JSON.stringify(ev), Date.now(), 'evt-fixed')).toThrow(/UNIQUE constraint failed|PRIMARY KEY/);
+    });
+  });
+
+  // WHY: the door finds an already-stored event by having SQLite parse every event of the company, and SQLite's
+  // JSON parser stops at 1000 levels of nesting where JSON.parse does not. One stored event it could not parse
+  // made that lookup throw, so every later event of that company was answered 500.
+  describe('an event nested deeper than the store can parse', () => {
+    const nested = (levels: number): unknown => JSON.parse('['.repeat(levels) + ']'.repeat(levels));
+    const identified = { eventTime: '2026-06-01T00:00:00Z', bookId: 'main', rawPayloadHash: 'h-1', txDigest: 'D-1', eventIndex: 0 };
+    const count = () => (db.prepare(`SELECT COUNT(*) AS n FROM events`).get() as { n: number }).n;
+
+    it('is refused as a client error and not stored, and the company can still take its next event', () => {
+      const deep = JSON.stringify({ ...identified, txDigest: 'D-deep', memo: nested(2000) });
+      for (const id of [undefined, 'evt-seeded']) {
+        let err: unknown;
+        try { ingestEvent(db, 'acme', deep, Date.now(), id); } catch (e) { err = e; }
+        expect(err).toBeInstanceOf(ApiError);
+        expect(err).toMatchObject({ statusCode: 400, code: 'VALIDATION' });
+      }
+      expect(count()).toBe(0);
+      expect(ingestEvent(db, 'acme', JSON.stringify(identified), Date.now()).periodId).toBe('2026-06');
+      expect(count()).toBe(1);
+    });
+
+    // WHY: the refusal is for what the store cannot read, not for nesting as such.
+    it('does not refuse ordinary nesting, and still recognises that event when it is sent again', () => {
+      const ev = JSON.stringify({ ...identified, memo: nested(50) });
+      const first = ingestEvent(db, 'acme', ev, Date.now());
+      expect(ingestEvent(db, 'acme', ev, Date.now())).toEqual({ ...first, duplicate: true });
+      expect(count()).toBe(1);
     });
   });
 });

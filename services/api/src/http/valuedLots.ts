@@ -33,7 +33,7 @@ export function valuedLotRefusal(db: Db, ev: EventRow, movements: LotMovement[])
   if (movements.some((m) => !leaving(m) && taken.get(ev.entityId, m.lotId, m.wallet, m.coinType))) return 'LOT_ID_USED_IN_ANOTHER_WALLET_OR_COIN';
   const from = new Set(movements.filter(leaving).map((m) => m.lotId));
   if (movements.some((m) => !leaving(m) && from.has(m.lotId))) return 'ARRIVAL_INTO_LOT_BEING_SOLD';
-  // The payloads are read here and not by SQLite, whose JSON functions give up on nesting that ingest accepts.
+  // The payloads are read here and not by SQLite, whose JSON functions give up on nesting that ingest has not always refused.
   const arrivals = db.prepare(
     `SELECT e.final_event_type AS finalEventType, e.raw_json AS rawJson FROM lot_movement m JOIN events e ON e.id = m.event_id
      WHERE m.entity_id = ? AND m.lot_id = ? AND m.delta_qty_minor NOT LIKE '-%'`,
