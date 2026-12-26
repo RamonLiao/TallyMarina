@@ -37,7 +37,7 @@ import {
 import { latestPricesAt, priceSetHash, type PricePointRow } from '../store/pricePointStore.js';
 import {
   insertRun, latestRun, insertValuation, supersedeValuationsOfRun, foldValuationStates, lotSetHash,
-  valuedLotIdsOfRun, periodValuationRowsOfRun,
+  valuedLotIdsOfRun, periodValuationRowsOfRun, pricePointOfRun,
   type RevaluationRunRow,
 } from '../store/revaluationStore.js';
 import type { JeLine } from '../deps/rulesEngine.js';
@@ -186,6 +186,8 @@ function reversalLinesForCoin(
 // A GAAP_FV run books no JE for a coin whose lots moved by as much up as down (bookedNothing). Once one of those lots is
 // sold out, the others' share is no longer zero: it is reversed with reversalOf null, there being no entry to name, and the
 // lineageHash the old run's entry would have had. A JE missing for any other reason is corruption and throws.
+// Cost tracks: a move takes its share of the old run's write-down to the receiving lot, which is reversed for that share like
+// the lots the run valued itself. Its rows name no price; the reversal takes the one the run valued the coin at.
 function reversalDrafts(
   db: Db, entityId: string, oldRun: RevaluationRunRow,
   reverseCoins: Set<string>, survivingCoinByLot: Map<string, string>,
@@ -220,6 +222,7 @@ function reversalDrafts(
   const out: JournalEntry[] = [];
   for (const [coinType, a] of byCoin) {
     if (!reverseCoins.has(coinType)) continue; // redundant with the survival filter above, but keeps the caller's decision authoritative
+    a.priceRef ??= pricePointOfRun(db, entityId, oldRun.id, coinType);
     const lines = reversalLinesForCoin(coinType, a.net, a.impair, a.reverse, a.priceRef);
     if (lines.length === 0) continue; // surviving lots' shares net to zero → nothing to reverse
     const old = oldJeByCoin.get(coinType);
@@ -277,7 +280,8 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
     policySetVersion: ctx.doc.policySetVersion, accountingStandard: ctx.doc.accountingStandard,
     reversalOfRunId: ctx.latest?.id ?? null,
   });
-  // Lot-level reversal decision (Task 13): map each of the OLD run's valued lots to its coin
+  // Lot-level reversal decision (Task 13): map each of the OLD run's valued lots (on the cost
+  // bases also those a move took a share of it to) to its coin
   // VIA THE CURRENT FOLD. foldAllRemainingLots drops fully-disposed lots (qty 0), so a coin
   // lands in reverseCoins iff at least one lot it was valued for still survives. A re-acquired
   // fresh lot shares the coinType but is NOT among the old run's valued lots, so it can never
@@ -286,7 +290,7 @@ function computeRunInTxn(db: Db, ctx: RevaluationContext): ComputedRun {
   const reverseCoins = new Set<string>();
   const soldOut: string[] = []; // not reversed; on GAAP_FV not superseded either (on the cost bases they are, with their release)
   if (ctx.latest) {
-    for (const lotId of valuedLotIdsOfRun(db, ctx.entityId, ctx.latest.id)) {
+    for (const lotId of valuedLotIdsOfRun(db, ctx.entityId, ctx.latest.id, ctx.periodId)) {
       const coin = coinByRemainingLot.get(lotId);
       if (coin !== undefined) reverseCoins.add(coin); else soldOut.push(lotId);
     }

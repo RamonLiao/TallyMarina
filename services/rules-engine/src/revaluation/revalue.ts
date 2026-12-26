@@ -36,7 +36,8 @@ function draft(
 
 // 減損軌：上次估值後少掉的數量帶走其減損份額（takenShare），其餘留在剩餘數量上；無 valuation 或 qtyAtLastValuation 為 0 → 全額。
 // api 的 fold 已逐筆扣除處分帶走的減損與數量（兩者同步），所以處分後 qtyAtLast 仍等於剩餘數量，這裡不再重複扣；
-// 估值後又有數量轉入同一批次時剩餘較多，減損仍全額留在該批次。
+// 自有錢包轉帳轉入已估值的批次時，fold 會把 qtyAtLast 重設為轉入後的數量並加上帶來的減損，所以兩者仍相等。
+// 剩餘多於 qtyAtLast 時沒有數量離開，減損全額留在該批次。
 // carrying 與 cap2 共用同一計算，確保兩者始終一致（mutation-check：移除此比例會同時使 carrying 與雙上限失真）。
 function attributedImpairment(lot: PositionLot, v: ValuationState | undefined): bigint {
   const cumImpair = BigInt(v?.cumulativeImpairmentMinor ?? '0');

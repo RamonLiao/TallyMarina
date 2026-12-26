@@ -8,7 +8,7 @@ import { describe, it, expect } from 'vitest';
 import { answer, C, SUI } from '../helpers/month.js';
 import { BASES, Company, ok, POLICY, sale, transfer, UNIT, USDC, WALLET_B, type Basis } from '../helpers/valuationCompany.js';
 import { foldAllRemainingLots } from '../../src/store/lotMovementStore.js';
-import { insertValuation, latestRun, pnlBuckets } from '../../src/store/revaluationStore.js';
+import { insertValuation, latestRun, pnlBuckets, valuedLotIdsOfRun } from '../../src/store/revaluationStore.js';
 import { buildRollForward } from '../../src/reports/rollForward.js';
 
 const A = '0xw';
@@ -337,5 +337,212 @@ describe('around the move', () => {
     await co.revalue('2026-05', 300); // 0.2 and 0.3 of a coin at 300
     expect(carried(co)).toEqual([60n, 90n]);
     agree(co, 150n);
+  });
+});
+
+/**
+ * §5.4 item 4, §5.7: running the month again takes back what the month's last run booked, for the units still held. A move
+ * has spread that over two lots, so both must be asked; what is missed stays in the ledger and is booked a second time.
+ */
+describe('running the month again after a move', () => {
+  const COST_BASES = ['IFRS_COST', 'GAAP_COST'] as const;
+  type Entry = { idempotencyKey: string; reversalOf: string | null; lines: Array<{ account: string; side: string; amountMinor: string; priceRef: string | null }> };
+  const entries = (co: Company, prefix: string): Entry[] =>
+    (co.db.prepare('SELECT je_json AS j FROM journal_entries WHERE entity_id = ? ORDER BY rowid').all(C) as Array<{ j: string }>)
+      .map((r) => JSON.parse(r.j) as Entry).filter((e) => e.idempotencyKey.startsWith(prefix));
+  const bases = (co: Company) => co.lots().map((l) => l.base / UNIT);
+
+  it.each(COST_BASES)('%s: both shares of the write-down are taken back, and booked again', async (basis) => {
+    const co = await mayAt(9, basis);
+    await co.revalue('2026-06', 8);
+    agree(co, 800n);
+    await co.move('2026-06', 30);
+    agree(co, 800n);
+    expect(bases(co)).toEqual([70n, 30n]);
+    await co.revalue('2026-06', 8);
+    agree(co, 800n);
+    expect(carried(co)).toEqual([560n, 240n]);
+    expect(bases(co)).toEqual([70n, 30n]);
+    expect(co.ledger('ImpairmentLoss', undefined, '2026-06')).toBe(100n);
+  });
+
+  it.each(COST_BASES)('%s: the whole lot moved, so that only the receiving lot holds the write-down', async (basis) => {
+    const co = await mayAt(9, basis);
+    await co.revalue('2026-06', 8);
+    const first = latestRun(co.db, C, '2026-06')!;
+    const [booked] = entries(co, `reval:${C}:2026-06:`);
+    await co.move('2026-06', 100);
+    agree(co, 800n);
+    await co.revalue('2026-06', 8);
+    agree(co, 800n);
+    expect(co.lots()).toEqual([lot(100, 1000, 800, 100)]);
+    // Its rows have no price of their own: the entry still names the one the run was valued at.
+    const [reversal, ...more] = entries(co, 'reval-rev:');
+    expect(more).toEqual([]);
+    expect(reversal).toMatchObject({ idempotencyKey: `reval-rev:${first.id}:${SUI}`, reversalOf: booked!.idempotencyKey });
+    expect(booked!.lines[0]!.priceRef).toBeTruthy();
+    expect(reversal!.lines.map((l) => [l.account, l.side, l.amountMinor, l.priceRef])).toEqual([
+      ['ImpairmentLoss', 'CREDIT', '100', booked!.lines[0]!.priceRef], ['DigitalAssets', 'DEBIT', '100', booked!.lines[0]!.priceRef],
+    ]);
+  });
+
+  // The second wallet's lot was written down by 5 itself, 20 arrived and 10 were sold: 15 are left to take back, and 75.
+  it.each(COST_BASES)('%s: a sale from the receiving lot takes from what arrived as well', async (basis) => {
+    const co = await mayAt(9, basis);
+    await co.move('2026-06', 5);
+    await co.revalue('2026-06', 8);
+    agree(co, 800n);
+    await co.move('2026-06', 20);
+    agree(co, 800n);
+    await co.sell('2026-06', 10, WALLET_B);
+    agree(co, 720n);
+    await co.revalue('2026-06', 8);
+    agree(co, 720n);
+    expect(co.lots()).toEqual([lot(75, 750, 600, 75), lot(15, 150, 120, 15)]);
+    expect(entries(co, 'reval-rev:').map((e) => e.lines.map((l) => [l.account, l.amountMinor]))).toEqual([[['ImpairmentLoss', '90'], ['DigitalAssets', '90']]]);
+  });
+
+  // May's loss and June's gain cancel out and are kept in one group; July's own is the other. Only July's goes.
+  it('IFRS: written down and back in locked months, valued, moved and valued again', async () => {
+    const co = await mayAt(8);
+    await co.revalue('2026-06', 10);
+    agree(co, 1000n);
+    co.lock('2026-06');
+    await co.revalue('2026-07', 9);
+    agree(co, 900n);
+    await co.move('2026-07', 30);
+    agree(co, 900n);
+    expect(bases(co)).toEqual([70n, 30n]);
+    await co.revalue('2026-07', 9);
+    agree(co, 900n);
+    expect(co.lots()).toEqual([lot(70, 700, 630, 70), lot(30, 300, 270, 30)]);
+    expect(co.ledger('ImpairmentLoss', undefined, '2026-07')).toBe(100n);
+  });
+
+  // At 10 the new run writes nothing (US GAAP writes nothing back), so what May left on the lot must say how many units it is on.
+  it('the earlier months’ rows carry the base alone once the month’s own are gone', async () => {
+    const co = await Company.open('GAAP_COST');
+    await co.opening(100, 1000);
+    await co.move('2026-05', 30);
+    await co.revalue('2026-05', 10);
+    agree(co, 1000n);
+    const may = latestRun(co.db, C, '2026-05')!;
+    insertValuation(co.db, {
+      entityId: C, lotId: foldAllRemainingLots(co.db, C)[1]!.lotId, periodId: '2026-05', runId: may.id, seq: may.seq, basis: 'GAAP_COST',
+      qtyMinor: String(30n * UNIT), priorCarryingMinor: '300', currentValueMinor: '299', deltaMinor: '-1', pricePointId: null, jeId: null,
+      reason: 'IMPAIR', policySetVersion: may.policySetVersion, supersededBy: null,
+    });
+    co.lock('2026-05');
+    await co.revalue('2026-06', 9);
+    expect(carried(co)).toEqual([630n, 270n]);
+    agree(co, 901n, -1n);
+    await co.move('2026-06', 20);
+    agree(co, 901n, -1n);
+    await co.revalue('2026-06', 10);
+    expect(co.lots()).toEqual([lot(50, 500, 500, 0), lot(50, 500, 499, 50)]); // the first has no write-down left
+    agree(co, 1000n, -1n);
+    await co.sell('2026-06', 40, WALLET_B);
+    expect(co.lots()[1]).toMatchObject({ units: 10n * UNIT, base: 10n * UNIT });
+    agree(co, 600n, -1n);
+  });
+
+  // The gain is taken back whole from the lot it was booked on; the release and what arrived stay, and the new run starts there.
+  it('fair value: the two lots come to the new value, and the roll-forward says so', async () => {
+    const co = await mayAt(10, 'GAAP_FV');
+    await co.revalue('2026-06', 12);
+    agree(co, 1200n);
+    await co.move('2026-06', 30);
+    agree(co, 1200n);
+    await co.revalue('2026-06', 11);
+    expect(carried(co)).toEqual([770n, 330n]);
+    agree(co, 1100n);
+    expect(co.ledger('UnrealizedGainCryptoPnL') + co.ledger('UnrealizedLossCryptoPnL')).toBe(-100n); // a credit
+    co.lock('2026-06');
+    const { rows, identitiesOk } = buildRollForward(co.db, C, '2026-06');
+    expect(identitiesOk).toBe(true);
+    expect(rows.find((r) => r.coinType === SUI)).toMatchObject({ identityOk: true, gainsMinor: '130', lossesMinor: '30', closingFvMinor: '1100' });
+  });
+
+  it('fair value: the whole lot moved, so that nothing the run valued is held any more', async () => {
+    const co = await mayAt(10, 'GAAP_FV');
+    await co.revalue('2026-06', 12);
+    await co.move('2026-06', 100);
+    agree(co, 1200n);
+    await co.revalue('2026-06', 11);
+    agree(co, 1100n);
+    expect(carried(co)).toEqual([1100n]);
+    expect(entries(co, 'reval-rev:')).toEqual([]);
+  });
+
+  it('fair value: in the month it is taken up, the transition is booked once and never reclassified', async () => {
+    const co = await Company.open('GAAP_FV');
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 9);
+    agree(co, 900n);
+    await co.move('2026-05', 30);
+    agree(co, 900n);
+    await co.revalue('2026-05', 9);
+    agree(co, 900n);
+    expect(entries(co, 'reval-open:')).toHaveLength(1);
+    expect(entries(co, 'reval')).toHaveLength(1);
+    expect(co.ledger('RetainedEarnings')).toBe(100n); // a debit
+    const ids = foldAllRemainingLots(co.db, C).map((l) => l.lotId);
+    expect(ids.map((id) => pnlBuckets(co.db, C, ids)[id])).toEqual(['0', '0']);
+    await co.sell('2026-05', 30, WALLET_B);
+    agree(co, 630n);
+    for (const account of ['UnrealizedLossCryptoPnL', 'UnrealizedGainCryptoPnL']) expect(co.ledger(account), account).toBe(0n);
+    expect(entries(co, '').flatMap((e) => e.lines).filter((l) => l.account.startsWith('Unrealized'))).toEqual([]);
+  });
+
+  it.each([
+    ['a move', (co: Company) => co.queueMove('2026-05', 50), [400n, 400n]],
+    ['a gas fee', (co: Company) => co.queueGas('2026-05', 10, 10), [720n]],
+  ] as const)('after a change of standard within the month, %s waits for the run and then posts', async (_, queue, left) => {
+    const co = await Company.open();
+    await co.opening(100, 1000);
+    await co.revalue('2026-05', 8);
+    agree(co, 800n);
+    await ok(co.policy(POLICY.GAAP_FV!));
+    co.basis = 'GAAP_FV';
+    const id = await queue(co);
+    const before = co.books();
+    const r = await co.c.runRules('2026-05');
+    expect(answer(r)).toEqual([409, 'REVAL_STALE']);
+    expect((r.json() as { error: { message: string } }).error.message).toContain('run the revaluation of 2026-05 again');
+    expect(co.books()).toEqual(before);
+
+    await co.revalue('2026-05', 8);
+    agree(co, 800n);
+    await ok(co.c.runRules('2026-05'));
+    expect(co.status(id)).toBe('POSTED');
+    expect(carried(co)).toEqual(left);
+    agree(co, left.reduce((s, c) => s + c, 0n));
+  });
+
+  // Units moved in June carry May's write-down under May's run: out of the one lot, into the other. Where May held both, the
+  // two would cancel out if both were counted; where the second is new, only what left would be.
+  it.each(COST_BASES.flatMap((basis) => [[basis, 'there in May already', 30], [basis, 'new', 0]] as const))(
+    '%s: an earlier month’s preview knows nothing of a later move into a lot that was %s', async (basis, _, inMay) => {
+      const co = await Company.open(basis);
+      await co.opening(100, 1000);
+      if (inMay > 0) await co.move('2026-05', inMay);
+      await co.revalue('2026-05', 9);
+      agree(co, 900n);
+      co.lock('2026-05');
+      const preview = async () => (await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/revaluation/preview?periodId=2026-05` }))).json() as { journalDraft: unknown[] };
+      const before = await preview();
+      expect(before.journalDraft).toContainEqual({ account: 'ImpairmentLoss', side: 'CREDIT', amountMinor: '100' });
+      await co.move('2026-06', 20);
+      agree(co, 900n);
+      expect(await preview()).toEqual(before);
+    });
+
+  it('a lot counts among those a run valued from the month its share arrived in', async () => {
+    const co = await mayAt(9);
+    const may = latestRun(co.db, C, '2026-05')!;
+    await co.move('2026-06', 30);
+    const ids = foldAllRemainingLots(co.db, C).map((l) => l.lotId);
+    expect(valuedLotIdsOfRun(co.db, C, may.id, '2026-05')).toEqual([ids[0]]);
+    expect(valuedLotIdsOfRun(co.db, C, may.id, '2026-06').sort()).toEqual([...ids].sort());
   });
 });

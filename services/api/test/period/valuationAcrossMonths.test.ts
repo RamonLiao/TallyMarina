@@ -256,9 +256,10 @@ describe('a revalued lot takes its valuation to the other wallet', () => {
     expect(co.db.prepare("SELECT delta_minor AS d FROM lot_valuation WHERE entity_id = ? AND reason = 'TRANSFER_IN' ORDER BY rowid").all(C))
       .toEqual([{ d: '-100' }, { d: '100' }]);
     expect(co.lots().map((l) => l.base / UNIT)).toEqual([50n, 50n]); // both rows speak for the same fifty units
-    co.lock('2026-06');
-    await co.revalue('2026-07', 9);
+    await co.revalue('2026-06', 9); // June's 200 back up is taken back from both lots, and 100 booked instead
     agree(co, 900n);
+    expect(co.lots()).toEqual(Array(2).fill({ units: 50n * UNIT, cost: 500n, carrying: 450n, base: 50n * UNIT }));
+    expect(co.ledger('ImpairmentReversalGain', undefined, '2026-06')).toBe(-100n);
   });
 
   it('fair value: moves as well when its valuations cancel out', async () => {
@@ -343,10 +344,9 @@ describe('the write asks again whether a lot was revalued', () => {
       }
       whole(co, at);
       expect(co.ledger('DigitalAssets', SUI), at).toBe(800n);
-      co.lock('2026-05');
-      await co.revalue('2026-06', 7);
-      expect(co.ledger('DigitalAssets', SUI)).toBe(700n);
-      expect(co.lots()[0]!.carrying).toBe(700n);
+      await co.revalue('2026-05', 7);
+      expect(co.ledger('DigitalAssets', SUI), at).toBe(700n);
+      expect(co.lots().map((l) => [l.units, l.cost, l.carrying]), at).toEqual([[100n * UNIT, 1000n, 700n]]);
     }
     expect(landings).toBeGreaterThan(0);
   });
