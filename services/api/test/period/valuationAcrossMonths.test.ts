@@ -223,45 +223,45 @@ describe('nothing is lost or created by rounding', () => {
   }
 });
 
-describe('a revalued lot stays in its wallet until its valuation can move with it', () => {
-  const REASON = 'REVALUED_LOT_NON_SWAP_DISPOSAL';
+describe('a revalued lot takes its valuation to the other wallet', () => {
   const agree = (co: Company, amount: bigint) => {
     expect(co.ledger('DigitalAssets', SUI)).toBe(amount);
     expect(co.lots().reduce((s, l) => s + l.carrying, 0n)).toBe(amount);
   };
 
-  it.each(BASES)('%s: the move is refused, blocks the close and changes nothing; the loss is booked once', async (basis) => {
+  it.each(BASES)('%s: the move posts and does not block the close; the loss is booked once', async (basis) => {
     const co = await Company.open(basis);
     await co.opening(100, 1000);
     await co.revalue('2026-05', 8);
     co.lock('2026-05');
-    const id = await co.queueMove('2026-06', 100);
-    const before = co.books();
-    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 1 });
-    expect(co.books()).toEqual(before);
-    const { exceptions } = (await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/exceptions?periodId=2026-06` }))).json() as { exceptions: Array<Record<string, unknown>> };
-    expect(exceptions).toEqual([expect.objectContaining({ category: 'RULES_FAILED', eventId: id, reason: REASON })]);
+    await co.move('2026-06', 100);
+    agree(co, 800n);
+    expect(await co.reasons('2026-06')).toEqual([]);
     await co.priceMonthEnd('2026-06', 8);
     await ok(co.c.revalue('2026-06'), 201);
     agree(co, 800n);
-    expect(answer(await co.c.lock('2026-06'))).toEqual([409, 'LIGHTS_NOT_GREEN']);
+    expect(co.ledger('ImpairmentLoss', undefined, '2026-06') + co.ledger('UnrealizedLossCryptoPnL', undefined, '2026-06')).toBe(0n);
+    expect((await co.c.light('2026-06', 'classification')).status).toBe('green');
   });
 
-  // Written down in May and back up in June: the two add up to nothing, and running June again would bring May's back.
-  it('is refused as well when its valuations cancel out', async () => {
+  // Written down in May and back up in June: the two add up to nothing, but each is of its own month and moves as such.
+  it('moves as well when its valuations cancel out', async () => {
     const co = await Company.open();
     await co.opening(100, 1000);
     await co.revalue('2026-05', 8);
     co.lock('2026-05');
     await co.revalue('2026-06', 10);
-    const id = await co.queueMove('2026-06', 50);
-    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ skipped: 1 });
-    expect(co.status(id)).toBe('AUTO');
-    await co.revalue('2026-06', 9);
+    await co.move('2026-06', 50);
+    agree(co, 1000n);
+    expect(co.db.prepare("SELECT delta_minor AS d FROM lot_valuation WHERE entity_id = ? AND reason = 'TRANSFER_IN' ORDER BY rowid").all(C))
+      .toEqual([{ d: '-100' }, { d: '100' }]);
+    expect(co.lots().map((l) => l.base / UNIT)).toEqual([50n, 50n]); // both rows speak for the same fifty units
+    co.lock('2026-06');
+    await co.revalue('2026-07', 9);
     agree(co, 900n);
   });
 
-  it('fair value: is refused as well when its valuations cancel out', async () => {
+  it('fair value: moves as well when its valuations cancel out', async () => {
     const co = await Company.open('GAAP_FV');
     await co.opening(100, 1000);
     await co.revalue('2026-05', 9); // the one-time opening adjustment falls on this lot
@@ -272,27 +272,27 @@ describe('a revalued lot stays in its wallet until its valuation can move with i
     await co.revalue('2026-06', 10); // -200 in May, +200 in June
     const id = await co.queueMove('2026-06', 100);
     const [lot] = lotsForEvent(co.db, getEvent(co.db, id)!);
-    expect(lot).toMatchObject({ valued: true });
-    expect(lot).not.toHaveProperty('valuationDeltaMinor'); // nothing else on the lot says so
-    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 1 });
-    expect(await co.reasons('2026-06')).toEqual([[id, REASON]]);
+    expect(lot).not.toHaveProperty('valuationDeltaMinor');
+    await ok(co.c.runRules('2026-06'));
+    expect(co.status(id)).toBe('POSTED');
     agree(co, 1000n);
+    await co.revalue('2026-06', 9);
+    agree(co, 900n);
   });
 
-  it('a second move into a lot valued in May is refused in June, and June can still be revalued', async () => {
+  it('a second move into a lot valued in May posts in June, and what it brought can be sold and revalued', async () => {
     const co = await Company.open();
     await co.opening(100, 1000);
     await co.move('2026-05', 40);
     await co.revalue('2026-05', 8);
     co.lock('2026-05');
     const move = await co.queueMove('2026-06', 20);
-    const sale = await co.queueSale('2026-06', 50, WALLET_B); // the other wallet has only its 40
-    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 2 });
-    const reasons = (await ok(co.app.inject({ method: 'GET', url: `/entities/${C}/exceptions?periodId=2026-06` }))).json() as { exceptions: Array<{ eventId: string; reason: string }> };
-    expect(new Map(reasons.exceptions.map((e) => [e.eventId, e.reason]))).toEqual(new Map([[move, REASON], [sale, 'INSUFFICIENT_LOT']]));
-    await co.priceMonthEnd('2026-06', 8);
-    await ok(co.c.revalue('2026-06'), 201);
-    agree(co, 800n);
+    const sale = await co.queueSale('2026-06', 50, WALLET_B); // its 40 would not do
+    await ok(co.c.runRules('2026-06'));
+    expect([co.status(move), co.status(sale)]).toEqual(['POSTED', 'POSTED']);
+    agree(co, 400n);
+    await co.revalue('2026-06', 7);
+    agree(co, 350n);
   });
 
   it('what the second wallet does hold can be sold, and June revalued', async () => {
@@ -312,8 +312,13 @@ describe('a revalued lot stays in its wallet until its valuation can move with i
 });
 
 describe('the write asks again whether a lot was revalued', () => {
-  // The engine's refusal is decided on lots read before the transaction; the last landing below is after that.
-  it.each(BASES)('%s: a revaluation that lands before any of the transactions of a run still stops the move', async (basis) => {
+  // The move is computed on lots read before the transaction. A revaluation landing in between either is in what it is
+  // written from, or leaves it for the next run: written from the older lots, the units would arrive at raw cost.
+  const whole = (co: Company, at: string) => {
+    expect(co.lots().map((l) => [l.units, l.cost, l.carrying]), at).toEqual([[100n * UNIT, 1000n, 800n]]);
+    if (co.basis !== 'GAAP_FV') expect(co.lots()[0]!.base, at).toBe(100n * UNIT);
+  };
+  it.each(BASES)('%s: a move waits for lots as they are, wherever in a run a revaluation lands', async (basis) => {
     let landings = 0;
     for (let nth = 1; ; nth++) {
       const co = await Company.open(basis);
@@ -325,11 +330,21 @@ describe('the write asks again whether a lot was revalued', () => {
       vi.restoreAllMocks();
       if (!race.landed) { expect(co.status(id)).toBe('POSTED'); break; } // past the last one: nothing was in the way
       landings += 1;
-      expect(r.json(), `before transaction ${nth}`).toMatchObject({ posted: 0, skipped: 1 });
-      expect(co.status(id)).toBe('AUTO');
-      expect(await co.reasons('2026-05')).toEqual([[id, 'REVALUED_LOT_NON_SWAP_DISPOSAL']]);
-      expect(co.lots()).toHaveLength(1);
-      await co.revalue('2026-05', 7);
+      const at = `before transaction ${nth}`;
+      if (co.status(id) !== 'POSTED') {
+        expect(r.json(), at).toMatchObject({ posted: 0, skipped: 1 });
+        expect(co.status(id), at).toBe('AUTO');
+        whole(co, at);
+        // Not a refusal: the queue gives this to every waiting event that posts without an entry, and did before this rule.
+        expect(await co.reasons('2026-05'), at).toEqual([[id, 'NO_JOURNAL_ENTRIES']]);
+        await ok(co.c.runRules('2026-05'));
+        expect(co.status(id), at).toBe('POSTED');
+        expect(await co.reasons('2026-05'), at).toEqual([]);
+      }
+      whole(co, at);
+      expect(co.ledger('DigitalAssets', SUI), at).toBe(800n);
+      co.lock('2026-05');
+      await co.revalue('2026-06', 7);
       expect(co.ledger('DigitalAssets', SUI)).toBe(700n);
       expect(co.lots()[0]!.carrying).toBe(700n);
     }
@@ -337,7 +352,7 @@ describe('the write asks again whether a lot was revalued', () => {
   });
 });
 
-describe('a revalued lot takes no new units', () => {
+describe('a revalued lot takes no new units except from a move', () => {
   const REASON = 'ARRIVAL_INTO_REVALUED_LOT';
   const agree = (co: Company) => expect(co.lots().reduce((s, l) => s + l.carrying, 0n)).toBe(co.ledger('DigitalAssets', SUI));
   const TEN = String(10n * UNIT);
@@ -388,7 +403,7 @@ describe('a revalued lot takes no new units', () => {
     expect((await co.c.light(month, 'classification')).status).toBe('red'); // the refused event blocks the close
   });
 
-  it('a move from a lot that was never written down into one that was', async () => {
+  it('but those of a move, from a lot that was never written down into one that was', async () => {
     const co = await Company.open();
     for (const m of ['2026-05', '2026-06']) await ok(co.c.post('prices', { coinType: USDC, asOf: `${m}-10`, price: '1.00' }), 201);
     const move = (q: string) => ({ ...transfer(1), quantityMinor: q });
@@ -402,11 +417,11 @@ describe('a revalued lot takes no new units', () => {
     co.lock('2026-05');
 
     const id = await co.queue(co.at('2026-06'), move('100000000'));
-    const before = co.books();
-    expect((await ok(co.c.runRules('2026-06'))).json()).toMatchObject({ posted: 0, skipped: 1 });
-    expect(co.books()).toEqual(before);
-    expect(await co.reasons('2026-06')).toEqual([[id, REASON]]);
-    const sold = await co.queue(co.at('2026-06'), sell('150000000'));
+    await ok(co.c.runRules('2026-06'));
+    expect(co.status(id)).toBe('POSTED');
+    expect(co.lots()[1]).toMatchObject({ units: 300000000n, base: 300000000n }); // it brought no write-down, but units
+    agree(co);
+    const sold = await co.queue(co.at('2026-06'), sell('250000000')); // more than it was valued on
     await ok(co.c.runRules('2026-06'));
     expect(co.status(sold)).toBe('POSTED');
     agree(co);

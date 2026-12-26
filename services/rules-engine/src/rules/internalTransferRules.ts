@@ -14,15 +14,8 @@ export const internalTransferStrategy: EventStrategy = {
     const dest = event.counterparty!;
     const r = allocateFifo(ctx.input.lots, event.coinType, event.wallet, event.quantityMinor);
     if (!r.ok) return { phase: 7, code: 'INSUFFICIENT_LOT', detail: { available: r.availableQtyMinor } };
-    // Fail-closed, as in paymentRules: the new lot starts at raw cost, so the valuation booked on a revalued lot would
-    // be dropped by the move and booked a second time by the next revaluation.
-    const valued = r.consumed.filter((c) => ctx.input.lots.find((l) => l.lotId === c.lotId)?.valued);
-    if (valued.length > 0) {
-      return {
-        phase: 7, code: 'REVALUED_LOT_NON_SWAP_DISPOSAL',
-        detail: { lotIds: valued.map((c) => c.lotId), reason: 'revalued/impaired lots cannot be moved between own wallets: the valuation cannot move with them in this slice' },
-      };
-    }
+    // Movements and entry are at raw cost, valued lot or not: the valuation follows the units in the lot's valuation rows
+    // (the caller's), and every valuation entry is on DigitalAssets, whichever wallet the units are in.
     ctx.carry.carryingMinor = r.totalCarryingMinor;
     const moves = r.consumed.flatMap((c) => ([
       { lotId: c.lotId, coinType: event.coinType, wallet: event.wallet, deltaQtyMinor: negMinor(c.qtyMinor), deltaCostMinor: negMinor(c.costMinor) },

@@ -352,14 +352,14 @@ CREATE TABLE IF NOT EXISTS lot_valuation (
   prior_carrying_minor TEXT NOT NULL,
   current_value_minor TEXT NOT NULL,
   delta_minor         TEXT NOT NULL,
-  -- DISPOSAL_RELEASE only: the P&L-booked share of delta_minor being released (negative,
-  -- equals the JE's UNREALIZED_*_RECLASS amount negated). NULL on every other reason, and on
+  -- DISPOSAL_RELEASE: the P&L-booked share of delta_minor being released (negative,
+  -- equals the JE's UNREALIZED_*_RECLASS amount negated). TRANSFER_IN: the same with the opposite sign. NULL on every other reason, and on
   -- legacy release rows written before this column existed (read path falls back to a
   -- proportional attribution for those).
   pnl_delta_minor     TEXT,
   price_point_id      TEXT REFERENCES price_points(id),
   je_id               TEXT REFERENCES journal_entries(id),
-  reason              TEXT NOT NULL,             -- REVALUE | IMPAIR | REVERSE | OPENING_FV | DISPOSAL_RELEASE
+  reason              TEXT NOT NULL,             -- REVALUE | IMPAIR | REVERSE | OPENING_FV | DISPOSAL_RELEASE | TRANSFER_IN
   policy_set_version  TEXT NOT NULL,
   superseded_by        TEXT REFERENCES revaluation_run(id),
   created_at          TEXT NOT NULL

@@ -250,19 +250,26 @@ describe('non-swap disposal of a valued lot', () => {
     expect(lines(out)).toEqual([...THREE, ['DISPOSAL_LOSS_RECLASS', 'DEBIT', '100'], ['UNREALIZED_LOSS_RECLASS', 'CREDIT', '100']]);
   });
 
-  it.each([[true, false], [undefined, true]])('a move between own wallets out of a lot with valued=%s posts: %s', (valued, posts) => {
-    const lot: PositionLot = {
-      lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA', remainingQtyMinor: '100', costMinor: '100000', valued,
+  // The valuation moves in the lots' own rows, which are the caller's; the engine moves cost, valued lot or not.
+  it.each([
+    ['an impairment', { valuationImpairMinor: '10000' }],
+    ['a fair-value change', { valuationDeltaMinor: '-10000', valuationPnlDeltaMinor: '-6000' }],
+  ])('a move between own wallets out of a lot with %s is what it is out of one without', (_name, valuation) => {
+    const moved = (over: Partial<PositionLot>) => {
+      const input = paymentInput({
+        lotId: 'LOT1', seq: 1, coinType: '0x2::sui::SUI', wallet: '0xA', remainingQtyMinor: '100', costMinor: '100000', ...over,
+      });
+      return evaluate({
+        ...input,
+        event: { ...input.event, eventType: 'INTERNAL_TRANSFER', economicPurpose: 'INTERNAL_TRANSFER', counterparty: '0xB', quantityMinor: '30' },
+        coaMapping: { resolve: ({ leg }) => leg.replace('WALLET:', 'ASSET-') }, // two accounts, so that there is an entry
+      });
     };
-    const input = paymentInput(lot);
-    const out = evaluate({
-      ...input,
-      event: { ...input.event, eventType: 'INTERNAL_TRANSFER', economicPurpose: 'INTERNAL_TRANSFER', counterparty: '0xB' },
-      coaMapping: { resolve: () => 'ASSET-SUI' },
-    });
-    expect(out.decision === 'POSTABLE').toBe(posts);
-    expect(out.lotMovements).toHaveLength(posts ? 2 : 0);
-    expect(out.exceptions.map((e) => e.code)).toEqual(posts ? [] : ['REVALUED_LOT_NON_SWAP_DISPOSAL']);
+    const out = moved(valuation);
+    expect(out.decision).toBe('POSTABLE');
+    expect(out.lotMovements.map((m) => [m.lotId, m.deltaQtyMinor, m.deltaCostMinor])).toEqual([['LOT1', '-30', '-30000'], ['LOT1@0xB', '30', '30000']]);
+    expect(lines(out)).toEqual([['TRANSFER_IN', 'DEBIT', '30000'], ['TRANSFER_OUT', 'CREDIT', '30000']]);
+    expect(out).toEqual(moved({}));
   });
 
   it('payment consuming a never-valued lot still posts (regression lock)', () => {

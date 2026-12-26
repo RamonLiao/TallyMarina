@@ -38,7 +38,8 @@ interface LvRow { period: string; reason: string; delta: bigint }
 const sum = <T>(xs: T[], f: (x: T) => bigint): bigint => xs.reduce((s, x) => s + f(x), 0n);
 
 // memo §5 whitelist: only these valuation reasons are unrealized remeasurement and fold into a
-// period's gains/losses. DISPOSAL_RELEASE is excluded separately (realized disposal P&L). Any
+// period's gains/losses. DISPOSAL_RELEASE is excluded separately (realized disposal P&L), and
+// TRANSFER_IN (units and value that came from another own lot). Any
 // other reason is unaccounted-for by the formula — see computeRow's fail-loud throw below.
 const GAINS_FOLD_REASONS = new Set(['REVALUE', 'IMPAIR', 'REVERSE', 'OPENING_FV']);
 
@@ -99,16 +100,19 @@ function computeRow(db: Db, entityId: string, from: string, to: string, coinType
     + sum(valsLive.filter((v) => upTo(v.period)), (v) => v.delta);
 
   const mvInP = movements.filter((m) => inP(m.period));
-  // additionsCost includes OPENING_LOT in its own period (Choice X — memo Finding 2): no
+  // additions include OPENING_LOT in its own period (Choice X — memo Finding 2): no
   // special-casing by event/reason here, purely period-boundary + sign of delta_cost.
-  const additionsCost = sum(mvInP.filter((m) => m.deltaCost > 0n), (m) => m.deltaCost);
+  // A move between own wallets is out of one lot and into another: what its release adds to disposals, its TRANSFER_IN adds
+  // here, so that both sides are at carrying and cancel out (design 1c-B2 §5.6).
+  const additions = sum(mvInP.filter((m) => m.deltaCost > 0n), (m) => m.deltaCost)
+    + sum(valsLive.filter((v) => inP(v.period) && v.reason === 'TRANSFER_IN'), (v) => v.delta);
   const disposalsCost = -sum(mvInP.filter((m) => m.deltaCost < 0n), (m) => m.deltaCost);
 
   const releasesInP = valsLive.filter((v) => inP(v.period) && v.reason === 'DISPOSAL_RELEASE');
   const releaseRemoved = -sum(releasesInP, (v) => v.delta);
   const disposalsCarrying = disposalsCost + releaseRemoved;
 
-  // gains/losses (memo Deviation 2, §5): every LIVE non-release valuation delta in P (REVALUE,
+  // gains/losses (memo Deviation 2, §5): every LIVE valuation delta in P that is a remeasurement (REVALUE,
   // IMPAIR, REVERSE, seq-0 OPENING_FV) — realized disposal P&L never enters this row. Sign-split
   // is PER ROW, not on the net total (a period could in principle mix REVALUE-up on one lot with
   // REVALUE-down/IMPAIR on another).
@@ -122,11 +126,11 @@ function computeRow(db: Db, entityId: string, from: string, to: string, coinType
   let losses = 0n;
   for (const v of valsLive) {
     if (!inP(v.period)) continue;
-    if (v.reason === 'DISPOSAL_RELEASE') continue;
+    if (v.reason === 'DISPOSAL_RELEASE' || v.reason === 'TRANSFER_IN') continue;
     if (!GAINS_FOLD_REASONS.has(v.reason)) {
       throw new Error(
         `buildRollForward: unknown lot_valuation reason '${v.reason}' cannot fold into gains/losses `
-        + `(expected one of ${[...GAINS_FOLD_REASONS].join(', ')}, or DISPOSAL_RELEASE which is excluded)`,
+        + `(expected one of ${[...GAINS_FOLD_REASONS].join(', ')}, or DISPOSAL_RELEASE and TRANSFER_IN, which are excluded)`,
       );
     }
     if (v.delta > 0n) gains += v.delta;
@@ -141,7 +145,7 @@ function computeRow(db: Db, entityId: string, from: string, to: string, coinType
   return {
     coinType,
     openingFvMinor: openingFV.toString(),
-    additionsMinor: additionsCost.toString(),
+    additionsMinor: additions.toString(),
     disposalsMinor: disposalsCarrying.toString(),
     gainsMinor: gains.toString(),
     lossesMinor: losses.toString(),

@@ -10,8 +10,7 @@ export type ExceptionCode =
   | 'SCHEMA_INVALID' | 'ENTITY_BOUNDARY' | 'NOT_IMPLEMENTED_IN_SLICE'
   | 'SCOPE_UNKNOWN' | 'PRICE_MISSING' | 'FX_MISSING' | 'INSUFFICIENT_LOT'
   | 'MAPPING_MISSING' | 'JE_OUT_OF_BALANCE' | 'RULE_CONFLICT'
-  | 'IDEMPOTENT_REPLAY' | 'PERIOD_CLOSED' | 'INPUT_ERROR'
-  | 'REVALUED_LOT_NON_SWAP_DISPOSAL';
+  | 'IDEMPOTENT_REPLAY' | 'PERIOD_CLOSED' | 'INPUT_ERROR';
 
 export interface RuleException { phase: number; code: ExceptionCode; detail: unknown; }
 
@@ -94,8 +93,6 @@ export interface PositionLot {
   // 永不進 P&L）。處分重分類 line 必須只吃這個子集，不能吃整個 valuationDeltaMinor——否則會把
   // 從未入 P&L 的權益金額誤轉進 UnrealizedGainCryptoPnL/DisposalGain。缺省 = 0（無 P&L 份額可轉）。
   valuationPnlDeltaMinor?: string;
-  // 該 lot 有未被取代的估值列（即使累計恰為 0）。估值目前不能跟著批次搬移，故自有錢包間轉移據此拒絕。
-  valued?: boolean;
 }
 
 export interface Measurement {

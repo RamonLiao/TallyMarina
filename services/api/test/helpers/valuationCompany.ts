@@ -41,8 +41,8 @@ const gasFee = (units: number) => ({
 const payment = (units: number) => ({
   eventType: 'DIGITAL_ASSET_PAYMENT', economicPurpose: 'VENDOR_PAYMENT', quantityMinor: String(BigInt(units) * UNIT),
 });
-export const transfer = (units: number) => ({
-  eventType: 'INTERNAL_TRANSFER', economicPurpose: 'INTERNAL_TRANSFER', counterparty: WALLET_B, ownershipChange: false,
+export const transfer = (units: number, from = '0xw', to = WALLET_B) => ({
+  eventType: 'INTERNAL_TRANSFER', economicPurpose: 'INTERNAL_TRANSFER', wallet: from, counterparty: to, ownershipChange: false,
   quantityMinor: String(BigInt(units) * UNIT),
 });
 
@@ -136,8 +136,10 @@ export class Company {
     await this.c.price(`${month}-10`, cents(price));
     await this.post(month, this.at(month), payment(units));
   }
-  /** From the first wallet to the company's second one. */
-  move(month: string, units: number): Promise<void> { return this.post(month, this.at(month), transfer(units)); }
+  /** From the first wallet to the company's second one, unless said otherwise. */
+  move(month: string, units: number, from?: string, to?: string): Promise<void> {
+    return this.post(month, this.at(month), transfer(units, from, to));
+  }
   queueMove(month: string, units: number): Promise<string> { return this.queue(this.at(month), transfer(units)); }
   async priceMonthEnd(month: string, price: number): Promise<void> {
     await this.c.price(LAST_DAY[month]!, cents(price));

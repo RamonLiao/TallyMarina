@@ -52,7 +52,7 @@ import { buildRuleInput } from './buildRuleInput.js';
 import { lotsForEvent } from './lotsForEvent.js';
 import { valuedLotRefusal } from './valuedLots.js';
 import { eventDateOf, pricesForEvent } from './pricesForEvent.js';
-import type { PricePoint } from '../deps/rulesEngine.js';
+import type { LotMovement, PricePoint } from '../deps/rulesEngine.js';
 import { buildLotsDTO } from '../lots/dto.js';
 import { evaluate, buildMerkle, leafHash, inclusionProof, eventTypeSchema, takenShare, type JournalEntry } from '../deps/rulesEngine.js';
 import { buildSnapshot } from '../deps/snapshotSvc.js';
@@ -83,7 +83,7 @@ import { canonicalCoinType, CoinTypeError } from '../assets/normalize.js';
 import { insertPricePoint, latestPricesAt, listPriceHistory } from '../store/pricePointStore.js';
 import { previewRun, executeRun, basisOf } from '../revaluation/orchestrate.js';
 import {
-  RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis, carriedCoinBasis, latestRun, releaseImpairment, awaitsRerun,
+  RevaluationDataError, insertValuation, latestValuationForLot, activeGaapCoinBasis, carriedCoinBasis, latestRun, releaseImpairment, arriveImpairment, awaitsRerun,
 } from '../store/revaluationStore.js';
 
 const COIN_INFO_TIMEOUT_MS = 5000;
@@ -162,6 +162,14 @@ function assertValuationsCurrent(db: Db, ev: EventRow, periodId: string): void {
     throw new ApiError(409, 'REVAL_STALE',
       `the accounting standard changed after ${periodId} was revalued: run the revaluation of ${periodId} again, then post`);
   }
+}
+
+/** The lot a move between own wallets brings the units of `fromLotId` to, and what it holds now that they are in. */
+function receivingLot(db: Db, entityId: string, fromLotId: string, movements: LotMovement[]): { lotId: string; qtyAfterMinor: string } {
+  const into = movements.find((a) => !a.deltaQtyMinor.startsWith('-') && a.lotId === `${fromLotId}@${a.wallet}`);
+  const held = into && foldRemainingLots(db, entityId, into.wallet, into.coinType).find((l) => l.lotId === into.lotId);
+  if (!held) throw new Error(`run-rules: a move out of lot ${fromLotId} arrives in no lot`);
+  return { lotId: held.lotId, qtyAfterMinor: held.remainingQtyMinor };
 }
 
 function exceptionDTO(db: Db, entityId: string, periodId: string, lowConf: number) {
@@ -1027,9 +1035,10 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         assertActivePeriod(db, req.params.id, periodId, deps.auth.now());
         assertValuationsCurrent(db, ev, periodId);
         // The entry was computed on lots read before this transaction. When they have changed since (a revaluation came in
-        // between), nothing of it may be written: the release below follows the rows of now. The next run posts the event.
+        // between), nothing of it may be written: below, on the cost bases the release follows the rows of now, on fair
+        // value preLots. The next run posts the event; until then it only waits, and the exception queue has no refusal for it.
         const stale = JSON.stringify(lotsForEvent(db, ev, activePolicy.doc)) !== JSON.stringify(preLots);
-        // Skipped like any event that cannot post; the exception queue reports it as RULES_FAILED with the reason.
+        // The other two are skipped like any event that cannot post; the exception queue reports them as RULES_FAILED with the reason.
         refused = stale || isMisplacedOpeningLot(db, ev) || valuedLotRefusal(db, ev, output.lotMovements) !== null;
         if (refused) return;
         let anchorJeId: string | null = null;
@@ -1075,17 +1084,26 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         // with the lot's already-shrunk remaining cost (lot_movement is unchanged, D3). Skipped
         // for lots with no valuationDeltaMinor (never revalued). The cost tracks release the
         // write-down instead (design 1c §8.1).
+        // A move between own wallets disposes of nothing: what the source lot releases arrives in the receiving lot, in
+        // rows of the opposite sign (TRANSFER_IN, design 1c-B2 §5.3), so the two together are valued as before.
         const moved = (ev.finalEventType ?? rawEventTypeOf(ev.rawJson)) === 'INTERNAL_TRANSFER';
-        for (const m of moved ? [] : output.lotMovements) { // a move between own wallets disposes of nothing
+        for (const m of output.lotMovements) {
           if (!m.deltaQtyMinor.startsWith('-')) continue; // acquisition leg, not a disposal
           const preLot = preLots.find((l) => l.lotId === m.lotId);
           if (!preLot) continue;
+          const to = moved ? receivingLot(db, ev.entityId, m.lotId, output.lotMovements) : null;
           const takeQty = (-BigInt(m.deltaQtyMinor)).toString();
           if (basisOf(activePolicy.doc, m.coinType) !== 'GAAP_FV') {
-            releaseImpairment(db, {
+            const shares = releaseImpairment(db, {
               entityId: ev.entityId, lotId: m.lotId, periodId: ev.periodId!, eventId: ev.id, takeQtyMinor: takeQty,
               fromQtyMinor: preLot.remainingQtyMinor, jeId: anchorJeId, policySetVersion: activePolicy.doc.policySetVersion,
             });
+            if (to) {
+              arriveImpairment(db, {
+                entityId: ev.entityId, lotId: to.lotId, fromLotId: m.lotId, periodId: ev.periodId!, eventId: ev.id,
+                qtyAfterMinor: to.qtyAfterMinor, ...shares, jeId: anchorJeId, policySetVersion: activePolicy.doc.policySetVersion,
+              });
+            }
             continue;
           }
           if (preLot.valuationDeltaMinor === undefined) continue;
@@ -1116,7 +1134,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
           if (runSeq === undefined) {
             throw new Error(`run-rules: lot_valuation row ${latestVal.id} references orphan run_id ${latestVal.runId}`);
           }
-          insertValuation(db, {
+          const release: Parameters<typeof insertValuation>[1] = {
             entityId: ev.entityId, lotId: m.lotId, periodId: ev.periodId!,
             runId: latestVal.runId, seq: runSeq, basis: latestVal.basis,
             qtyMinor: takeQty,
@@ -1127,8 +1145,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
             pnlDeltaMinor: (-BigInt(takenPnl)).toString(),
             pricePointId: null, jeId: anchorJeId, reason: 'DISPOSAL_RELEASE',
             policySetVersion: activePolicy.doc.policySetVersion, supersededBy: null,
-          }, ev.id); // idSuffix: two separate disposal events draining the SAME lot under the
+          };
+          insertValuation(db, release, ev.id); // idSuffix: two separate disposal events draining the SAME lot under the
           // SAME still-current run/seq (no intervening revaluation) must not collide on id.
+          if (to) {
+            insertValuation(db, {
+              ...release, lotId: to.lotId, reason: 'TRANSFER_IN', qtyMinor: to.qtyAfterMinor,
+              priorCarryingMinor: '0', currentValueMinor: takenDelta, deltaMinor: takenDelta, pnlDeltaMinor: takenPnl,
+            }, ev.id);
+          }
         }
         // The amounts these explained have changed with the movements above (design 1c §8), so they are decided again.
         undecideReconDispositions(db, ev.entityId, periodId, output.lotMovements,

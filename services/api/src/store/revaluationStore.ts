@@ -27,12 +27,15 @@ export interface LotValuationRow {
 // NOTE: DISPOSAL_RELEASE is deliberately wider than rules-engine's LotValuationDraft.reason
 // union — the engine never emits it; Task 10 (disposal carry-out) writes it directly via
 // insertValuation. Its delta (the opposite sign of what it releases) folds into cumulativeDelta like any other row.
-const VALID_REASONS = new Set(['REVALUE', 'IMPAIR', 'REVERSE', 'OPENING_FV', 'DISPOSAL_RELEASE']);
+// TRANSFER_IN (design 1c-B2 §5.3) is written the same way, for the lot a move between own wallets brings units to: the
+// release of the source lot with the opposite sign, on the units the lot holds after the arrival.
+const VALID_REASONS = new Set(['REVALUE', 'IMPAIR', 'REVERSE', 'OPENING_FV', 'DISPOSAL_RELEASE', 'TRANSFER_IN']);
 
 // A lot's rows, oldest valuation first: by the month of the run, then its seq (run seqs restart every month), and what a
-// disposal released after what that run valued. A release belongs to the run it draws down, whatever month it is made in.
+// disposal released or a move brought in after what that run valued, in the order written (rowid: within one millisecond).
+// Either belongs to the run whose valuation it takes a share of, whatever month it is made in.
 const LOT_VALUATIONS = `SELECT lv.* FROM lot_valuation lv LEFT JOIN revaluation_run r ON r.id = lv.run_id`;
-const OLDEST_FIRST = `r.period_id, r.seq, lv.seq, lv.reason = 'DISPOSAL_RELEASE', lv.created_at`;
+const OLDEST_FIRST = `r.period_id, r.seq, lv.seq, lv.reason IN ('DISPOSAL_RELEASE', 'TRANSFER_IN'), lv.created_at, lv.rowid`;
 
 export class RevaluationDataError extends Error {
   code: 'VALUATION_CORRUPT' = 'VALUATION_CORRUPT';
@@ -81,7 +84,7 @@ export function latestRun(db: Db, entityId: string, periodId: string): Revaluati
 // BYTE-IDENTICAL to before this parameter existed (Task 6 call sites untouched).
 export function insertValuation(
   db: Db,
-  // pnlDeltaMinor is optional (defaults to NULL): only routes.ts' DISPOSAL_RELEASE writer sets
+  // pnlDeltaMinor is optional (defaults to NULL): only the DISPOSAL_RELEASE and TRANSFER_IN writers set
   // it; every run-scoped reason leaves it NULL and pre-existing call sites stay source-compatible.
   r: Omit<LotValuationRow, 'id' | 'createdAt' | 'pnlDeltaMinor'> & { pnlDeltaMinor?: string | null },
   idSuffix?: string,
@@ -118,7 +121,7 @@ function liveValuationsOfLot(db: Db, entityId: string, lotId: string): LotValuat
 /**
  * Cost tracks (design 1c §8.1): units leaving a lot take their share of its write-down, and of the quantity it was
  * measured on, with them. The share is the engine's (`takenShare`), so it equals what the disposal's entry derecognized.
- * For disposals only: a move between own wallets derecognizes nothing, and the engine refuses it for a valued lot.
+ * A move between own wallets derecognizes nothing: the shares, returned here, go on to the receiving lot (arriveImpairment).
  *
  * It is recorded apart for the month's own latest run and for everything before it. Running the month again replaces
  * that run: its write-down and the part of it released here go together, and what earlier months wrote down stays. The
@@ -127,14 +130,14 @@ function liveValuationsOfLot(db: Db, entityId: string, lotId: string): LotValuat
 export function releaseImpairment(db: Db, r: {
   entityId: string; lotId: string; periodId: string; eventId: string;
   takeQtyMinor: string; fromQtyMinor: string; jeId: string | null; policySetVersion: string;
-}): void {
+}): { earlierMinor: string; ownMinor: string } {
   const current = latestRun(db, r.entityId, r.periodId)?.id;
   const rows = liveValuationsOfLot(db, r.entityId, r.lotId);
   const own = rows.filter((v) => v.runId === current);
   const earlier = rows.filter((v) => v.runId !== current);
   const heldBy = (vs: LotValuationRow[]): bigint => -vs.reduce((s, v) => s + BigInt(v.deltaMinor), 0n);
   const share = (amount: bigint): bigint => BigInt(takenShare(amount.toString(), r.takeQtyMinor, r.fromQtyMinor));
-  if (heldBy(own) === 0n && heldBy(earlier) === 0n) return; // no write-down to share out
+  if (heldBy(own) === 0n && heldBy(earlier) === 0n) return { earlierMinor: '0', ownMinor: '0' }; // no write-down to share out
   const takenEarlier = share(heldBy(earlier));
   const takenOwn = share(heldBy(rows)) - takenEarlier;
   for (const [vs, taken] of [[earlier, takenEarlier], [own, takenOwn]] as const) {
@@ -145,6 +148,40 @@ export function releaseImpairment(db: Db, r: {
       entityId: r.entityId, lotId: r.lotId, periodId: r.periodId, runId: last.runId, seq: run.seq, basis: last.basis,
       qtyMinor: r.takeQtyMinor, priorCarryingMinor: (-taken).toString(), currentValueMinor: '0', deltaMinor: taken.toString(),
       pnlDeltaMinor: '0', pricePointId: null, jeId: r.jeId, reason: 'DISPOSAL_RELEASE',
+      policySetVersion: r.policySetVersion, supersededBy: null,
+    }, r.eventId);
+  }
+  return { earlierMinor: takenEarlier.toString(), ownMinor: takenOwn.toString() };
+}
+
+/**
+ * Cost tracks (design 1c-B2 §5.3): the write-down that units moved between own wallets bring to `lotId`, as released by
+ * `fromLotId` (releaseImpairment), kept in the same two groups. A row also says on how many units the lot is measured from
+ * now on, so a group in which the lot has rows of its own gets one even when it brings nothing: the lot's own rows still
+ * speak for the units before the arrival, and either group must be right by itself once a rerun replaces the month's own.
+ *
+ * The earlier share goes under the newest earlier run of the two lots. Under an older one, the receiving lot's own row of
+ * a later month would be read after it and put the units back to what they were.
+ */
+export function arriveImpairment(db: Db, r: {
+  entityId: string; lotId: string; fromLotId: string; periodId: string; eventId: string;
+  qtyAfterMinor: string; earlierMinor: string; ownMinor: string; jeId: string | null; policySetVersion: string;
+}): void {
+  const current = latestRun(db, r.entityId, r.periodId)?.id;
+  const rows = (db.prepare(
+    `${LOT_VALUATIONS} WHERE lv.entity_id = ? AND lv.lot_id IN (?, ?) AND lv.superseded_by IS NULL ORDER BY ${OLDEST_FIRST}`,
+  ).all(r.entityId, r.lotId, r.fromLotId) as Record<string, unknown>[]).map(fromValuationRow);
+  const own = rows.filter((v) => v.runId === current);
+  const earlier = rows.filter((v) => v.runId !== current);
+  for (const [vs, share] of [[earlier, BigInt(r.earlierMinor)], [own, BigInt(r.ownMinor)]] as const) {
+    if (share === 0n && !vs.some((v) => v.lotId === r.lotId)) continue;
+    const last = vs.at(-1);
+    if (!last) throw new Error(`arriveImpairment: a share of ${share} came from ${r.fromLotId}, which has no valuation row it could come from`);
+    const run = db.prepare('SELECT seq FROM revaluation_run WHERE id = ?').get(last.runId) as { seq: number };
+    insertValuation(db, {
+      entityId: r.entityId, lotId: r.lotId, periodId: r.periodId, runId: last.runId, seq: run.seq, basis: last.basis,
+      qtyMinor: r.qtyAfterMinor, priorCarryingMinor: '0', currentValueMinor: (-share).toString(), deltaMinor: (-share).toString(),
+      pnlDeltaMinor: '0', pricePointId: null, jeId: r.jeId, reason: 'TRANSFER_IN',
       policySetVersion: r.policySetVersion, supersededBy: null,
     }, r.eventId);
   }
@@ -221,10 +258,11 @@ export function awaitsRerun(db: Db, entityId: string, periodId: string, lotIds: 
 // GAAP_FV: `soldOut` are the lots of the run with no units left. The rerun neither reverses nor books anything for them
 // (their value went into the disposal's entry), so their rows stay live next to the release that closes them: the pair is
 // what keeps such a lot at zero, and what the roll-forward shows as the month's gain or loss on the units before the sale.
+// What a move brought in (TRANSFER_IN) stays like the release it mirrors: the next revaluation starts from both.
 export function supersedeValuationsOfRun(db: Db, runId: string, byRunId: string, soldOut: string[]): number {
   const result = db.prepare(
     `UPDATE lot_valuation SET superseded_by = ? WHERE run_id = ? AND seq > 0 AND (basis != 'GAAP_FV'
-       OR (reason != 'DISPOSAL_RELEASE' AND lot_id NOT IN (SELECT value FROM json_each(?))))`,
+       OR (reason NOT IN ('DISPOSAL_RELEASE', 'TRANSFER_IN') AND lot_id NOT IN (SELECT value FROM json_each(?))))`,
   ).run(byRunId, runId, JSON.stringify(soldOut));
   return result.changes;
 }
@@ -335,8 +373,10 @@ export function foldValuationStates(
     // DISPOSED amount, never a fresh valuation snapshot, so it must not overwrite the base. On the
     // cost tracks it is taken off, together with the impairment it carried away: the two stay in
     // step. GAAP_FV has no use for the base and keeps the last real valuation's.
-    if (row.reason !== 'DISPOSAL_RELEASE') cur.latestQty = qty; // oldest first → the newest real valuation wins
+    // A TRANSFER_IN row's qty is all the lot holds after the arrival, so it sets the base as a valuation does.
+    if (row.reason !== 'DISPOSAL_RELEASE') cur.latestQty = qty; // oldest first → the newest one wins
     else if (row.basis !== 'GAAP_FV') { cur.impairment -= delta; cur.latestQty -= qty; }
+    if (row.reason === 'TRANSFER_IN' && row.basis !== 'GAAP_FV') cur.impairment -= delta;
     if (row.seq === 0) cur.hasOpeningSeq0 = true;
     acc.set(row.lotId, cur);
   }
@@ -372,7 +412,7 @@ export function foldValuationStates(
 //
 // Returns per-lot P&L bucket (minor, signed) — the share of the lot's live cumulative delta that
 // was recognized in P&L and not yet reclassified to realized. Computed as an EXACT sum:
-//   Σ live REVALUE deltas  +  Σ live DISPOSAL_RELEASE pnl_delta_minor
+//   Σ live REVALUE deltas  +  Σ live DISPOSAL_RELEASE and TRANSFER_IN pnl_delta_minor
 // Each release row's pnl_delta_minor is written (routes.ts disposal loop) with the same
 // trunc-division and the same inputs as the engine's UNREALIZED_*_RECLASS JE line, so this sum
 // is identically the per-lot UnrealizedGain/Loss GL balance — no proration at read time.
@@ -399,7 +439,7 @@ export function pnlBuckets(
   const rows = db.prepare(
     `SELECT lot_id, reason, delta_minor, pnl_delta_minor FROM lot_valuation
      WHERE entity_id = ? AND lot_id IN (${placeholders}) AND superseded_by IS NULL
-       AND reason IN ('REVALUE', 'OPENING_FV', 'DISPOSAL_RELEASE')`,
+       AND reason IN ('REVALUE', 'OPENING_FV', 'DISPOSAL_RELEASE', 'TRANSFER_IN')`,
   ).all(entityId, ...lotIds) as Array<{ lot_id: string; reason: string; delta_minor: string; pnl_delta_minor: string | null }>;
   const acc = new Map<string, { revalue: bigint; opening: bigint; releasePnl: bigint; legacyReleases: bigint[] }>();
   for (const r of rows) {
